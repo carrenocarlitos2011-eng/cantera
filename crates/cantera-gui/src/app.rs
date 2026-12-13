@@ -2279,7 +2279,7 @@ impl CanteraApp {
         if !brush && !select {
             return;
         }
-        let pos = rect.center_top() + egui::vec2(0.0, 12.0);
+        let (pos, width) = pill_span(rect);
         ui_kit::floating(
             ctx,
             "tool_options",
@@ -2287,7 +2287,10 @@ impl CanteraApp {
             egui::Align2::CENTER_TOP,
             pal,
             |ui| {
-                ui.set_max_width((rect.width() - 120.0).max(200.0));
+                // Frame margin and stroke take 14 px of the span.
+                ui.set_max_width((width - 14.0).max(0.0));
+                // Break the row between widgets, never inside a label.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 ui.horizontal_wrapped(|ui| {
                     if brush {
                         self.brush_row(ui);
@@ -2301,26 +2304,24 @@ impl CanteraApp {
     }
 
     fn brush_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let opts = &mut self.tool_options;
-            egui::ComboBox::from_label("Brush")
-                .selected_text(brush_label(opts.brush.radius))
-                .show_ui(ui, |ui| {
-                    for r in 0..=MAX_RADIUS {
-                        ui.selectable_value(&mut opts.brush.radius, r, brush_label(r));
-                    }
-                });
-            ui.add_enabled_ui(opts.brush.radius > 0, |ui| {
-                ui.selectable_value(&mut opts.brush.shape, BrushShape::Cube, "Cube");
-                ui.selectable_value(&mut opts.brush.shape, BrushShape::Sphere, "Sphere");
+        let opts = &mut self.tool_options;
+        egui::ComboBox::from_label("Brush")
+            .selected_text(brush_label(opts.brush.radius))
+            .show_ui(ui, |ui| {
+                for r in 0..=MAX_RADIUS {
+                    ui.selectable_value(&mut opts.brush.radius, r, brush_label(r));
+                }
             });
-            ui.separator();
-            ui.label("Mirror")
-                .on_hover_text("Also edit the mirror image across the middle of the model");
-            ui.checkbox(&mut opts.symmetry.x, "X");
-            ui.checkbox(&mut opts.symmetry.y, "Y");
-            ui.checkbox(&mut opts.symmetry.z, "Z");
+        ui.add_enabled_ui(opts.brush.radius > 0, |ui| {
+            ui.selectable_value(&mut opts.brush.shape, BrushShape::Cube, "Cube");
+            ui.selectable_value(&mut opts.brush.shape, BrushShape::Sphere, "Sphere");
         });
+        ui.separator();
+        ui.label("Mirror")
+            .on_hover_text("Also edit the mirror image across the middle of the model");
+        ui.checkbox(&mut opts.symmetry.x, "X");
+        ui.checkbox(&mut opts.symmetry.y, "Y");
+        ui.checkbox(&mut opts.symmetry.z, "Z");
     }
 
     fn selection_row(&mut self, ui: &mut egui::Ui) {
@@ -2794,6 +2795,14 @@ impl CanteraApp {
 }
 
 /// Phosphor glyph for a tool in the floating rail.
+/// Top-center anchor and width for the options pill: the part of the
+/// viewport's top edge right of the tool rail, minus a margin each side.
+fn pill_span(rect: Rect) -> (egui::Pos2, f32) {
+    let left = rect.left() + 68.0;
+    let width = (rect.right() - 12.0 - left).max(0.0);
+    (egui::pos2(left + width / 2.0, rect.top() + 12.0), width)
+}
+
 fn tool_icon(tool: Tool) -> &'static str {
     use egui_phosphor::regular as icon;
     match tool {
@@ -2869,6 +2878,23 @@ fn paint_box_outline(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pill_span_stays_in_viewport_right_of_rail() {
+        for width in [160.0, 240.0, 900.0] {
+            let rect = Rect::from_min_size(egui::pos2(270.0, 40.0), egui::vec2(width, 500.0));
+            let (pos, max_w) = super::pill_span(rect);
+            assert!(
+                pos.x - max_w / 2.0 >= rect.left() + 68.0,
+                "{width}: overlaps rail"
+            );
+            assert!(
+                pos.x + max_w / 2.0 <= rect.right() - 12.0,
+                "{width}: past right edge"
+            );
+            assert_eq!(pos.y, rect.top() + 12.0);
+        }
+    }
+
     use super::*;
 
     #[test]
