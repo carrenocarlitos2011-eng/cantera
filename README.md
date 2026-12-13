@@ -291,6 +291,20 @@ Documentation map:
 
 Rust API docs: `cargo doc --workspace --no-deps --open`.
 
+## Support cantera
+
+cantera is free and open source and will stay that way: there is no pro version and no locked features. If it saves you time:
+
+- Star the repo and share what you built in [Discussions](../../discussions).
+- [Sponsor the project on GitHub](https://github.com/sponsors/ianflcc).
+- Need a build, a conversion or a feature for your server or project? Open a [Discussion](../../discussions) or reach out through the Sponsor page. Sponsored features land in the open-source code for everyone.
+
+## Trademark and Minecraft
+
+The code is free under MIT or Apache-2.0. The name "cantera" and its logo identify the official project: forks are welcome, but please give them a different name and logo.
+
+cantera is not an official Minecraft product. It is not approved by or associated with Mojang or Microsoft. It does not ship any Minecraft assets: block colors and textures are read from your own game files.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
