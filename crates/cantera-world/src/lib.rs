@@ -44,7 +44,7 @@ pub use anvil::{WorldOptions, WorldSummary, MAX_Y, MIN_Y};
 pub use block::BlockId;
 pub use cantera_core::edit::EditKind;
 pub use cantera_core::{CanteraError, Result};
-pub use check::{CheckOptions, CheckReport, Issue, IssueKind};
+pub use check::{check_ring, CheckOptions, CheckReport, Issue, IssueKind};
 pub use delta::{decode_delta, decode_known, encode_delta, encode_known, Delta, Known, RawSection};
 pub use edited::{EditedWorld, WorldChange, WorldEdit, WorldEditStack};
 pub use edits_file::{EditEntry, EditsFile, EDITS_FORMAT};

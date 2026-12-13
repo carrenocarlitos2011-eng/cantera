@@ -26,7 +26,7 @@ pub enum IssueKind {
     BrokenPlant,
     /// Water or lava with air under it or beside it.
     LooseFluid,
-    /// Gravity-affected block (sand, gravel, concrete powder, anvil, scaffolding) with nothing to hold it.
+    /// Gravity-affected block (sand, gravel, concrete powder, anvil) or scaffolding with nothing to hold it.
     FallingBlock,
     /// A group of blocks that does not touch the ground layer.
     Floating,
@@ -77,6 +77,26 @@ pub struct CheckReport {
     pub totals: Vec<(IssueKind, usize)>,
     /// Checks that were skipped and why.
     pub notes: Vec<String>,
+}
+
+/// How far (blocks, horizontally) scaffolding stays up from a supported one.
+const SCAFFOLD_REACH: usize = 6;
+
+/// The sections whose issues can change when the sections in `keys` are
+/// edited: each key and the 26 around it (a scaffolding arm reaches up to
+/// 6 blocks, always inside the next section), sorted and without repeats.
+pub fn check_ring(keys: impl IntoIterator<Item = IVec3>) -> Vec<IVec3> {
+    let mut out: Vec<IVec3> = keys
+        .into_iter()
+        .flat_map(|k| {
+            (-1..=1).flat_map(move |dx| {
+                (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| k + IVec3::new(dx, dy, dz)))
+            })
+        })
+        .collect();
+    out.sort_unstable_by_key(|k| k.to_array());
+    out.dedup();
+    out
 }
 
 /// Most cells the floating check will flood (two bit sets of this many bits).
@@ -274,6 +294,32 @@ impl Ctx<'_> {
             )
     }
 
+    /// A scaffolding block at `p` reaches, over at most [`SCAFFOLD_REACH`]
+    /// orthogonal horizontal steps of scaffolding, one that has solid support
+    /// under it.
+    fn scaffold_supported(&self, p: IVec3) -> bool {
+        let is_scaffold = |q: IVec3| base_id(&self.name(q)) == "minecraft:scaffolding";
+        let mut seen: FxHashSet<IVec3> = FxHashSet::default();
+        seen.insert(p);
+        let mut frontier = vec![p];
+        for _ in 0..SCAFFOLD_REACH {
+            let mut next = Vec::new();
+            for q in frontier {
+                for d in [IVec3::X, -IVec3::X, IVec3::Z, -IVec3::Z] {
+                    let n = q + d;
+                    if seen.insert(n) && is_scaffold(n) {
+                        if self.holds(n - IVec3::Y) {
+                            return true;
+                        }
+                        next.push(n);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        false
+    }
+
     fn is_air(&self, p: IVec3) -> bool {
         self.air.contains(&self.world.get(p))
     }
@@ -373,19 +419,10 @@ impl Ctx<'_> {
                 IssueKind::FallingBlock,
                 "will fall: nothing solid under it".into(),
             ),
-            Rule::Scaffolding if !self.holds(below) => {
-                let bridged = [p + IVec3::X, p - IVec3::X, p + IVec3::Z, p - IVec3::Z]
-                    .into_iter()
-                    .any(|n| base_id(&self.name(n)) == "minecraft:scaffolding");
-                if bridged {
-                    None
-                } else {
-                    issue(
-                        IssueKind::FallingBlock,
-                        "will fall: nothing solid under it or adjacent scaffolding".into(),
-                    )
-                }
-            }
+            Rule::Scaffolding if !self.holds(below) && !self.scaffold_supported(p) => issue(
+                IssueKind::FallingBlock,
+                format!("will fall: no scaffolding with solid support underneath within {SCAFFOLD_REACH} blocks"),
+            ),
             _ => None,
         }
     }
@@ -485,27 +522,17 @@ impl World {
     /// The per-block issues (support, doors, beds, plants, fluids) of each
     /// section in `keys`, one entry per key in the same order; a key with
     /// no section gets none. A block's issue depends only on its section
-    /// and the 6 next to it, so after an edit re-checking the touched
-    /// sections and their neighbours brings a cache up to date.
+    /// and the 26 around it, so after an edit re-checking [`check_ring`] of
+    /// the touched sections brings a cache up to date.
     pub fn check_sections(&self, keys: &[IVec3], _opts: &CheckOptions) -> Vec<(IVec3, Vec<Issue>)> {
         let mut ids: FxHashSet<BlockId> = FxHashSet::default();
-        for &k in keys {
-            for d in [
-                IVec3::ZERO,
-                IVec3::X,
-                -IVec3::X,
-                IVec3::Y,
-                -IVec3::Y,
-                IVec3::Z,
-                -IVec3::Z,
-            ] {
-                match self.sections.get(&(k + d)).map(|s| &**s) {
-                    Some(Section::Uniform(b)) => {
-                        ids.insert(*b);
-                    }
-                    Some(Section::Paletted { palette, .. }) => ids.extend(palette),
-                    None => {}
+        for k in check_ring(keys.iter().copied()) {
+            match self.sections.get(&k).map(|s| &**s) {
+                Some(Section::Uniform(b)) => {
+                    ids.insert(*b);
                 }
+                Some(Section::Paletted { palette, .. }) => ids.extend(palette),
+                None => {}
             }
         }
         let ctx = Ctx {
@@ -974,5 +1001,161 @@ mod tests {
         );
         assert_eq!(r.issues.len(), 1);
         assert_eq!(r.issues[0].pos, Some(IVec3::new(30, 5, 30)));
+    }
+
+    fn at(x: i32, y: i32, z: i32) -> IVec3 {
+        IVec3::new(x, y, z)
+    }
+
+    fn big_floor() -> World {
+        let mut w = World::new();
+        w.fill(
+            &Cuboid(IBox::new(at(-40, 0, -40), at(60, 0, 60))),
+            &Pattern::Block(block("stone")),
+        );
+        w
+    }
+
+    #[test]
+    fn gravity_blocks_over_air_report_falling_block() {
+        for name in [
+            "sand",
+            "red_sand",
+            "gravel",
+            "white_concrete_powder",
+            "anvil",
+            "chipped_anvil",
+            "damaged_anvil",
+            "dragon_egg",
+        ] {
+            let mut w = floor();
+            w.set(at(2, 3, 2), block(name));
+            assert_eq!(
+                kinds(&w),
+                [(IssueKind::FallingBlock, Some(at(2, 3, 2)))],
+                "{name}"
+            );
+            let mut ok = floor();
+            ok.set(at(2, 1, 2), block(name));
+            assert!(kinds(&ok).is_empty(), "{name} on stone");
+        }
+    }
+
+    #[test]
+    fn gravity_over_fluid_or_torch_falls_and_a_stack_reports_its_base() {
+        let mut w = floor();
+        // A sealed basin of water with sand on top.
+        w.fill(
+            &Cuboid(IBox::new(at(0, 1, 0), at(2, 2, 2))),
+            &Pattern::Block(block("stone")),
+        );
+        w.set(at(1, 2, 1), block("water"));
+        w.set(at(1, 3, 1), block("sand"));
+        w.set(at(6, 1, 6), block("torch"));
+        w.set(at(6, 2, 6), block("gravel"));
+        let found = kinds(&w);
+        assert!(found.contains(&(IssueKind::FallingBlock, Some(at(1, 3, 1)))));
+        assert!(found.contains(&(IssueKind::FallingBlock, Some(at(6, 2, 6)))));
+
+        let mut stack = floor();
+        for y in 3..=5 {
+            stack.set(at(8, y, 8), block("sand"));
+        }
+        assert_eq!(
+            kinds(&stack),
+            [(IssueKind::FallingBlock, Some(at(8, 3, 8)))]
+        );
+        let mut grounded = floor();
+        for y in 1..=3 {
+            grounded.set(at(8, y, 8), block("sand"));
+        }
+        assert!(kinds(&grounded).is_empty());
+    }
+
+    fn scaffold_column(w: &mut World, x: i32, z: i32) {
+        for y in 1..=5 {
+            w.set(at(x, y, z), block("scaffolding"));
+        }
+    }
+
+    #[test]
+    fn scaffolding_holds_up_to_six_blocks_from_a_supported_column() {
+        let mut w = big_floor();
+        scaffold_column(&mut w, 0, 0);
+        for x in 1..=6 {
+            w.set(at(x, 5, 0), block("scaffolding"));
+        }
+        assert!(kinds(&w).is_empty(), "{:?}", kinds(&w));
+        w.set(at(7, 5, 0), block("scaffolding"));
+        assert_eq!(kinds(&w), [(IssueKind::FallingBlock, Some(at(7, 5, 0)))]);
+        let r = w.check(area(), &opts());
+        let msg = &r
+            .issues
+            .iter()
+            .find(|i| i.kind == IssueKind::FallingBlock)
+            .unwrap()
+            .message;
+        assert!(msg.contains("within 6 blocks"), "{msg}");
+    }
+
+    #[test]
+    fn floating_scaffolding_loops_do_not_hold_each_other() {
+        let mut w = floor();
+        w.set(at(3, 8, 3), block("scaffolding"));
+        w.set(at(4, 8, 3), block("scaffolding"));
+        assert_eq!(
+            kinds(&w),
+            [
+                (IssueKind::FallingBlock, Some(at(3, 8, 3))),
+                (IssueKind::FallingBlock, Some(at(4, 8, 3)))
+            ]
+        );
+        let mut ring = floor();
+        for (x, z) in [(3, 3), (4, 3), (3, 4), (4, 4)] {
+            ring.set(at(x, 8, z), block("scaffolding"));
+        }
+        assert_eq!(kinds(&ring).len(), 4);
+    }
+
+    #[test]
+    fn scaffolding_arm_crosses_section_borders_and_ignores_diagonals() {
+        // Along +x across x = 15 | 16.
+        let mut w = big_floor();
+        scaffold_column(&mut w, 14, 0);
+        for x in 15..=20 {
+            w.set(at(x, 5, 0), block("scaffolding"));
+        }
+        assert!(kinds(&w).is_empty(), "{:?}", kinds(&w));
+        w.set(at(21, 5, 0), block("scaffolding"));
+        assert_eq!(kinds(&w), [(IssueKind::FallingBlock, Some(at(21, 5, 0)))]);
+
+        // Along -z across negative coordinates and z = -1 | 0.
+        let mut n = big_floor();
+        scaffold_column(&mut n, 3, 2);
+        for z in 1..=6 {
+            n.set(at(3, 5, 2 - z), block("scaffolding"));
+        }
+        assert!(kinds(&n).is_empty());
+        n.set(at(3, 5, -5), block("scaffolding"));
+        assert_eq!(kinds(&n), [(IssueKind::FallingBlock, Some(at(3, 5, -5)))]);
+
+        // A staircase of scaffolding touching only diagonally does not link.
+        let mut d = big_floor();
+        scaffold_column(&mut d, 0, 0);
+        d.set(at(1, 5, 1), block("scaffolding"));
+        assert_eq!(kinds(&d), [(IssueKind::FallingBlock, Some(at(1, 5, 1)))]);
+    }
+
+    #[test]
+    fn check_ring_is_the_sorted_27_neighbourhood() {
+        let ring = check_ring([IVec3::ZERO]);
+        assert_eq!(ring.len(), 27);
+        assert!(ring.contains(&IVec3::ONE) && ring.contains(&-IVec3::ONE));
+        let two = check_ring([IVec3::ZERO, IVec3::X]);
+        assert_eq!(two.len(), 36);
+        let mut sorted = two.clone();
+        sorted.sort_unstable_by_key(|k| k.to_array());
+        sorted.dedup();
+        assert_eq!(two, sorted);
     }
 }

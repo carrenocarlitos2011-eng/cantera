@@ -264,7 +264,7 @@ impl ScriptSession {
     /// issues on `world` (typically `EditedWorld::materialize()`).
     pub fn recheck(&mut self, world: &World, keys: &HashSet<IVec3>) {
         let opts = self.check_options();
-        let key_vec: Vec<IVec3> = keys.iter().copied().collect();
+        let key_vec = cantera_world::check_ring(keys.iter().copied());
         for (k, list) in world.check_sections(&key_vec, &opts) {
             if list.is_empty() {
                 self.issues.remove(&k);
@@ -378,7 +378,7 @@ impl Drop for ScriptSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cantera_world::{BlockId, EditKind};
+    use cantera_world::{BlockId, EditKind, IssueKind};
     use pool::{Spawner, WorkerProc};
     use std::io::{self, Read, Write};
     use tempfile::TempDir;
@@ -598,6 +598,74 @@ mod tests {
         assert!(sess.stale);
         assert_eq!(world.materialize().fingerprint(), good_fp);
         assert!(sess.log.iter().any(|l| l.text.contains("ValueError: boom")));
+    }
+
+    #[test]
+    fn incremental_check_follows_scaffolding_into_diagonal_sections() {
+        let mut sess = ScriptSession::new(PathBuf::from("casa.py"));
+        let mut world = EditedWorld::new(Arc::new(World::new()));
+        let scaffolding = BlockId::parse("minecraft:scaffolding").unwrap();
+
+        let mut build = Vec::new();
+        build.push((IVec3::new(14, 0, 14), stone()));
+        for y in 1..=5 {
+            build.push((IVec3::new(14, y, 14), scaffolding));
+        }
+        for x in 15..=16 {
+            build.push((IVec3::new(x, 5, 14), scaffolding));
+        }
+        for z in 15..=18 {
+            build.push((IVec3::new(16, 5, z), scaffolding));
+        }
+        let steps = vec![
+            build,
+            vec![(IVec3::new(14, 4, 14), BlockId::AIR)],
+            vec![(IVec3::new(14, 4, 14), scaffolding)],
+        ];
+
+        let mut cur = World::new();
+        for (idx, changes) in steps.into_iter().enumerate() {
+            for (p, b) in changes {
+                cur.set(p, b);
+            }
+            let delta = cur.delta_since(&sess.hashes);
+            sess.current_run = Some(idx as u64 + 1);
+            let ScriptApplied::Sections(keys) = sess.on_event(
+                PoolEvent::Result {
+                    run: idx as u64 + 1,
+                    mc_version: "1.21.4".into(),
+                    script_ms: 1.0,
+                    delta,
+                },
+                &mut world,
+            ) else {
+                panic!("expected Sections");
+            };
+            let mat = world.materialize();
+            sess.recheck(&mat, &keys);
+            let opts = sess.check_options();
+            let mut expected: Vec<_> = mat
+                .check_sections(&mat.section_keys(), &opts)
+                .into_iter()
+                .flat_map(|(_, v)| v)
+                .map(|i| (i.kind, i.pos.map(|p| p.to_array())))
+                .collect();
+            expected.sort();
+            let mut got: Vec<_> = sess
+                .issues
+                .values()
+                .flatten()
+                .map(|i| (i.kind, i.pos.map(|p| p.to_array())))
+                .collect();
+            got.sort();
+            assert_eq!(got, expected, "step {idx}");
+            if idx == 1 {
+                assert!(
+                    got.contains(&(IssueKind::FallingBlock, Some([16, 5, 18]))),
+                    "{got:?}"
+                );
+            }
+        }
     }
 
     #[test]

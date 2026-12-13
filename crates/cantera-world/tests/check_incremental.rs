@@ -1,4 +1,4 @@
-use cantera_world::{BlockId, CheckOptions, IVec3, Issue, IssueKind, World};
+use cantera_world::{check_ring, BlockId, CheckOptions, IVec3, Issue, IssueKind, World};
 use rustc_hash::FxHashMap;
 use std::sync::atomic::AtomicBool;
 
@@ -42,6 +42,11 @@ const BLOCKS: &[&str] = &[
     "water",
     "lava",
     "ladder[facing=west]",
+    "sand",
+    "gravel",
+    "anvil",
+    "scaffolding",
+    "scaffolding",
 ];
 
 fn ids() -> Vec<BlockId> {
@@ -73,6 +78,14 @@ fn random_world(seed: u64) -> World {
         let q = p + IVec3::new(0, 4, 0);
         w.set(q, ids[16]);
         w.set(q + IVec3::X, ids[17]);
+    }
+    // A scaffolding arm over the x = 15 | 16 section border.
+    let scaffolding = BlockId::parse("scaffolding").unwrap();
+    for y in 0..=4 {
+        w.set(IVec3::new(14, y, 3), scaffolding);
+    }
+    for x in 15..=19 {
+        w.set(IVec3::new(x, 4, 3), scaffolding);
     }
     w
 }
@@ -156,16 +169,7 @@ fn incremental_matches_full() {
             w.set(p, ids[rng.next() as usize % ids.len()]);
             touched.push(p.div_euclid(IVec3::splat(16)));
         }
-        let mut keys = Vec::new();
-        for k in touched {
-            keys.push(k);
-            for d in [IVec3::X, IVec3::Y, IVec3::Z] {
-                keys.push(k + d);
-                keys.push(k - d);
-            }
-        }
-        keys.sort_unstable_by_key(|k| k.to_array());
-        keys.dedup();
+        let keys = check_ring(touched);
         for (k, v) in w.check_sections(&keys, &opts()) {
             cache.insert(k, rows(&v));
         }
@@ -180,6 +184,83 @@ fn incremental_matches_full() {
             v
         };
         assert_eq!(nonempty(&cache), nonempty(&fresh), "step {step}");
+    }
+}
+
+fn assert_incremental(w: &World, cache: &mut FxHashMap<IVec3, Vec<Row>>, touched: &[IVec3]) {
+    let keys = check_ring(touched.iter().map(|p| p.div_euclid(IVec3::splat(16))));
+    for (k, v) in w.check_sections(&keys, &opts()) {
+        cache.insert(k, rows(&v));
+    }
+    let strip = |m: &FxHashMap<IVec3, Vec<Row>>| {
+        let mut v: Vec<_> = m
+            .iter()
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(k, r)| (k.to_array(), r.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(strip(cache), strip(&all_sections(w)));
+}
+
+#[test]
+fn scaffolding_support_removed_across_a_diagonal_section() {
+    let scaffolding = BlockId::parse("scaffolding").unwrap();
+    let stone = BlockId::parse("stone").unwrap();
+    let mut w = World::new();
+    for x in 10..=30 {
+        for z in 10..=30 {
+            w.set(IVec3::new(x, 0, z), stone);
+        }
+    }
+    // Column at (14, ·, 14) in section (0, 0, 0); the arm goes +x then +z
+    // and ends at (16, 5, 18), in section (1, 0, 1).
+    for y in 1..=5 {
+        w.set(IVec3::new(14, y, 14), scaffolding);
+    }
+    for x in 15..=16 {
+        w.set(IVec3::new(x, 5, 14), scaffolding);
+    }
+    for z in 15..=18 {
+        w.set(IVec3::new(16, 5, z), scaffolding);
+    }
+    let mut cache = all_sections(&w);
+    assert!(cache.values().all(Vec::is_empty), "starts clean");
+    // Cut the column under its top: the top and the whole arm, which ends
+    // in the diagonal section (1, 0, 1), lose their support.
+    let cut = IVec3::new(14, 4, 14);
+    w.set(cut, BlockId::AIR);
+    assert_incremental(&w, &mut cache, &[cut]);
+    let end = IVec3::new(16, 5, 18).to_array();
+    assert!(
+        cache.values().flatten().any(|r| r.1 == Some(end)),
+        "the arm end must fall once its column is cut"
+    );
+    w.set(cut, scaffolding);
+    assert_incremental(&w, &mut cache, &[cut]);
+    assert!(cache.values().all(Vec::is_empty), "clean again");
+}
+
+#[test]
+fn sand_support_toggled_on_a_section_border() {
+    let stone = BlockId::parse("stone").unwrap();
+    let sand = BlockId::parse("sand").unwrap();
+    let mut w = World::new();
+    w.set(IVec3::new(2, 15, 2), stone);
+    w.set(IVec3::new(2, 16, 2), sand);
+    let mut cache = all_sections(&w);
+    assert!(cache.values().all(Vec::is_empty));
+    for _ in 0..2 {
+        w.set(IVec3::new(2, 15, 2), BlockId::AIR);
+        assert_incremental(&w, &mut cache, &[IVec3::new(2, 15, 2)]);
+        assert!(cache
+            .values()
+            .flatten()
+            .any(|r| r.0 == IssueKind::FallingBlock));
+        w.set(IVec3::new(2, 15, 2), stone);
+        assert_incremental(&w, &mut cache, &[IVec3::new(2, 15, 2)]);
+        assert!(cache.values().all(Vec::is_empty));
     }
 }
 
