@@ -341,6 +341,7 @@ impl ScriptSession {
         CheckOptions {
             floating: true,
             ground: None,
+            gameplay: false,
             limit: 200,
             data_version,
         }

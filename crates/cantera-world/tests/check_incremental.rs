@@ -47,6 +47,7 @@ const BLOCKS: &[&str] = &[
     "anvil",
     "scaffolding",
     "scaffolding",
+    "oak_stairs[facing=north,half=bottom]",
 ];
 
 fn ids() -> Vec<BlockId> {
@@ -94,6 +95,7 @@ fn opts() -> CheckOptions {
     CheckOptions {
         floating: true,
         ground: None,
+        gameplay: true,
         limit: usize::MAX,
         data_version: cantera_core::version::find("1.20").unwrap().data_version,
     }

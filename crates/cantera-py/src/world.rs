@@ -839,6 +839,7 @@ impl PyWorld {
         let opts = CheckOptions {
             floating,
             ground,
+            gameplay: false,
             limit,
             data_version: self.version.data_version,
         };

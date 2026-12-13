@@ -28,6 +28,9 @@ pub enum IssueKind {
     LooseFluid,
     /// Gravity-affected block (sand, gravel, concrete powder, anvil) or scaffolding with nothing to hold it.
     FallingBlock,
+    /// A door with a solid block in the way, or stairs with less than 2 blocks
+    /// of headroom (only with `CheckOptions::gameplay`).
+    BlockedAccess,
     /// A group of blocks that does not touch the ground layer.
     Floating,
     /// A block that does not exist in the target Minecraft version.
@@ -43,6 +46,7 @@ impl IssueKind {
             IssueKind::BrokenPlant => "broken_plant",
             IssueKind::LooseFluid => "loose_fluid",
             IssueKind::FallingBlock => "falling_block",
+            IssueKind::BlockedAccess => "blocked_access",
             IssueKind::Floating => "floating",
             IssueKind::TooNew => "too_new",
         }
@@ -63,6 +67,9 @@ pub struct CheckOptions {
     pub floating: bool,
     /// `y` of the ground layer; default the lowest block of the region.
     pub ground: Option<i32>,
+    /// Also look for what a player cannot walk through: doors with a solid
+    /// block in front or behind and stairs with less than 2 blocks of headroom.
+    pub gameplay: bool,
     /// Most issues listed per kind (the totals still count them all).
     pub limit: usize,
     /// Data version of the target Minecraft, for blocks too new for it.
@@ -123,8 +130,10 @@ enum Rule {
     Fluid,
     /// Gravity-affected block (sand, gravel, concrete powder, anvil, dragon egg).
     Falling,
-    /// Scaffolding: needs solid support below or adjacent scaffolding.
+    /// Scaffolding: needs solid support below or within reach (see `SCAFFOLD_REACH`).
     Scaffolding,
+    /// Stairs a player climbs (not upside down): `gameplay` checks their headroom.
+    Stairs,
 }
 
 fn dir(name: &str) -> Option<IVec3> {
@@ -240,6 +249,9 @@ fn rule_of(full: &str) -> Option<Rule> {
     if base == "scaffolding" {
         return Some(Rule::Scaffolding);
     }
+    if base.ends_with("_stairs") && prop("half") != Some("top") {
+        return Some(Rule::Stairs);
+    }
     let floor = matches!(
         base,
         "torch"
@@ -270,6 +282,7 @@ struct Ctx<'a> {
     world: &'a World,
     rules: FxHashMap<BlockId, Rule>,
     air: FxHashSet<BlockId>,
+    gameplay: bool,
 }
 
 impl Ctx<'_> {
@@ -320,6 +333,35 @@ impl Ctx<'_> {
         false
     }
 
+    /// A player cannot walk through `p`: not air and not one of the blocks
+    /// that are passable (plants, torches, carpets, plates, signs, fluids) or
+    /// validated on their own (doors).
+    fn obstructs(&self, p: IVec3) -> bool {
+        let b = self.world.get(p);
+        !self.air.contains(&b)
+            && !matches!(
+                self.rules.get(&b),
+                Some(
+                    Rule::Floor
+                        | Rule::Attached(_)
+                        | Rule::Hanging
+                        | Rule::Tall { .. }
+                        | Rule::Fluid
+                        | Rule::Door { .. }
+                )
+            )
+    }
+
+    /// The first obstructing cell in front of or behind the door at `p`
+    /// (feet, then head height; front first).
+    fn door_obstruction(&self, p: IVec3, name: &str) -> Option<IVec3> {
+        let facing = properties(name).get("facing").and_then(|f| dir(f))?;
+        [facing, -facing]
+            .into_iter()
+            .flat_map(|d| [p + d, p + d + IVec3::Y])
+            .find(|&c| self.obstructs(c))
+    }
+
     fn is_air(&self, p: IVec3) -> bool {
         self.air.contains(&self.world.get(p))
     }
@@ -367,6 +409,13 @@ impl Ctx<'_> {
                     issue(IssueKind::BrokenDoor, "has nothing solid under it".into())
                 } else if !self.same_with(above, &name, "half", "upper") {
                     issue(IssueKind::BrokenDoor, "has no upper half above it".into())
+                } else if self.gameplay {
+                    self.door_obstruction(p, &name).and_then(|c| {
+                        issue(
+                            IssueKind::BlockedAccess,
+                            format!("is blocked: solid block at ({}, {}, {})", c.x, c.y, c.z),
+                        )
+                    })
                 } else {
                     None
                 }
@@ -423,6 +472,20 @@ impl Ctx<'_> {
                 IssueKind::FallingBlock,
                 format!("will fall: no scaffolding with solid support underneath within {SCAFFOLD_REACH} blocks"),
             ),
+            Rule::Stairs if self.gameplay => {
+                [above, above + IVec3::Y]
+                    .into_iter()
+                    .find(|&c| self.obstructs(c))
+                    .and_then(|c| {
+                        issue(
+                            IssueKind::BlockedAccess,
+                            format!(
+                                "has less than 2 blocks of headroom: solid block at ({}, {}, {})",
+                                c.x, c.y, c.z
+                            ),
+                        )
+                    })
+            }
             _ => None,
         }
     }
@@ -481,6 +544,7 @@ impl World {
             world: self,
             rules: rules(counts.iter().map(|(b, _)| *b)),
             air: skip_set(&[]),
+            gameplay: opts.gameplay,
         };
         let mut issues: Vec<Issue> = Vec::new();
         if !ctx.rules.is_empty() {
@@ -524,7 +588,7 @@ impl World {
     /// no section gets none. A block's issue depends only on its section
     /// and the 26 around it, so after an edit re-checking [`check_ring`] of
     /// the touched sections brings a cache up to date.
-    pub fn check_sections(&self, keys: &[IVec3], _opts: &CheckOptions) -> Vec<(IVec3, Vec<Issue>)> {
+    pub fn check_sections(&self, keys: &[IVec3], opts: &CheckOptions) -> Vec<(IVec3, Vec<Issue>)> {
         let mut ids: FxHashSet<BlockId> = FxHashSet::default();
         for k in check_ring(keys.iter().copied()) {
             match self.sections.get(&k).map(|s| &**s) {
@@ -539,6 +603,7 @@ impl World {
             world: self,
             rules: rules(ids),
             air: skip_set(&[]),
+            gameplay: opts.gameplay,
         };
         keys.par_iter()
             .map(|&k| (k, ctx.section(k, None)))
@@ -762,6 +827,7 @@ mod tests {
         CheckOptions {
             floating: true,
             ground: None,
+            gameplay: false,
             limit: 50,
             data_version: i32::MAX,
         }
@@ -1157,5 +1223,102 @@ mod tests {
         sorted.sort_unstable_by_key(|k| k.to_array());
         sorted.dedup();
         assert_eq!(two, sorted);
+    }
+
+    fn gameplay_kinds(w: &World) -> Vec<(IssueKind, Option<IVec3>)> {
+        let o = CheckOptions {
+            floating: false,
+            gameplay: true,
+            ..opts()
+        };
+        w.check(area(), &o)
+            .issues
+            .iter()
+            .map(|i| (i.kind, i.pos))
+            .collect()
+    }
+
+    fn door(w: &mut World, p: IVec3) {
+        w.set(p, block("oak_door[half=lower,facing=south]"));
+        w.set(p + IVec3::Y, block("oak_door[half=upper,facing=south]"));
+    }
+
+    #[test]
+    fn doors_are_blocked_only_with_gameplay() {
+        let mut w = floor();
+        door(&mut w, at(4, 1, 4));
+        assert!(kinds(&w).is_empty() && gameplay_kinds(&w).is_empty());
+
+        // Solid block in front (south = +z) at foot height.
+        w.set(at(4, 1, 5), block("stone"));
+        assert!(kinds(&w).is_empty(), "off by default");
+        assert_eq!(
+            gameplay_kinds(&w),
+            [(IssueKind::BlockedAccess, Some(at(4, 1, 4)))]
+        );
+        let o = CheckOptions {
+            floating: false,
+            gameplay: true,
+            ..opts()
+        };
+        let msg = w.check(area(), &o).issues[0].message.clone();
+        assert!(msg.contains("(4, 1, 5)"), "{msg}");
+
+        // Head height behind the door (north = -z).
+        let mut h = floor();
+        door(&mut h, at(4, 1, 4));
+        h.set(at(4, 2, 3), block("stone"));
+        assert_eq!(
+            gameplay_kinds(&h),
+            [(IssueKind::BlockedAccess, Some(at(4, 1, 4)))]
+        );
+
+        // Walk-through things do not block.
+        let mut soft = floor();
+        door(&mut soft, at(4, 1, 4));
+        soft.set(at(4, 1, 5), block("white_carpet"));
+        soft.set(at(4, 1, 3), block("poppy"));
+        assert!(
+            gameplay_kinds(&soft).is_empty(),
+            "{:?}",
+            gameplay_kinds(&soft)
+        );
+    }
+
+    #[test]
+    fn stairs_need_two_blocks_of_headroom_with_gameplay() {
+        let stairs = "oak_stairs[facing=north,half=bottom]";
+        let mut w = floor();
+        w.set(at(2, 1, 2), block(stairs));
+        w.set(at(2, 3, 2), block("stone"));
+        assert!(kinds(&w).is_empty(), "off by default");
+        assert_eq!(
+            gameplay_kinds(&w),
+            [(IssueKind::BlockedAccess, Some(at(2, 1, 2)))]
+        );
+        let mut one = floor();
+        one.set(at(2, 1, 2), block(stairs));
+        one.set(at(2, 2, 2), block("stone"));
+        assert_eq!(gameplay_kinds(&one).len(), 1);
+
+        let mut high = floor();
+        high.set(at(2, 1, 2), block(stairs));
+        high.set(at(2, 4, 2), block("stone"));
+        assert!(gameplay_kinds(&high).is_empty());
+
+        let mut top = floor();
+        top.set(at(2, 1, 2), block("oak_stairs[facing=north,half=top]"));
+        top.set(at(2, 3, 2), block("stone"));
+        assert!(
+            gameplay_kinds(&top).is_empty(),
+            "upside-down stairs are not walked"
+        );
+    }
+
+    #[test]
+    fn blocked_access_has_its_name_and_sorts_before_floating() {
+        assert_eq!(IssueKind::BlockedAccess.name(), "blocked_access");
+        assert!(IssueKind::FallingBlock < IssueKind::BlockedAccess);
+        assert!(IssueKind::BlockedAccess < IssueKind::Floating);
     }
 }
