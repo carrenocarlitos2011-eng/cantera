@@ -244,6 +244,15 @@ rápido posible sin importar el trabajo:
   `textureSampleGrad`), LOD lejano con el color medio de la textura, descarte
   de chunks por frustum y buffers reutilizados. Las formas no cúbicas y el pick
   no cambian.
+- **W33b. `check_sections` depende de las 26 secciones vecinas.** Un andamio
+  se sostiene hasta 6 bloques en horizontal de una columna apoyada, y 6 < 16,
+  así que el resultado de una sección depende de ella y de las 26 que la
+  rodean (antes bastaban 6). `check_sections` reúne los `BlockId` de ese
+  anillo y `check_ring(keys)` da las secciones que hay que volver a
+  comprobar tras una edición (lo usan `recheck` de la GUI y los tests
+  incrementales). `CheckOptions.gameplay` (apagado por defecto) activa
+  `blocked_access`: puertas con un bloque sólido delante o detrás y escaleras
+  con menos de 2 bloques libres encima.
 - **W34. La capa de ediciones guarda cada sección en un `Arc` y un relleno
   marca todas sus celdas como edición.** Clonar un `EditedWorld` (instantánea
   para el render o el guardado) copia punteros por sección, no celdas; solo la
@@ -283,7 +292,6 @@ produce la misma huella que `EditedWorld::materialize()` (verificado por
   abrir los `.litematic` de los ejemplos en Minecraft con Litematica.
 - **Fase 8** (exportar a mundo `.mca`): ver la hoja de ruta.
 - **`check` no conoce todas las reglas del juego**: no valida tamaños de
-  portales, spawn de mobs, redstone ni que un bloque con gravedad (arena,
-  grava) tenga apoyo; las reglas de soporte cubren los casos más comunes.
+  portales, spawn de mobs ni redstone; las reglas de soporte cubren los casos más comunes.
 - **El render pinta cubos de un color por bloque**: no enseña la dirección de
   una escalera ni estados finos; para eso está `check` y `describe`.
