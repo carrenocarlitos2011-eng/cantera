@@ -170,7 +170,7 @@ Hay que comprobar si `egui-phosphor 0.15` compila con egui 0.38.
 ## Render
 
 - `render.rs`: la constante de resaltado del WGSL pasa de
-  `vec3(1.0, 0.85, 0.1)` al naranja de la marca en lineal. No hay ningún otro
+  `vec3(1.0, 0.85, 0.1)` al naranja de la marca en sRGB normalizado `(0.851, 0.467, 0.259)`, el mismo espacio que la constante actual. No hay ningún otro
   cambio en el pipeline.
 - `HOVER_COLOR` y `SELECTION_COLOR` dejan de ser constantes y se leen de la
   paleta activa.
@@ -194,8 +194,8 @@ rediseño también pasan a `Strings`. Los que no se tocan se quedan como están
   - unos 8 polígonos del logo, y solo en las pantallas donde aparece;
   - 2 `Area` flotantes.
 - Medición:
-  - con un overlay de debug (`cfg(debug_assertions)` + variable de entorno
-    `CANTERA_FPS=1`) que muestra el tiempo de frame promedio de los últimos
+  - con un overlay que solo se activa con la variable de entorno
+    `CANTERA_FPS=1` (en cualquier build) y muestra el tiempo de frame promedio de los últimos
     120 frames;
   - se mide en build release con un modelo grande, antes del primer commit
     del rediseño y al final;
