@@ -77,7 +77,8 @@ pub fn floating<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
     egui::Area::new(egui::Id::unique(id))
-        .order(egui::Order::Foreground)
+        // Middle, like windows: a window opened later stacks above the card.
+        .order(egui::Order::Middle)
         .fixed_pos(pos)
         .pivot(pivot)
         .show(ctx, |ui| {
@@ -158,6 +159,27 @@ pub fn chip(
 mod tests {
     use super::*;
     use egui::{pos2, Pos2};
+
+    #[test]
+    fn floating_cards_stay_below_windows() {
+        // Windows live in Order::Middle; a card in Foreground would cover them.
+        let ctx = egui::Context::default();
+        let pal = crate::theme::ThemeMode::Dark.palette();
+        let mut order = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let r = floating(
+                ui.ctx(),
+                "card",
+                Pos2::ZERO,
+                egui::Align2::LEFT_TOP,
+                &pal,
+                |_| {},
+            );
+            order = Some(r.response.layer_id.order);
+        });
+        out.textures_delta.clear();
+        assert_eq!(order, Some(egui::Order::Middle));
+    }
 
     #[test]
     fn gradient_is_one_quad() {

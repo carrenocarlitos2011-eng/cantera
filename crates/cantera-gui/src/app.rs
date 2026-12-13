@@ -889,10 +889,15 @@ impl CanteraApp {
             return;
         };
         let mut done = None;
+        let pal = self.theme.palette();
         egui::Window::new("Game textures")
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), Sense::hover());
+                    ui_kit::paint_logo(ui.painter(), rect, pal.text, pal.accent);
+                });
                 ui.label(
                     "cantera can show the real block textures, read from your own Minecraft \
                      files (nothing is bundled).",
@@ -912,7 +917,7 @@ impl CanteraApp {
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Use selected").clicked() {
+                    if ui_kit::primary_button(ui, &pal, None, "Use selected").clicked() {
                         done = Some(true);
                     }
                     if ui.button("Keep flat colors").clicked() {
@@ -1534,16 +1539,24 @@ impl CanteraApp {
     }
 
     fn conversion_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Conversion");
-        match &self.project.path {
-            Some(p) => ui.label(format!("Model: {}", file_name(p))),
-            None => ui.weak("No model yet: File → Open… or drop a file here"),
-        };
-        ui.separator();
-        if self.project.path.as_deref().is_some_and(is_schematic) {
-            ui.label("A schematic: its size and blocks are fixed; edit them in the view.");
-            ui.separator();
-            if self.version_combo(ui) {
+        let s = self.locale.strings();
+        ui.heading(s.conversion);
+        let schematic = self.project.path.as_deref().is_some_and(is_schematic);
+        ui_kit::section(ui, "model", s.section_model, true, |ui| {
+            match &self.project.path {
+                Some(p) => ui.label(file_name(p)),
+                None => ui.weak("No model yet: File → Open… or drop a file here"),
+            };
+            if schematic {
+                ui.label("A schematic: its size and blocks are fixed; edit them in the view.");
+            }
+        });
+        if schematic {
+            let mut changed = false;
+            ui_kit::section(ui, "version", s.section_version, false, |ui| {
+                changed = self.version_combo(ui);
+            });
+            if changed {
                 self.request_convert(false);
             }
             return;
@@ -1553,145 +1566,153 @@ impl CanteraApp {
         let mut grid_changed = false;
         let mut debounced = false;
 
-        ui.label("Size");
-        ui.horizontal(|ui| {
-            for (mode, label) in [
-                (SizeMode::Size, "Longest side"),
-                (SizeMode::Height, "Height"),
-                (SizeMode::Scale, "Scale"),
-            ] {
-                model_changed |= ui.radio_value(&mut self.size_mode, mode, label).changed();
-            }
-        });
-        let value = match self.size_mode {
-            SizeMode::Scale => ui.add(
-                egui::DragValue::new(&mut self.scale_value)
-                    .range(0.001..=1000.0)
-                    .speed(0.01)
-                    .suffix(" blocks per unit"),
-            ),
-            _ => ui.add(
-                egui::DragValue::new(&mut self.size_value)
-                    .range(1..=4096)
-                    .suffix(" blocks"),
-            ),
-        };
-        debounced |= value.changed();
-        self.project.model.size = match self.size_mode {
-            SizeMode::Size => SizeSpec::Size(self.size_value),
-            SizeMode::Height => SizeSpec::Height(self.size_value),
-            SizeMode::Scale => SizeSpec::Scale(self.scale_value),
-        };
+        ui_kit::section(ui, "size", s.section_size, true, |ui| {
+            ui.horizontal(|ui| {
+                for (mode, label) in [
+                    (SizeMode::Size, "Longest side"),
+                    (SizeMode::Height, "Height"),
+                    (SizeMode::Scale, "Scale"),
+                ] {
+                    model_changed |= ui.radio_value(&mut self.size_mode, mode, label).changed();
+                }
+            });
+            let value = match self.size_mode {
+                SizeMode::Scale => ui.add(
+                    egui::DragValue::new(&mut self.scale_value)
+                        .range(0.001..=1000.0)
+                        .speed(0.01)
+                        .suffix(" blocks per unit"),
+                ),
+                _ => ui.add(
+                    egui::DragValue::new(&mut self.size_value)
+                        .range(1..=4096)
+                        .suffix(" blocks"),
+                ),
+            };
+            debounced |= value.changed();
+            self.project.model.size = match self.size_mode {
+                SizeMode::Size => SizeSpec::Size(self.size_value),
+                SizeMode::Height => SizeSpec::Height(self.size_value),
+                SizeMode::Scale => SizeSpec::Scale(self.scale_value),
+            };
 
-        let up_text = |u: Option<Up>| match u {
-            None => "Auto",
-            Some(Up::Y) => "Y",
-            Some(Up::Z) => "Z",
-        };
-        egui::ComboBox::from_label("Up axis")
-            .selected_text(up_text(self.project.model.up))
-            .show_ui(ui, |ui| {
-                for u in [None, Some(Up::Y), Some(Up::Z)] {
-                    model_changed |= ui
-                        .selectable_value(&mut self.project.model.up, u, up_text(u))
+            let up_text = |u: Option<Up>| match u {
+                None => "Auto",
+                Some(Up::Y) => "Y",
+                Some(Up::Z) => "Z",
+            };
+            egui::ComboBox::from_label("Up axis")
+                .selected_text(up_text(self.project.model.up))
+                .show_ui(ui, |ui| {
+                    for u in [None, Some(Up::Y), Some(Up::Z)] {
+                        model_changed |= ui
+                            .selectable_value(&mut self.project.model.up, u, up_text(u))
+                            .changed();
+                    }
+                });
+        });
+
+        ui_kit::section(ui, "fill", s.section_fill, true, |ui| {
+            let grid = &mut self.project.grid;
+            egui::ComboBox::from_label("Fill")
+                .selected_text(match grid.fill {
+                    FillMode::Hollow => "Hollow",
+                    FillMode::Solid => "Solid",
+                })
+                .show_ui(ui, |ui| {
+                    grid_changed |= ui
+                        .selectable_value(&mut grid.fill, FillMode::Hollow, "Hollow")
                         .changed();
-                }
-            });
-
-        ui.separator();
-        let grid = &mut self.project.grid;
-        egui::ComboBox::from_label("Fill")
-            .selected_text(match grid.fill {
-                FillMode::Hollow => "Hollow",
-                FillMode::Solid => "Solid",
-            })
-            .show_ui(ui, |ui| {
-                grid_changed |= ui
-                    .selectable_value(&mut grid.fill, FillMode::Hollow, "Hollow")
-                    .changed();
-                grid_changed |= ui
-                    .selectable_value(&mut grid.fill, FillMode::Solid, "Solid")
-                    .changed();
-            });
-        ui.add_enabled_ui(grid.fill == FillMode::Solid, |ui| {
-            ui.label("Interior block (empty = most used)");
-            let r = ui.text_edit_singleline(&mut self.interior_text);
-            if r.lost_focus() {
-                let value = Some(self.interior_text.trim().to_string()).filter(|s| !s.is_empty());
-                if value != grid.interior {
-                    grid.interior = value;
-                    grid_changed = true;
-                }
-            }
-        });
-
-        let palette_text = match &grid.palette {
-            PaletteSource::Preset(name) => name.clone(),
-            PaletteSource::File(p) => file_name(p),
-        };
-        let mut pick_palette = false;
-        egui::ComboBox::from_label("Palette")
-            .selected_text(palette_text)
-            .show_ui(ui, |ui| {
-                for preset in PRESETS {
-                    let selected = matches!(&grid.palette, PaletteSource::Preset(p) if p == preset);
-                    if ui.selectable_label(selected, *preset).clicked() && !selected {
-                        grid.palette = PaletteSource::Preset(preset.to_string());
+                    grid_changed |= ui
+                        .selectable_value(&mut grid.fill, FillMode::Solid, "Solid")
+                        .changed();
+                });
+            ui.add_enabled_ui(grid.fill == FillMode::Solid, |ui| {
+                ui.label("Interior block (empty = most used)");
+                let r = ui.text_edit_singleline(&mut self.interior_text);
+                if r.lost_focus() {
+                    let value =
+                        Some(self.interior_text.trim().to_string()).filter(|s| !s.is_empty());
+                    if value != grid.interior {
+                        grid.interior = value;
                         grid_changed = true;
                     }
                 }
-                pick_palette = ui.selectable_label(false, "File…").clicked();
             });
-        if pick_palette {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Palette", &["txt"])
-                .pick_file()
-            {
-                grid.palette = PaletteSource::File(path);
-                grid_changed = true;
-            }
-        }
+        });
 
-        ui.label("Force one block (empty = match colors)");
-        let r = ui.text_edit_singleline(&mut self.block_text);
-        if r.lost_focus() {
-            let value = Some(self.block_text.trim().to_string()).filter(|s| !s.is_empty());
-            if value != grid.block {
-                grid.block = value;
-                grid_changed = true;
-            }
-        }
-
-        grid_changed |= self.version_combo(ui);
-        let grid = &mut self.project.grid;
-
-        let colors_text = grid
-            .colors
-            .as_deref()
-            .map_or("Bundled".to_string(), file_name);
-        let mut pick_colors = false;
-        egui::ComboBox::from_label("Color table")
-            .selected_text(colors_text)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(grid.colors.is_none(), "Bundled")
-                    .clicked()
-                    && grid.colors.is_some()
+        ui_kit::section(ui, "blocks", s.section_blocks, true, |ui| {
+            let grid = &mut self.project.grid;
+            let palette_text = match &grid.palette {
+                PaletteSource::Preset(name) => name.clone(),
+                PaletteSource::File(p) => file_name(p),
+            };
+            let mut pick_palette = false;
+            egui::ComboBox::from_label("Palette")
+                .selected_text(palette_text)
+                .show_ui(ui, |ui| {
+                    for preset in PRESETS {
+                        let selected =
+                            matches!(&grid.palette, PaletteSource::Preset(p) if p == preset);
+                        if ui.selectable_label(selected, *preset).clicked() && !selected {
+                            grid.palette = PaletteSource::Preset(preset.to_string());
+                            grid_changed = true;
+                        }
+                    }
+                    pick_palette = ui.selectable_label(false, "File…").clicked();
+                });
+            if pick_palette {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Palette", &["txt"])
+                    .pick_file()
                 {
-                    grid.colors = None;
+                    grid.palette = PaletteSource::File(path);
                     grid_changed = true;
                 }
-                pick_colors = ui.selectable_label(false, "File…").clicked();
-            });
-        if pick_colors {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Color table", &["json"])
-                .pick_file()
-            {
-                grid.colors = Some(path);
-                grid_changed = true;
             }
-        }
+
+            ui.label("Force one block (empty = match colors)");
+            let r = ui.text_edit_singleline(&mut self.block_text);
+            if r.lost_focus() {
+                let value = Some(self.block_text.trim().to_string()).filter(|s| !s.is_empty());
+                if value != grid.block {
+                    grid.block = value;
+                    grid_changed = true;
+                }
+            }
+
+            let colors_text = grid
+                .colors
+                .as_deref()
+                .map_or("Bundled".to_string(), file_name);
+            let mut pick_colors = false;
+            egui::ComboBox::from_label("Color table")
+                .selected_text(colors_text)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(grid.colors.is_none(), "Bundled")
+                        .clicked()
+                        && grid.colors.is_some()
+                    {
+                        grid.colors = None;
+                        grid_changed = true;
+                    }
+                    pick_colors = ui.selectable_label(false, "File…").clicked();
+                });
+            if pick_colors {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Color table", &["json"])
+                    .pick_file()
+                {
+                    grid.colors = Some(path);
+                    grid_changed = true;
+                }
+            }
+        });
+
+        ui_kit::section(ui, "version", s.section_version, false, |ui| {
+            grid_changed |= self.version_combo(ui);
+        });
 
         if debounced {
             self.debounce.push(Instant::now(), ());
@@ -1726,14 +1747,31 @@ impl CanteraApp {
     }
 
     fn materials_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Materials");
-        if self.project.world.is_none() {
+        let s = self.locale.strings();
+        let pal = self.pal();
+        let counts = self.project.counts.clone();
+        let has_world = self.project.world.is_some();
+        ui.horizontal(|ui| {
+            ui.heading(s.materials);
+            if has_world {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui_kit::icon_button(
+                        ui,
+                        &pal,
+                        egui_phosphor::regular::COPY,
+                        false,
+                        "Copy list",
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().copy_text(materials_text(&counts));
+                    }
+                });
+            }
+        });
+        if !has_world {
             ui.weak("Nothing converted yet");
             return;
-        }
-        let counts = self.project.counts.clone();
-        if ui.button("Copy list").clicked() {
-            ui.ctx().copy_text(materials_text(&counts));
         }
         let excluded = self.project.grid.exclude.len();
         if excluded > 0 {
@@ -1746,37 +1784,47 @@ impl CanteraApp {
         }
         ui.separator();
         if let Some(id) = self.selected.clone() {
-            ui.label(format!("Selected: {}", short_id(&id)));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Replace…").clicked() {
-                    self.replace_from = Some(id.clone());
-                    self.replace_query.clear();
-                }
-                let converted = !self.project.path.as_deref().is_some_and(is_schematic);
-                if ui
-                    .add_enabled(converted, egui::Button::new("Exclude"))
-                    .on_hover_text("Remove from the palette and match again")
-                    .clicked()
-                    && self.project.exclude(&id)
-                {
-                    self.selected = None;
-                    self.request_convert(false);
-                }
-                let r = self.block_ref(&id);
-                let on = r.is_some() && r == Some(self.highlight);
-                if ui.selectable_label(on, "Highlight").clicked() {
-                    self.highlight = if on {
-                        NO_HIGHLIGHT
-                    } else {
-                        r.unwrap_or(NO_HIGHLIGHT)
-                    };
-                }
-            });
-            ui.separator();
+            egui::Frame::new()
+                .fill(pal.widget)
+                .corner_radius(6)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.label(format!("Selected: {}", short_id(&id)));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Replace…").clicked() {
+                            self.replace_from = Some(id.clone());
+                            self.replace_query.clear();
+                        }
+                        let converted = !self.project.path.as_deref().is_some_and(is_schematic);
+                        if ui
+                            .add_enabled(converted, egui::Button::new("Exclude"))
+                            .on_hover_text("Remove from the palette and match again")
+                            .clicked()
+                            && self.project.exclude(&id)
+                        {
+                            self.selected = None;
+                            self.request_convert(false);
+                        }
+                        let r = self.block_ref(&id);
+                        let on = r.is_some() && r == Some(self.highlight);
+                        if ui.selectable_label(on, "Highlight").clicked() {
+                            self.highlight = if on {
+                                NO_HIGHLIGHT
+                            } else {
+                                r.unwrap_or(NO_HIGHLIGHT)
+                            };
+                        }
+                    });
+                });
+            ui.add_space(4.0);
         }
         ui.horizontal(|ui| {
-            ui.label("Search");
-            ui.text_edit_singleline(&mut self.materials_query);
+            ui.label(ui_kit::icon(egui_phosphor::regular::MAGNIFYING_GLASS).weak());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.materials_query)
+                    .hint_text("Search")
+                    .desired_width(f32::INFINITY),
+            );
         });
         let rows = filter_counts(&counts, &self.materials_query);
         if rows.len() < counts.len() {
@@ -1789,8 +1837,9 @@ impl CanteraApp {
                 .striped(true)
                 .show(ui, |ui| {
                     for (id, n) in rows {
+                        ui.set_min_height(24.0);
                         let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
+                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
                         self.paint_swatch(ui, rect, id);
                         let selected = self.selected.as_deref() == Some(id.as_str());
                         // Block states make long ids: cut the name, show all on hover.
