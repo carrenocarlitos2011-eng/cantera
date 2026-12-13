@@ -1,0 +1,31 @@
+title: "[Build] "
+labels: ["show-your-build"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Show what you made with cantera! Screenshots, videos and the command or script you used all help others learn.
+  - type: textarea
+    id: images
+    attributes:
+      label: Screenshots or video
+      description: Drag images or a short video here. A before/after (model and build) works best.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Source model or script
+      description: Where the model came from (and its license), or a short description of your script.
+  - type: textarea
+    id: how
+    attributes:
+      label: How you made it
+      description: The `cantera convert` command, GUI settings or Python code you used.
+      render: shell
+  - type: checkboxes
+    id: share
+    attributes:
+      label: Sharing
+      options:
+        - label: The cantera project may repost these images (with credit to me).
