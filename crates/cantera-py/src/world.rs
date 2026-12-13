@@ -808,18 +808,24 @@ impl PyWorld {
     /// incomplete, tall plants missing a half, water or lava that can flow
     /// out, groups of blocks that do not touch the ground layer (`floating`;
     /// `ground` is that layer's `y`, default the lowest block) and blocks
-    /// that do not exist in the world's Minecraft version.
+    /// that do not exist in the world's Minecraft version. Sand, gravel,
+    /// concrete powder, anvils and dragon eggs over nothing, and scaffolding
+    /// more than 6 blocks from a supported column, are `falling_block`.
+    /// With `gameplay=True` it also reports `blocked_access`: doors with a
+    /// solid block in front or behind and stairs with less than 2 blocks of
+    /// headroom.
     ///
     /// Looks in `region` (default: the whole build); `limit` caps how many of
     /// each kind are listed (the totals still count all). Returns a
     /// `CheckReport`: `report.ok`, `report.issues`, `print(report)`.
-    #[pyo3(signature = (region=None, *, floating=true, ground=None, limit=50))]
+    #[pyo3(signature = (region=None, *, floating=true, ground=None, gameplay=false, limit=50))]
     fn check(
         &self,
         py: Python<'_>,
         region: Option<&Bound<'_, PyAny>>,
         floating: bool,
         ground: Option<i64>,
+        gameplay: bool,
         limit: usize,
     ) -> PyResult<PyCheckReport> {
         const CALL: &str = "World.check";
@@ -839,7 +845,7 @@ impl PyWorld {
         let opts = CheckOptions {
             floating,
             ground,
-            gameplay: false,
+            gameplay,
             limit,
             data_version: self.version.data_version,
         };

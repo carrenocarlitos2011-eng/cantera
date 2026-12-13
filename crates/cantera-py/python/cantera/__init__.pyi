@@ -193,7 +193,8 @@ class Issue:
 
     kind: str
     """``"unsupported"``, ``"broken_door"``, ``"broken_bed"``, ``"broken_plant"``,
-    ``"loose_fluid"``, ``"floating"`` or ``"too_new"``."""
+    ``"loose_fluid"``, ``"falling_block"``, ``"blocked_access"`` (only with
+    ``gameplay=True``), ``"floating"`` or ``"too_new"``."""
     pos: Optional[Tuple[int, int, int]]
     """Where it is: the block itself, or for ``"floating"`` the lowest corner of the loose group."""
     block: Optional[str]
@@ -621,6 +622,7 @@ class World:
         *,
         floating: bool = True,
         ground: Optional[int] = None,
+        gameplay: bool = False,
         limit: int = 50,
     ) -> CheckReport:
         """Looks for the mistakes that look fine in a render but break in the game,
@@ -629,7 +631,11 @@ class World:
         plants missing a half, water or lava that can flow out, groups of blocks
         that do not touch the ground layer (``floating``; ``ground`` is that
         layer's ``y``, default the lowest block) and blocks that do not exist in
-        the world's Minecraft version.
+        the world's Minecraft version. Sand, gravel, concrete powder, anvils and
+        dragon eggs over nothing, and scaffolding more than 6 blocks from a
+        supported column, are ``"falling_block"``. With ``gameplay=True`` it also
+        reports ``"blocked_access"``: doors with a solid block in front or behind
+        and stairs with less than 2 blocks of headroom.
 
         Looks in ``region`` (default: the whole build); ``limit`` caps how many of
         each kind are listed (the totals still count all).

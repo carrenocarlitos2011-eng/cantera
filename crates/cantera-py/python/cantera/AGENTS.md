@@ -29,10 +29,15 @@ w.save("build.litematic")
      nothing to hold it;
    - `broken_door`, `broken_bed`, `broken_plant`: a half is missing, or it hangs in the air;
    - `loose_fluid`: water or lava with air under or beside it (it would flow);
+   - `falling_block`: sand, gravel, concrete powder, anvil or dragon egg over nothing, or
+     scaffolding with no supported column within 6 blocks (a column without a base reports
+     only its lowest block);
+   - `blocked_access` (only with `w.check(gameplay=True)`): a door with a solid block in front
+     or behind, or stairs with less than 2 blocks of headroom;
    - `floating`: a group of blocks that does not touch the ground layer;
    - `too_new`: a block that does not exist in the world's Minecraft version.
 5. **Correct** the cause, not the symptom, and run again until `w.check().ok`.
-   `w.check(region=...)` looks at a part; `floating=False` skips the slow check on
+   `w.check(region=...)` looks at a part; `gameplay=True` adds `blocked_access`; `floating=False` skips the slow check on
    huge worlds; `limit=` lists more than 50 per kind.
 
 Done means: `check()` is clean, the render looks right, `save()` wrote the file.

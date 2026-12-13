@@ -90,6 +90,8 @@ print(c.guide())      # AGENTS.md: the loop, the rules and the cheat sheet
 | `unsupported` | torch, plant, carpet, rail, sign, ladder, button or lantern with nothing to hold it |
 | `broken_door`, `broken_bed`, `broken_plant` | a half is missing, or it hangs in the air |
 | `loose_fluid` | water or lava with air under or beside it |
+| `falling_block` | sand, gravel, concrete powder, anvil or dragon egg over nothing; scaffolding with no supported column within 6 blocks |
+| `blocked_access` | only with `gameplay=True`: a door with a solid block in front or behind, or stairs with less than 2 blocks of headroom |
 | `floating` | a group of blocks that does not touch the ground layer (`ground=` moves that layer) |
 | `too_new` | a block that does not exist in the world's Minecraft version |
 
@@ -97,7 +99,7 @@ The report has `ok`, `issues`, `totals` (all of them, even past `limit`),
 `notes` and a readable `print(report)`. `limit=` caps how many of each kind are
 listed; `floating=False` skips the connectivity check on huge worlds (it is
 skipped, with a note, above 2^29 cells). `check()` does not know every rule of
-the game: it does not look at portals, redstone or falling blocks.
+the game: it does not look at portals or redstone.
 
 `fingerprint()` hashes block names and positions, so it does not depend on the
 process, the order the blocks were placed or how they are stored. Saved files

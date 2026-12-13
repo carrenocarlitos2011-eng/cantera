@@ -72,14 +72,19 @@ TOOLS = [
         "name": "check",
         "description": (
             "Find what breaks in the game with exact coordinates: unsupported torches/plants/ladders, "
-            "broken doors/beds/tall plants, water or lava that can flow out, floating structures, "
-            "blocks too new for the version. Fix every issue, then check again."
+            "broken doors/beds/tall plants, water or lava that can flow out, sand/gravel/anvils/scaffolding that "
+            "would fall, floating structures, blocks too new for the version; with gameplay=true also doors "
+            "with a solid block in the way and stairs without 2 blocks of headroom. Fix every issue, then check again."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "region": _REGION,
                 "floating": {"type": "boolean", "description": "Look for floating groups (default true)."},
+                "gameplay": {
+                    "type": "boolean",
+                    "description": "Also report doors with a solid block in front/behind and stairs with less than 2 blocks of headroom (default false).",
+                },
                 "limit": {"type": "integer", "description": "Most issues listed per kind (default 50)."},
             },
         },
@@ -171,7 +176,10 @@ def call(session, name, args):
         return [{"type": "image", "data": base64.b64encode(image.png()).decode(), "mimeType": "image/png"}], False
     if name == "check":
         report = session.world.check(
-            _region(args.get("region")), floating=args.get("floating", True), limit=int(args.get("limit", 50))
+            _region(args.get("region")),
+            floating=args.get("floating", True),
+            gameplay=bool(args.get("gameplay", False)),
+            limit=int(args.get("limit", 50)),
         )
         return text(str(report)), False
     if name == "describe":

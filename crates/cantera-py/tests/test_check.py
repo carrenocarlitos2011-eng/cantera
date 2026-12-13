@@ -163,3 +163,61 @@ def test_fingerprint_survives_a_template_round_trip():
     shifted = c.World()
     shifted.box((10, 0, 10), (14, 3, 14), "oak_planks", hollow=True)
     assert w.fingerprint() == shifted.fingerprint()
+
+
+@pytest.mark.parametrize("name", ["sand", "gravel", "white_concrete_powder", "anvil"])
+def test_falling_blocks_are_reported_with_coordinates(name):
+    w = c.World()
+    floor(w)
+    w.set((3, 5, 3), name)
+    r = w.check(floating=False)
+    assert kinds(r) == ["falling_block"]
+    (issue,) = r.issues
+    assert issue.pos == (3, 5, 3) and "(3, 5, 3)" in issue.message
+    ok = c.World()
+    floor(ok)
+    ok.set((3, 1, 3), name)
+    assert ok.check(floating=False).ok
+
+
+def test_scaffolding_reaches_six_blocks_and_loops_fall():
+    w = c.World()
+    w.box((-2, 0, -2), (12, 0, 2), "stone")
+    w.box((0, 1, 0), (0, 5, 0), "scaffolding")
+    w.box((1, 5, 0), (6, 5, 0), "scaffolding")
+    assert w.check(floating=False).ok
+    w.set((7, 5, 0), "scaffolding")
+    (issue,) = w.check(floating=False).issues
+    assert issue.kind == "falling_block" and issue.pos == (7, 5, 0)
+
+    loop = c.World()
+    floor(loop)
+    loop.set((3, 8, 3), "scaffolding")
+    loop.set((4, 8, 3), "scaffolding")
+    assert [i.pos for i in loop.check(floating=False).issues] == [(3, 8, 3), (4, 8, 3)]
+
+
+def test_gameplay_is_opt_in():
+    w = c.World()
+    floor(w)
+    w.set((4, 1, 4), "oak_door[half=lower,facing=south]")
+    w.set((4, 2, 4), "oak_door[half=upper,facing=south]")
+    w.set((4, 1, 5), "stone")
+    assert w.check(floating=False).ok
+    r = w.check(floating=False, gameplay=True)
+    assert kinds(r) == ["blocked_access"] and r.issues[0].pos == (4, 1, 4)
+
+    s = c.World()
+    floor(s)
+    s.set((2, 1, 2), "oak_stairs[facing=north,half=bottom]")
+    s.set((2, 3, 2), "stone")
+    assert s.check(floating=False).ok
+    assert kinds(s.check(floating=False, gameplay=True)) == ["blocked_access"]
+    s.set((2, 3, 2), "air")
+    s.set((2, 4, 2), "stone")
+    assert s.check(floating=False, gameplay=True).ok
+
+
+def test_gameplay_is_keyword_only():
+    with pytest.raises(TypeError):
+        c.World().check(None, True, None, True)

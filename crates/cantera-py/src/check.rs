@@ -28,7 +28,8 @@ impl From<&Issue> for PyIssue {
 #[pymethods]
 impl PyIssue {
     /// What kind of problem: `"unsupported"`, `"broken_door"`, `"broken_bed"`,
-    /// `"broken_plant"`, `"loose_fluid"`, `"floating"` or `"too_new"`.
+    /// `"broken_plant"`, `"loose_fluid"`, `"falling_block"`, `"blocked_access"`
+    /// (only with `gameplay=True`), `"floating"` or `"too_new"`.
     #[getter]
     fn kind(&self) -> &'static str {
         self.kind

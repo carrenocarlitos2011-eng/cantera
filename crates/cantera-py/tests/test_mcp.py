@@ -63,6 +63,20 @@ def test_handshake_and_tool_list(client):
     assert client.send("ping")["result"] == {}
 
 
+def test_check_gameplay_flag(client):
+    code = "\n".join(
+        [
+            "w.box((0,0,0),(9,0,9),'stone')",
+            "w.set((4,1,4),'oak_door[half=lower,facing=south]')",
+            "w.set((4,2,4),'oak_door[half=upper,facing=south]')",
+            "w.set((4,1,5),'stone')",
+        ]
+    )
+    client.tool("build", code=code)
+    assert "nothing found" in text(client.tool("check", floating=False))
+    assert "blocked_access" in text(client.tool("check", floating=False, gameplay=True))
+
+
 def test_the_whole_loop(client, tmp_path):
     built = client.tool("build", code="w.box((0,0,0),(9,0,9),'stone')\nw.set((4,4,4),'torch')\nprint('hi')")
     assert not built["isError"] and "hi" in text(built)
