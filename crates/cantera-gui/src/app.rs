@@ -2175,6 +2175,7 @@ impl CanteraApp {
             "banners",
             pos,
             egui::Align2::CENTER_BOTTOM,
+            rect,
             pal,
             |ui| {
                 ui.set_max_width((rect.width() - 48.0).max(200.0));
@@ -2237,7 +2238,7 @@ impl CanteraApp {
     /// Vertical tool buttons floating at the top left of the viewport.
     fn tool_rail(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
         let pos = rect.left_top() + egui::vec2(12.0, 12.0);
-        ui_kit::floating(ctx, "tools", pos, egui::Align2::LEFT_TOP, pal, |ui| {
+        ui_kit::floating(ctx, "tools", pos, egui::Align2::LEFT_TOP, rect, pal, |ui| {
             for (i, (tool, label)) in Tool::ALL.iter().enumerate() {
                 let hint = if i == 0 {
                     "Esc".to_string()
@@ -2279,26 +2280,26 @@ impl CanteraApp {
         if !brush && !select {
             return;
         }
-        let (pos, width) = pill_span(rect);
+        let span = pill_span(rect);
         ui_kit::floating(
             ctx,
             "tool_options",
-            pos,
+            span.center_top(),
             egui::Align2::CENTER_TOP,
+            span,
             pal,
             |ui| {
                 // Frame margin and stroke take 14 px of the span.
-                ui.set_max_width((width - 14.0).max(0.0));
+                ui.set_max_width((span.width() - 14.0).max(0.0));
                 // Break the row between widgets, never inside a label.
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                ui.horizontal_wrapped(|ui| {
-                    if brush {
-                        self.brush_row(ui);
-                    }
-                    if select {
-                        self.selection_row(ui);
-                    }
-                });
+                // One block under the other: brush, then the selection rows.
+                if brush {
+                    ui.horizontal_wrapped(|ui| self.brush_row(ui));
+                }
+                if select {
+                    self.selection_row(ui);
+                }
             },
         );
     }
@@ -2795,12 +2796,12 @@ impl CanteraApp {
 }
 
 /// Phosphor glyph for a tool in the floating rail.
-/// Top-center anchor and width for the options pill: the part of the
-/// viewport's top edge right of the tool rail, minus a margin each side.
-fn pill_span(rect: Rect) -> (egui::Pos2, f32) {
-    let left = rect.left() + 68.0;
-    let width = (rect.right() - 12.0 - left).max(0.0);
-    (egui::pos2(left + width / 2.0, rect.top() + 12.0), width)
+/// Where the options pill may sit: the viewport right of the tool rail,
+/// minus a margin on each side.
+fn pill_span(rect: Rect) -> Rect {
+    let min = egui::pos2(rect.left() + 68.0, rect.top() + 12.0);
+    let max = egui::pos2(rect.right() - 12.0, rect.bottom() - 12.0);
+    Rect::from_min_max(min, max.max(min))
 }
 
 fn tool_icon(tool: Tool) -> &'static str {
@@ -2882,16 +2883,13 @@ mod tests {
     fn pill_span_stays_in_viewport_right_of_rail() {
         for width in [160.0, 240.0, 900.0] {
             let rect = Rect::from_min_size(egui::pos2(270.0, 40.0), egui::vec2(width, 500.0));
-            let (pos, max_w) = super::pill_span(rect);
+            let span = super::pill_span(rect);
+            assert!(span.left() >= rect.left() + 68.0, "{width}: overlaps rail");
             assert!(
-                pos.x - max_w / 2.0 >= rect.left() + 68.0,
-                "{width}: overlaps rail"
-            );
-            assert!(
-                pos.x + max_w / 2.0 <= rect.right() - 12.0,
+                span.right() <= rect.right() - 12.0,
                 "{width}: past right edge"
             );
-            assert_eq!(pos.y, rect.top() + 12.0);
+            assert_eq!(span.top(), rect.top() + 12.0);
         }
     }
 

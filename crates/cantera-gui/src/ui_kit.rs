@@ -67,20 +67,33 @@ pub fn section<R>(
 }
 
 /// A rounded card that floats over the viewport (tool rail, option pill,
-/// banners). `pivot` says which corner of the card sits at `pos`.
+/// banners). `pivot` says which corner of the card sits at `pos`; the card
+/// never leaves `bounds`.
 pub fn floating<R>(
     ctx: &egui::Context,
     id: &str,
     pos: egui::Pos2,
     pivot: egui::Align2,
+    bounds: Rect,
     pal: &Palette,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    egui::Area::new(egui::Id::unique(id))
+    let id = egui::Id::unique(id);
+    // Place by last frame's size; a card wider than `bounds` starts at their
+    // left edge (egui's own constrain would centre the overflow).
+    let size = ctx
+        .memory(|m| m.area_rect(id))
+        .map_or(egui::Vec2::ZERO, |r| r.size());
+    let want = pivot.anchor_size(pos, size).min;
+    let left_top = egui::pos2(
+        want.x.min(bounds.right() - size.x).max(bounds.left()),
+        want.y.min(bounds.bottom() - size.y).max(bounds.top()),
+    );
+    egui::Area::new(id)
         // Middle, like windows: a window opened later stacks above the card.
         .order(egui::Order::Middle)
-        .fixed_pos(pos)
-        .pivot(pivot)
+        .fixed_pos(left_top)
+        .constrain(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(pal.panel)
@@ -172,6 +185,7 @@ mod tests {
                 "card",
                 Pos2::ZERO,
                 egui::Align2::LEFT_TOP,
+                Rect::EVERYTHING,
                 &pal,
                 |_| {},
             );
@@ -179,6 +193,34 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(order, Some(egui::Order::Middle));
+    }
+
+    #[test]
+    fn floating_card_stays_inside_bounds() {
+        // A card wider than its bounds starts at their left edge instead of
+        // spilling over whatever sits left of them (the tool rail).
+        let ctx = egui::Context::default();
+        let pal = crate::theme::ThemeMode::Dark.palette();
+        let bounds = Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 400.0));
+        let mut rect = Rect::NOTHING;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let r = floating(
+                    ui.ctx(),
+                    "wide",
+                    bounds.center_top(),
+                    egui::Align2::CENTER_TOP,
+                    bounds,
+                    &pal,
+                    |ui| {
+                        ui.allocate_exact_size(egui::vec2(400.0, 20.0), egui::Sense::hover());
+                    },
+                );
+                rect = r.response.rect;
+            });
+            out.textures_delta.clear();
+        }
+        assert!(rect.left() >= bounds.left(), "{rect:?}");
     }
 
     #[test]
