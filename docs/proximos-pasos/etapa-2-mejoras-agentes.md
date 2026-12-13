@@ -5,7 +5,9 @@
 > Todas respetan los principios del proyecto: *"Python da órdenes, Rust hace el trabajo"*, ejecución en paralelo con `rayon` sin el GIL, memoria dispersa `O(construido)` y validación determinista.
 
 > **Estado (2026-12-12):** Pasos 1 a 4 hechos. Decisiones: W33b (check), W35
-> (`slice_text`), W36 (`connect`), W37 y W38 (`highlight_issues`).
+> (`slice_text`), W36 (`connect`), W37 y W38 (`highlight_issues`), W39 (translucidez). La Etapa 2 está cerrada;
+> lo que queda (vista previa de `cantera-gui` con alfa, formas finas) está en
+> `pendientes-y-mejoras.md`.
 
 ---
 

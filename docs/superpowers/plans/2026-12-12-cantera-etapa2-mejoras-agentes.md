@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Numeración final de decisiones (2026-12-12):** el plan usaba W34–W37, pero W34 ya estaba en uso. Quedaron: **W35** `slice_text` (Task 2), **W36** `connect` (Task 4), **W37** marcadores de errores y **W38** `highlight_issues` (Task 6), y **W39** translucidez (añadida después). Donde el texto de abajo dice otra cosa, vale esta nota. Tras las Tasks 1–6 se añadieron cajas para camas, cofres, yunques, botones, placas, escaleras de mano, cadenas, faroles y campanas, y la translucidez de hojas, cristal tintado y hielo azul.
+
 **Goal:** cerrar los cuatro bloques de la Etapa 2 (`check` con bloques de gravedad y accesibilidad, planos 2D en texto `slice_text`, auto-conexión paralela `connect` y geometría no cúbica completa + `highlight_issues` en `cantera-render`) para que un agente autónomo pueda **Construir → Ver → Validar → Corregir** con precisión espacial, pocos tokens y sin bucles manuales en Python.
 
 **Architecture:** toda la lógica pesada vive en Rust sobre secciones dispersas `16³` (`Arc<Section>` copy-on-write) paralelizada con `rayon` y ejecutada desde PyO3 liberando el GIL (`py.detach`).

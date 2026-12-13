@@ -264,8 +264,12 @@ What the Python package does, in short (the user guide is
 - reuse parts with templates (`copy`, `paste` with rotation and mirror that turn
   block states, `paste_many`);
 - generate terrain, noise, roads and scattered trees with numpy;
-- look at the result (`render`) and find what would break in the game
-  (`check`, `describe`, `fingerprint`);
+- look at the result (`render`, with the real shape of stairs, fences, beds and
+  chests, translucent glass, water and leaves, and `highlight_issues=True` to
+  circle the blocks `check()` reports) and find what would break in the game
+  (`check`, `describe`, `slice_text` for exact text plans, `fingerprint`);
+- set fence arms, wall posts and stair corners from the neighbours with
+  `connect()`;
 - `cantera.guide()`, a stdio MCP server (`python -m cantera.mcp`) and a Claude
   Code skill (`skills/cantera-build`) so an agent can run that loop alone.
 
