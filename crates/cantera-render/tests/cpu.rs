@@ -333,3 +333,75 @@ fn far_views_use_coarser_meshes_and_stay_recognisable() {
         assert!((a[k] - b[k]).abs() < 20.0, "{a:?} vs {b:?}");
     }
 }
+
+/// Fraction of pixels that differ at all between two pictures.
+fn differing(a: &Image, b: &Image) -> f64 {
+    let n = a.rgba.len() / 4;
+    let bad = a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .filter(|(p, q)| p != q)
+        .count();
+    bad as f64 / n as f64
+}
+
+fn stair_row(facing: &str, half: &str) -> World {
+    let mut w = world_of(&[(IVec3::new(0, -1, 0), IVec3::new(4, -1, 4), "stone")]);
+    for x in 0..5 {
+        w.set(
+            IVec3::new(x, 0, 2),
+            block(&format!("oak_stairs[facing={facing},half={half}]")),
+        );
+    }
+    w
+}
+
+#[test]
+fn inverted_stair_looks_clearly_different_from_right_stair() {
+    let view = cpu(View::Iso { corner: 0 });
+    let mut right = stair_row("north", "bottom");
+    let mut turned = stair_row("south", "bottom");
+    let mut upside_down = stair_row("north", "top");
+    let a = render(&mut right, &view).unwrap().image;
+    let b = render(&mut turned, &view).unwrap().image;
+    let c = render(&mut upside_down, &view).unwrap().image;
+    assert!(differing(&a, &b) > 0.01, "{}", differing(&a, &b));
+    assert!(differing(&a, &c) > 0.01, "{}", differing(&a, &c));
+}
+
+#[test]
+fn stair_corners_draw_a_different_shape_than_straight_stairs() {
+    let view = cpu(View::Iso { corner: 0 });
+    let mut straight = world_of(&[]);
+    let mut corner = world_of(&[]);
+    straight.set(IVec3::ZERO, block("oak_stairs[facing=north]"));
+    corner.set(
+        IVec3::ZERO,
+        block("oak_stairs[facing=north,shape=outer_left]"),
+    );
+    let a = render(&mut straight, &view).unwrap().image;
+    let b = render(&mut corner, &view).unwrap().image;
+    assert!(differing(&a, &b) > 0.005);
+}
+
+#[test]
+fn connected_fence_ring_draws_arms_between_posts() {
+    let build = || {
+        let mut w = World::new();
+        w.set(IVec3::new(0, 0, 0), block("oak_fence"));
+        w.set(IVec3::new(1, 0, 0), block("oak_fence"));
+        w
+    };
+    let view = cpu(View::Top);
+    let mut plain = build();
+    let mut joined = build();
+    assert_eq!(joined.connect(None), 2);
+    // The middle of the picture is the boundary between the two posts.
+    let gap = render(&mut plain, &view).unwrap().image.pixel(100, 100);
+    let arm = render(&mut joined, &view).unwrap().image.pixel(100, 100);
+    assert_eq!(gap, [10, 20, 30, 255]);
+    assert_ne!(arm, [10, 20, 30, 255]);
+}

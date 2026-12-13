@@ -62,20 +62,164 @@ fn top_half() -> Box16 {
     ([0, 8, 0], [16, 16, 16])
 }
 
+/// `north`, `east`, `south`, `west` as (dx, dz).
+fn dir_vec(name: &str) -> (i8, i8) {
+    match name {
+        "east" => (1, 0),
+        "south" => (0, 1),
+        "west" => (-1, 0),
+        _ => (0, -1),
+    }
+}
+
+/// The 8 x 8 corner of the cell that lies towards both `a` and `b`.
+fn quadrant(a: (i8, i8), b: (i8, i8), lo_y: u8, hi_y: u8) -> Box16 {
+    let x = if a.0 + b.0 > 0 { 8 } else { 0 };
+    let z = if a.1 + b.1 > 0 { 8 } else { 0 };
+    ([x, lo_y, z], [x + 8, hi_y, z + 8])
+}
+
 fn stairs(props: &BTreeMap<String, String>) -> Shape {
     let top = props.get("half").is_some_and(|h| h == "top");
+    let facing = props.get("facing").map_or("north", String::as_str);
+    let facing = if ["north", "east", "south", "west"].contains(&facing) {
+        facing
+    } else {
+        "north"
+    };
+    let (back, (lo_y, hi_y)) = (dir_vec(facing), if top { (0, 8) } else { (8, 16) });
+    let front = (-back.0, -back.1);
+    // Seen from above looking towards `facing`, left is counter-clockwise.
+    let left = (back.1, -back.0);
+    let right = (-back.1, back.0);
     // The tall step sits on the side the stairs face.
-    let step = |lo_y: u8, hi_y: u8| match props.get("facing").map(String::as_str) {
-        Some("east") => ([8, lo_y, 0], [16, hi_y, 16]),
-        Some("west") => ([0, lo_y, 0], [8, hi_y, 16]),
-        Some("south") => ([0, lo_y, 8], [16, hi_y, 16]),
+    let bar = match facing {
+        "east" => ([8, lo_y, 0], [16, hi_y, 16]),
+        "west" => ([0, lo_y, 0], [8, hi_y, 16]),
+        "south" => ([0, lo_y, 8], [16, hi_y, 16]),
         _ => ([0, lo_y, 0], [16, hi_y, 8]),
     };
-    if top {
-        Shape::Boxes(vec![top_half(), step(0, 8)])
-    } else {
-        Shape::Boxes(vec![bottom_half(), step(8, 16)])
+    let base = if top { top_half() } else { bottom_half() };
+    let step = match props.get("shape").map(String::as_str) {
+        Some("outer_left") => vec![quadrant(back, left, lo_y, hi_y)],
+        Some("outer_right") => vec![quadrant(back, right, lo_y, hi_y)],
+        Some("inner_left") => vec![bar, quadrant(front, left, lo_y, hi_y)],
+        Some("inner_right") => vec![bar, quadrant(front, right, lo_y, hi_y)],
+        _ => vec![bar],
+    };
+    Shape::Boxes([vec![base], step].concat())
+}
+
+/// A post plus the arms that `props` say are connected; `arm` gives the
+/// box of one arm from its direction name and its state value.
+fn with_arms(
+    post: Box16,
+    props: &BTreeMap<String, String>,
+    arm: impl Fn(&str, &str) -> Option<Box16>,
+) -> Vec<Box16> {
+    let mut boxes = vec![post];
+    for dir in ["north", "east", "south", "west"] {
+        if let Some(b) = props.get(dir).and_then(|v| arm(dir, v)) {
+            boxes.push(b);
+        }
     }
+    boxes
+}
+
+fn fence(props: &BTreeMap<String, String>) -> Shape {
+    // Two rails of 2 x 3 sixteenths, from the post to the edge of the cell.
+    let rails = |dir: &str| -> [Box16; 2] {
+        let span = |lo: u8, hi: u8| match dir {
+            "north" => ([7, lo, 0], [9, hi, 6]),
+            "south" => ([7, lo, 10], [9, hi, 16]),
+            "west" => ([0, lo, 7], [6, hi, 9]),
+            _ => ([10, lo, 7], [16, hi, 9]),
+        };
+        [span(6, 9), span(12, 15)]
+    };
+    let mut boxes = vec![([6, 0, 6], [10, 16, 10])];
+    for dir in ["north", "east", "south", "west"] {
+        if props.get(dir).is_some_and(|v| v == "true") {
+            boxes.extend(rails(dir));
+        }
+    }
+    Shape::Boxes(boxes)
+}
+
+fn fence_gate(props: &BTreeMap<String, String>) -> Shape {
+    let facing = props.get("facing").map_or("north", String::as_str);
+    let along_x = matches!(facing, "north" | "south");
+    if !props.get("open").is_some_and(|v| v == "true") {
+        return Shape::Boxes(vec![if along_x {
+            ([0, 5, 7], [16, 16, 9])
+        } else {
+            ([7, 5, 0], [9, 16, 16])
+        }]);
+    }
+    // Two posts at the ends and two leaves swung towards `facing`.
+    let (dx, dz) = dir_vec(facing);
+    let leaf = |end: u8| -> Box16 {
+        let (lo, hi) = if end == 0 { (0, 2) } else { (14, 16) };
+        let swing = |d: i8| if d > 0 { (9, 16) } else { (0, 7) };
+        if along_x {
+            let (a, b) = swing(dz);
+            ([lo, 5, a], [hi, 16, b])
+        } else {
+            let (a, b) = swing(dx);
+            ([a, 5, lo], [b, 16, hi])
+        }
+    };
+    let post = |end: u8| -> Box16 {
+        let (lo, hi) = if end == 0 { (0, 2) } else { (14, 16) };
+        if along_x {
+            ([lo, 5, 7], [hi, 16, 9])
+        } else {
+            ([7, 5, lo], [9, 16, hi])
+        }
+    };
+    Shape::Boxes(vec![post(0), post(1), leaf(0), leaf(1)])
+}
+
+fn wall(props: &BTreeMap<String, String>) -> Shape {
+    let height = |v: &str| match v {
+        "low" => Some(14),
+        "tall" => Some(16),
+        _ => None,
+    };
+    let value = |dir: &str| props.get(dir).map_or("none", String::as_str);
+    let no_post = props.get("up").is_some_and(|v| v == "false");
+    // A straight run without a post is one continuous box.
+    for (a, b, along_x) in [("east", "west", true), ("north", "south", false)] {
+        if no_post && value(a) == value(b) {
+            if let Some(h) = height(value(a)) {
+                return Shape::Boxes(vec![if along_x {
+                    ([0, 0, 5], [16, h, 11])
+                } else {
+                    ([5, 0, 0], [11, h, 16])
+                }]);
+            }
+        }
+    }
+    Shape::Boxes(with_arms(([4, 0, 4], [12, 16, 12]), props, |dir, v| {
+        let h = height(v)?;
+        Some(match dir {
+            "north" => ([5, 0, 0], [11, h, 4]),
+            "south" => ([5, 0, 12], [11, h, 16]),
+            "west" => ([0, 0, 5], [4, h, 11]),
+            _ => ([12, 0, 5], [16, h, 11]),
+        })
+    }))
+}
+
+fn pane(props: &BTreeMap<String, String>) -> Shape {
+    Shape::Boxes(with_arms(([7, 0, 7], [9, 16, 9]), props, |dir, v| {
+        (v == "true").then(|| match dir {
+            "north" => ([7, 0, 0], [9, 16, 7]),
+            "south" => ([7, 0, 9], [9, 16, 16]),
+            "west" => ([0, 0, 7], [7, 16, 9]),
+            _ => ([9, 0, 7], [16, 16, 9]),
+        })
+    }))
 }
 
 /// Thin 3/16 vertical panel on the side opposite `facing` (Minecraft door /
@@ -158,19 +302,17 @@ pub fn shape_of(id: &str) -> Shape {
             Shape::Boxes(vec![([0, 0, 0], [16, layers * 2, 16])])
         };
     }
-    if name.ends_with("_fence") || name.ends_with("_fence_gate") {
-        let gate = name.ends_with("_gate");
-        return Shape::Boxes(vec![if gate {
-            ([0, 5, 6], [16, 16, 10])
-        } else {
-            ([6, 0, 6], [10, 16, 10])
-        }]);
+    if name.ends_with("_fence_gate") {
+        return fence_gate(&state());
     }
-    if name.ends_with("_wall") && !name.ends_with("_wall_sign") {
-        return Shape::Boxes(vec![([4, 0, 4], [12, 16, 12])]);
+    if name.ends_with("_fence") {
+        return fence(&state());
+    }
+    if name.ends_with("_wall") {
+        return wall(&state());
     }
     if name.ends_with("_pane") || name == "iron_bars" {
-        return Shape::Boxes(vec![([7, 0, 7], [9, 16, 9])]);
+        return pane(&state());
     }
     if matches!(name, "torch" | "redstone_torch" | "soul_torch") {
         return Shape::Boxes(vec![([7, 0, 7], [9, 10, 9])]);
@@ -269,6 +411,91 @@ mod tests {
             [([0, 8, 0], [16, 16, 16])]
         );
         assert_eq!(shape_of("minecraft:oak_slab[type=double]"), Shape::Cube);
+    }
+
+    fn volume(b: &[Box16]) -> u32 {
+        b.iter()
+            .map(|(lo, hi)| (0..3).map(|i| (hi[i] - lo[i]) as u32).product::<u32>())
+            .sum()
+    }
+
+    fn disjoint(b: &[Box16]) -> bool {
+        b.iter().enumerate().all(|(i, a)| {
+            b[i + 1..]
+                .iter()
+                .all(|c| (0..3).any(|k| a.1[k] <= c.0[k] || c.1[k] <= a.0[k]))
+        })
+    }
+
+    #[test]
+    fn stair_corners_cover_the_right_quadrants() {
+        for half in ["bottom", "top"] {
+            for facing in ["north", "east", "south", "west"] {
+                let of = |shape: &str| {
+                    boxes(&format!(
+                        "minecraft:oak_stairs[facing={facing},half={half},shape={shape}]"
+                    ))
+                };
+                for (shape, volume_16) in [
+                    ("straight", 3072),
+                    ("outer_left", 2560),
+                    ("outer_right", 2560),
+                    ("inner_left", 3584),
+                    ("inner_right", 3584),
+                ] {
+                    let b = of(shape);
+                    assert_eq!(volume(&b), volume_16, "{facing} {half} {shape}");
+                    assert!(disjoint(&b), "{facing} {half} {shape}");
+                }
+            }
+        }
+        // Facing north, bottom: the back-left corner is the north-west one.
+        let ol = boxes("minecraft:oak_stairs[facing=north,shape=outer_left]");
+        assert_eq!(ol[1], ([0, 8, 0], [8, 16, 8]));
+        let or = boxes("minecraft:oak_stairs[facing=north,shape=outer_right]");
+        assert_eq!(or[1], ([8, 8, 0], [16, 16, 8]));
+        let il = boxes("minecraft:oak_stairs[facing=north,shape=inner_left]");
+        assert_eq!(il[2], ([0, 8, 8], [8, 16, 16]));
+        let ir = boxes("minecraft:oak_stairs[facing=east,half=top,shape=inner_right]");
+        assert_eq!(ir[2], ([0, 0, 8], [8, 8, 16]));
+        let ow = boxes("minecraft:oak_stairs[facing=west,shape=outer_right]");
+        assert_eq!(ow[1], ([0, 8, 0], [8, 16, 8]));
+    }
+
+    #[test]
+    fn connected_fences_walls_and_panes_grow_arms() {
+        let f = boxes("minecraft:oak_fence[east=true,north=true,south=false,west=false]");
+        assert_eq!(f.len(), 5);
+        assert!(f.contains(&([7, 6, 0], [9, 9, 6])));
+        assert!(f.contains(&([10, 12, 7], [16, 15, 9])));
+        let straight = boxes("minecraft:cobblestone_wall[east=low,up=false,west=low]");
+        assert_eq!(straight, [([0, 0, 5], [16, 14, 11])]);
+        let post = boxes("minecraft:cobblestone_wall[east=low,up=true,west=none]");
+        assert_eq!(
+            post,
+            [([4, 0, 4], [12, 16, 12]), ([12, 0, 5], [16, 14, 11])]
+        );
+        let p = boxes("minecraft:glass_pane[north=true,south=true]");
+        assert_eq!(p.len(), 3);
+        assert!(p.contains(&([7, 0, 0], [9, 16, 7])) && p.contains(&([7, 0, 9], [9, 16, 16])));
+        assert_eq!(boxes("minecraft:iron_bars[east=true]").len(), 2);
+    }
+
+    #[test]
+    fn fence_gates_follow_facing_and_open() {
+        assert_eq!(
+            boxes("minecraft:oak_fence_gate[facing=north]"),
+            [([0, 5, 7], [16, 16, 9])]
+        );
+        assert_eq!(
+            boxes("minecraft:oak_fence_gate[facing=east]"),
+            [([7, 5, 0], [9, 16, 16])]
+        );
+        let open = boxes("minecraft:oak_fence_gate[facing=north,open=true]");
+        assert_eq!(open.len(), 4);
+        assert!(open.contains(&([0, 5, 0], [2, 16, 7])));
+        let open_south = boxes("minecraft:oak_fence_gate[facing=south,open=true]");
+        assert!(open_south.contains(&([14, 5, 9], [16, 16, 16])));
     }
 
     #[test]

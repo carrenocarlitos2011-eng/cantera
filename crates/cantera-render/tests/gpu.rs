@@ -162,3 +162,38 @@ fn supersampled_gpu_picture_has_the_requested_size() {
         Err(e) => panic!("{e}"),
     }
 }
+
+#[test]
+fn gpu_draws_inverted_stairs_and_fence_arms_like_cpu() {
+    let row = |facing: &str| {
+        let mut w = World::new();
+        for x in 0..5 {
+            w.set(
+                IVec3::new(x, 0, 2),
+                block(&format!("oak_stairs[facing={facing}]")),
+            );
+        }
+        w
+    };
+    let view = View::Iso { corner: 0 };
+    let (mut a, mut b) = (row("north"), row("south"));
+    let Some((ga, ca)) = gpu_or_skip(&mut a, view) else {
+        return;
+    };
+    let (gb, cb) = gpu_or_skip(&mut b, view).unwrap();
+    assert!(
+        differing(&ga, &gb, 12) > 0.005,
+        "gpu cannot tell the stairs apart"
+    );
+    assert!(differing(&ca, &cb, 12) > 0.005);
+
+    let mut fence = World::new();
+    fence.set(IVec3::ZERO, block("oak_fence"));
+    fence.set(IVec3::new(1, 0, 0), block("oak_fence"));
+    let mut joined = fence.clone();
+    joined.connect(None);
+    let (gp, _) = gpu_or_skip(&mut fence, View::Top).unwrap();
+    let (gj, cj) = gpu_or_skip(&mut joined, View::Top).unwrap();
+    assert!(differing(&gp, &gj, 12) > 0.005, "gpu draws no fence arms");
+    assert!(differing(&gj, &cj, 12) < 0.03);
+}
