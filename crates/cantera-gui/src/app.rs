@@ -45,8 +45,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const GRAY: [u8; 3] = [128, 128, 128];
-/// Widest a block name gets in the Materials list, in points.
-const MATERIAL_NAME_WIDTH: f32 = 170.0;
 const MODEL_EXTENSIONS: [&str; 4] = ["glb", "gltf", "obj", "stl"];
 const SCHEMATIC_EXTENSIONS: [&str; 2] = ["schem", "litematic"];
 const OPEN_EXTENSIONS: [&str; 8] = [
@@ -1831,33 +1829,20 @@ impl CanteraApp {
             ui.weak(format!("{} of {} blocks", rows.len(), counts.len()));
         }
         let mut clicked = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("materials")
-                .num_columns(3)
-                .striped(true)
-                .show(ui, |ui| {
-                    for (id, n) in rows {
-                        ui.set_min_height(24.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-                        self.paint_swatch(ui, rect, id);
-                        let selected = self.selected.as_deref() == Some(id.as_str());
-                        // Block states make long ids: cut the name, show all on hover.
-                        let name = ui
-                            .scope(|ui| {
-                                ui.set_max_width(MATERIAL_NAME_WIDTH);
-                                ui.add(egui::Button::selectable(selected, short_id(id)).truncate())
-                            })
-                            .inner
-                            .on_hover_text(id);
-                        if name.clicked() {
-                            clicked = Some(id.clone());
-                        }
-                        ui.weak(format_count(*n));
-                        ui.end_row();
+        // Fill the panel instead of sizing it, so the panel's edge sets the width.
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (id, n) in rows {
+                    let selected = self.selected.as_deref() == Some(id.as_str());
+                    let name = material_row(ui, id, *n, selected, |ui, rect| {
+                        self.paint_swatch(ui, rect, id)
+                    });
+                    if name.clicked() {
+                        clicked = Some(id.clone());
                     }
-                });
-        });
+                }
+            });
         if let Some(id) = clicked {
             self.select_material(id);
         }
@@ -2804,6 +2789,30 @@ fn pill_span(rect: Rect) -> Rect {
     Rect::from_min_max(min, max.max(min))
 }
 
+/// One Materials row: swatch, then the name (wrapping down, never widening
+/// the panel) with the count under it. Returns the name's response.
+fn material_row(
+    ui: &mut egui::Ui,
+    id: &str,
+    count: u64,
+    selected: bool,
+    swatch: impl FnOnce(&mut egui::Ui, Rect),
+) -> egui::Response {
+    ui.horizontal_top(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
+        swatch(ui, rect);
+        ui.vertical(|ui| {
+            let name = ui
+                .add(egui::Button::selectable(selected, short_id(id)).wrap())
+                .on_hover_text(id);
+            ui.weak(format_count(count));
+            name
+        })
+        .inner
+    })
+    .inner
+}
+
 fn tool_icon(tool: Tool) -> &'static str {
     use egui_phosphor::regular as icon;
     match tool {
@@ -2879,6 +2888,23 @@ fn paint_box_outline(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn material_row_fits_a_narrow_panel() {
+        // Long names wrap down instead of widening the Materials panel.
+        let ctx = egui::Context::default();
+        let id = "minecraft:polished_blackstone_brick_stairs[facing=north,half=top]";
+        let mut width = 0.0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 400.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                super::material_row(ui, id, 123_456, false, |_, _| {});
+                width = ui.min_rect().width();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(width <= 150.0, "{width}");
+    }
+
     #[test]
     fn pill_span_stays_in_viewport_right_of_rail() {
         for width in [160.0, 240.0, 900.0] {
