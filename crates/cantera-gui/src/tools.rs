@@ -41,6 +41,11 @@ impl Tool {
     }
 }
 
+/// Whether the viewport may react to the pointer; floating cards on top win.
+pub fn viewport_accepts_pointer(over_ui: bool) -> bool {
+    !over_ui
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrushShape {
     Cube,
@@ -283,6 +288,12 @@ pub fn hollow_selection(sel: Selection, world: &EditedWorld) -> WorldEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floating_ui_blocks_viewport_clicks() {
+        assert!(!viewport_accepts_pointer(true));
+        assert!(viewport_accepts_pointer(false));
+    }
     use cantera_world::{World, WorldChange};
     use std::sync::Arc;
 

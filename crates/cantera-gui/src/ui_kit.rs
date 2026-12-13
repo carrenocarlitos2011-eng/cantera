@@ -1,7 +1,7 @@
 //! Small stateless widgets and painters shared by the app's panels.
 
 use crate::logo::{self, Part};
-use crate::theme::{Palette, SEMIBOLD};
+use crate::theme::{Palette, ICONS, SEMIBOLD};
 use eframe::egui::{self, Color32, FontFamily, Rect, Response, RichText, Ui};
 
 /// Vertical two-color gradient covering `rect`: one quad, colors per vertex.
@@ -97,20 +97,31 @@ pub fn floating<R>(
         })
 }
 
+/// An icon glyph in the icon font family, so Inter's own private-use
+/// glyphs never stand in for it.
+pub fn icon(glyph: &str) -> RichText {
+    RichText::new(glyph).family(FontFamily::Name(ICONS.into()))
+}
+
 /// The one orange call to action on a screen.
-pub fn primary_button(ui: &mut Ui, pal: &Palette, label: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(label).color(pal.accent_text).strong()).fill(pal.accent))
+pub fn primary_button(ui: &mut Ui, pal: &Palette, glyph: Option<&str>, label: &str) -> Response {
+    let text = RichText::new(label).color(pal.accent_text).strong();
+    let button = match glyph {
+        Some(g) => egui::Button::new((icon(g).color(pal.accent_text), text)),
+        None => egui::Button::new(text),
+    };
+    ui.add(button.fill(pal.accent))
 }
 
 /// Square 32 px icon button; orange when `selected`.
 pub fn icon_button(
     ui: &mut Ui,
     pal: &Palette,
-    icon: &str,
+    glyph: &str,
     selected: bool,
     tooltip: &str,
 ) -> Response {
-    let mut text = RichText::new(icon).size(18.0);
+    let mut text = self::icon(glyph).size(18.0);
     if selected {
         text = text.color(pal.accent_text);
     }
@@ -122,12 +133,22 @@ pub fn icon_button(
 }
 
 /// Small rounded label.
-pub fn chip(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Response {
+pub fn chip(
+    ui: &mut Ui,
+    glyph: Option<&str>,
+    text: &str,
+    fill: Color32,
+    text_color: Color32,
+) -> Response {
     egui::Frame::new()
         .fill(fill)
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if let Some(g) = glyph {
+                ui.label(icon(g).small().color(text_color));
+            }
             ui.label(RichText::new(text).small().color(text_color));
         })
         .response

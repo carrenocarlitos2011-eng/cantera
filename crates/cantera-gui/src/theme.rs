@@ -89,6 +89,8 @@ impl Palette {
 
 /// Font family for headings and emphasis.
 pub const SEMIBOLD: &str = "semibold";
+/// Font family for icon glyphs: Phosphor first, then the text fonts.
+pub const ICONS: &str = "icons";
 
 /// Inter for text, Phosphor as the icon fallback, and a semibold family that
 /// falls back to the same chain.
@@ -117,6 +119,9 @@ pub fn font_definitions() -> egui::FontDefinitions {
     semi.extend(defs.families[&FontFamily::Proportional].iter().cloned());
     defs.families
         .insert(FontFamily::Name(SEMIBOLD.into()), semi);
+    let mut icons = vec!["phosphor".to_owned()];
+    icons.extend(defs.families[&FontFamily::Proportional].iter().cloned());
+    defs.families.insert(FontFamily::Name(ICONS.into()), icons);
     defs
 }
 
@@ -229,6 +234,16 @@ mod tests {
             assert!(contrast(p.accent_text, p.accent) >= 4.5, "{p:?}");
             assert!(contrast(p.text_weak, p.panel) >= 3.0, "{p:?}");
         }
+    }
+
+    #[test]
+    fn icons_family_puts_phosphor_before_inter() {
+        // Inter has its own glyphs in the private use area that would
+        // shadow Phosphor's (e.g. ARROWS_CLOCKWISE rendered as a dot).
+        let defs = font_definitions();
+        let icons = &defs.families[&egui::FontFamily::Name(ICONS.into())];
+        assert_eq!(icons[0], "phosphor");
+        assert!(icons.iter().any(|f| f == "Inter-Regular"));
     }
 
     #[test]

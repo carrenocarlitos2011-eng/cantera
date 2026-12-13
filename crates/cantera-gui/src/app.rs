@@ -17,8 +17,8 @@ use crate::settings::{
 use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::tools::{
-    apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
-    Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
+    apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection,
+    viewport_accepts_pointer, BrushShape, Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
 };
 use crate::ui_kit;
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
@@ -1313,7 +1313,7 @@ impl CanteraApp {
         use egui_phosphor::regular as icon;
         let s = self.locale.strings();
         let pal = self.pal();
-        let ic = |glyph: &str, text: &str| format!("{glyph}  {text}");
+        let ic = |glyph: &str, text: &str| (ui_kit::icon(glyph), text.to_owned());
         egui::MenuBar::new().ui(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
             ui_kit::paint_logo(ui.painter(), rect, pal.text, pal.accent);
@@ -1405,7 +1405,7 @@ impl CanteraApp {
                 let can_export = self.project.world.is_some() && !self.exporting;
                 let clicked = ui
                     .add_enabled_ui(can_export, |ui| {
-                        ui_kit::primary_button(ui, &pal, &ic(icon::EXPORT, label))
+                        ui_kit::primary_button(ui, &pal, Some(icon::EXPORT), label)
                     })
                     .inner
                     .clicked();
@@ -2103,7 +2103,8 @@ impl CanteraApp {
             if n > 0 {
                 let chip = ui_kit::chip(
                     ui,
-                    &format!("{} {n} warnings", egui_phosphor::regular::WARNING),
+                    Some(egui_phosphor::regular::WARNING),
+                    &format!("{n} warnings"),
                     pal.warning,
                     pal.accent_text,
                 );
@@ -2114,56 +2115,140 @@ impl CanteraApp {
         });
     }
 
-    fn banners(&mut self, ui: &mut egui::Ui) {
-        if let Some(msg) = self.project.error.clone() {
-            egui::Frame::new()
-                .fill(self.pal().danger)
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.colored_label(self.theme.palette().accent_text, msg);
-                        if ui.small_button("Dismiss").clicked() {
-                            self.project.error = None;
-                        }
-                    });
-                });
+    fn banners(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+        if self.project.error.is_none() && !self.preview_limited {
+            return;
         }
-        if self.preview_limited {
-            ui.colored_label(
-                self.pal().warning,
-                "Preview limited to 12 million faces; lower the size to see everything. Export is unaffected.",
-            );
+        let mut dismiss = false;
+        let pos = rect.center_bottom() - egui::vec2(0.0, 12.0);
+        ui_kit::floating(
+            ctx,
+            "banners",
+            pos,
+            egui::Align2::CENTER_BOTTOM,
+            pal,
+            |ui| {
+                ui.set_max_width((rect.width() - 48.0).max(200.0));
+                if let Some(msg) = &self.project.error {
+                    egui::Frame::new()
+                        .fill(pal.danger)
+                        .corner_radius(6)
+                        .inner_margin(6.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.colored_label(pal.accent_text, msg);
+                                dismiss = ui.small_button("Dismiss").clicked();
+                            });
+                        });
+                }
+                if self.preview_limited {
+                    ui.colored_label(
+                    pal.warning,
+                    "Preview limited to 12 million faces; lower the size to see everything. Export is unaffected.",
+                );
+                }
+            },
+        );
+        if dismiss {
+            self.project.error = None;
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+    /// Logo, drop hint and Open button shown while no model is loaded.
+    fn empty_state(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
+        let s = self.locale.strings();
+        let logo = Rect::from_center_size(
+            rect.center() - egui::vec2(0.0, 40.0),
+            egui::vec2(120.0, 120.0),
+        );
+        ui_kit::paint_logo(ui.painter(), logo, pal.text, pal.accent);
+        let below = Rect::from_min_max(egui::pos2(rect.min.x, logo.max.y + 16.0), rect.max);
+        let builder = egui::UiBuilder::new()
+            .max_rect(below)
+            .layout(egui::Layout::top_down(egui::Align::Center));
+        let open = ui
+            .scope_builder(builder, |ui| {
+                ui.heading(s.drop_here);
+                ui.weak(s.formats_hint);
+                ui.add_space(8.0);
+                ui_kit::primary_button(
+                    ui,
+                    pal,
+                    Some(egui_phosphor::regular::FOLDER_OPEN),
+                    s.open_button,
+                )
+                .clicked()
+            })
+            .inner;
+        if open {
+            self.pick_model();
+        }
+    }
+
+    /// Vertical tool buttons floating at the top left of the viewport.
+    fn tool_rail(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+        let pos = rect.left_top() + egui::vec2(12.0, 12.0);
+        ui_kit::floating(ctx, "tools", pos, egui::Align2::LEFT_TOP, pal, |ui| {
             for (i, (tool, label)) in Tool::ALL.iter().enumerate() {
                 let hint = if i == 0 {
                     "Esc".to_string()
                 } else {
                     i.to_string()
                 };
-                ui.selectable_value(&mut self.tool, *tool, *label)
-                    .on_hover_text(format!("Shortcut: {hint}"));
+                let tip = format!("{label} · Shortcut: {hint}");
+                if ui_kit::icon_button(ui, pal, tool_icon(*tool), self.tool == *tool, &tip)
+                    .clicked()
+                {
+                    self.tool = *tool;
+                }
             }
             ui.separator();
+            let (r, response) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+            let swatch = Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0));
+            if let Some(id) = self.active.as_deref() {
+                self.paint_swatch(ui, swatch, id);
+            }
+            let border = if response.hovered() {
+                pal.accent
+            } else {
+                pal.border
+            };
+            ui.painter()
+                .rect_stroke(swatch, 3, (1.0, border), egui::StrokeKind::Outside);
             let active = self.active.as_deref().map_or("none", short_id);
-            if ui
-                .button(format!("Block: {active}"))
-                .on_hover_text("Block used by Place, Paint and Fill")
-                .clicked()
-            {
+            if response.on_hover_text(format!("Block: {active}")).clicked() {
                 self.picking_active = true;
                 self.active_query.clear();
             }
         });
-        if self.tool.uses_brush() {
-            self.brush_row(ui);
+    }
+
+    /// Brush and selection options floating at the top center of the viewport.
+    fn options_pill(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+        let brush = self.tool.uses_brush();
+        let select = self.tool == Tool::Select || self.selection.is_some();
+        if !brush && !select {
+            return;
         }
-        if self.tool == Tool::Select || self.selection.is_some() {
-            self.selection_row(ui);
-        }
+        let pos = rect.center_top() + egui::vec2(0.0, 12.0);
+        ui_kit::floating(
+            ctx,
+            "tool_options",
+            pos,
+            egui::Align2::CENTER_TOP,
+            pal,
+            |ui| {
+                ui.set_max_width((rect.width() - 120.0).max(200.0));
+                ui.horizontal_wrapped(|ui| {
+                    if brush {
+                        self.brush_row(ui);
+                    }
+                    if select {
+                        self.selection_row(ui);
+                    }
+                });
+            },
+        );
     }
 
     fn brush_row(&mut self, ui: &mut egui::Ui) {
@@ -2277,20 +2362,25 @@ impl CanteraApp {
     }
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
-        if self.project.world.is_some() {
-            self.toolbar(ui);
-        }
+        let pal = self.pal();
+        let ctx = ui.ctx().clone();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        ui.painter().add(ui_kit::gradient_mesh(
+            rect,
+            pal.viewport_top,
+            pal.viewport_bottom,
+        ));
+        self.banners(&ctx, rect, &pal);
         if self.project.world.is_none() {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Open a .glb, .gltf, .obj or .stl model, or a .schem or .litematic, to preview it",
-                egui::FontId::proportional(18.0),
-                ui.visuals().weak_text_color(),
-            );
+            self.empty_state(ui, rect, &pal);
             return;
         }
+        // Floating cards and windows sit on layers above the background one.
+        let over_ui = ctx
+            .pointer_hover_pos()
+            .and_then(|p| ctx.layer_id_at(p))
+            .is_some_and(|l| l.order != egui::Order::Background);
+        let accepts = viewport_accepts_pointer(over_ui);
         if response.dragged_by(egui::PointerButton::Primary) {
             let d = response.drag_delta();
             self.camera.orbit(Vec2::new(d.x, d.y));
@@ -2301,7 +2391,7 @@ impl CanteraApp {
             let d = response.drag_delta();
             self.camera.pan(Vec2::new(d.x, d.y));
         }
-        if response.hovered() {
+        if accepts && response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.camera.zoom(scroll / 50.0);
@@ -2310,7 +2400,7 @@ impl CanteraApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         let view_proj = self.camera.view_proj(aspect);
 
-        let hover = response.hover_pos().and_then(|pos| {
+        let hover = response.hover_pos().filter(|_| accepts).and_then(|pos| {
             let ndc = Vec2::new(
                 (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
                 1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
@@ -2356,6 +2446,8 @@ impl CanteraApp {
                 self.pal().selection,
             );
         }
+        self.tool_rail(&ctx, rect, &pal);
+        self.options_pill(&ctx, rect, &pal);
     }
 
     fn use_tool(&mut self, hit: Hit) {
@@ -2615,10 +2707,9 @@ impl eframe::App for CanteraApp {
             .resizable(true)
             .default_size(260.0)
             .show(ui, |ui| self.materials_panel(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            self.banners(ui);
-            self.viewport(ui);
-        });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.viewport(ui));
 
         self.warnings_window(&ctx);
         self.replace_window(&ctx);
@@ -2650,6 +2741,19 @@ impl CanteraApp {
                 Color32::WHITE,
             );
         }
+    }
+}
+
+/// Phosphor glyph for a tool in the floating rail.
+fn tool_icon(tool: Tool) -> &'static str {
+    use egui_phosphor::regular as icon;
+    match tool {
+        Tool::Orbit => icon::ARROWS_CLOCKWISE,
+        Tool::Place => icon::CUBE,
+        Tool::Remove => icon::ERASER,
+        Tool::Paint => icon::PAINT_BRUSH,
+        Tool::Eyedropper => icon::EYEDROPPER,
+        Tool::Select => icon::SELECTION,
     }
 }
 
@@ -2711,5 +2815,18 @@ fn paint_box_outline(
                 painter.line_segment([p, q], stroke);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_has_a_distinct_icon() {
+        let icons: Vec<_> = Tool::ALL.iter().map(|(t, _)| tool_icon(*t)).collect();
+        assert!(icons.iter().all(|i| !i.is_empty()));
+        let unique: std::collections::HashSet<_> = icons.iter().collect();
+        assert_eq!(unique.len(), Tool::ALL.len());
     }
 }
