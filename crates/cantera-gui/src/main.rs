@@ -18,11 +18,11 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     options
 }
 
-/// The logo in brand colors, drawn once at startup.
+/// The logo in black and orange, drawn once at startup.
 fn window_icon() -> egui::IconData {
     const SIZE: u32 = 256;
     egui::IconData {
-        rgba: cantera_gui::logo::rasterize(SIZE, [0xea, 0xe5, 0xdc, 255], [0xd9, 0x77, 0x42, 255]),
+        rgba: cantera_gui::logo::rasterize(SIZE, [0x16, 0x13, 0x0f, 255], [0xd9, 0x77, 0x42, 255]),
         width: SIZE,
         height: SIZE,
     }

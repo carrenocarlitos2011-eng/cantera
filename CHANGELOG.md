@@ -6,6 +6,16 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## 1.0.0 (2026-12-13)
+
+First official release: the CLI, the desktop app and the Python API share
+version 1.0.0.
+
+- `cantera-gui`: the window icon is the logo in black and orange.
+- `cantera-gui`: the options pill stacks its brush and selection rows and
+  never covers the tool rail; the Materials panel can be narrowed, long
+  names wrap and the list scrolls.
+
 ## Desktop app redesign (2026-12-13)
 
 - `cantera-gui`: new look built on the cantera brand: dark theme by default

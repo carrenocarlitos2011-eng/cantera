@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "fastnbt",
  "flate2",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-gui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cantera-core",
@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-py"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cantera-core",
  "cantera-render",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cantera-core",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "cantera-world"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cantera-core",
  "criterion",
