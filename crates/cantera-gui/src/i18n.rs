@@ -49,6 +49,20 @@ pub struct Strings {
     pub quit: &'static str,
     pub cancel: &'static str,
     pub dismiss: &'static str,
+    pub appearance: &'static str,
+    pub theme_dark: &'static str,
+    pub theme_light: &'static str,
+    pub drop_here: &'static str,
+    pub formats_hint: &'static str,
+    pub open_button: &'static str,
+    pub section_model: &'static str,
+    pub section_size: &'static str,
+    pub section_fill: &'static str,
+    pub section_blocks: &'static str,
+    pub section_version: &'static str,
+    pub conversion: &'static str,
+    pub materials: &'static str,
+    pub tools: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -73,6 +87,20 @@ pub static EN: Strings = Strings {
     quit: "Quit",
     cancel: "Cancel",
     dismiss: "Dismiss",
+    appearance: "Appearance",
+    theme_dark: "Dark",
+    theme_light: "Light",
+    drop_here: "Drop a model or script here",
+    formats_hint: ".glb .gltf .obj .stl · .schem .litematic · .py · .cantera",
+    open_button: "Open…",
+    section_model: "Model",
+    section_size: "Size & orientation",
+    section_fill: "Fill",
+    section_blocks: "Blocks",
+    section_version: "Minecraft version",
+    conversion: "Conversion",
+    materials: "Materials",
+    tools: "Tools",
 };
 
 pub static ES: Strings = Strings {
@@ -97,4 +125,48 @@ pub static ES: Strings = Strings {
     quit: "Salir",
     cancel: "Cancelar",
     dismiss: "Cerrar",
+    appearance: "Apariencia",
+    theme_dark: "Oscuro",
+    theme_light: "Claro",
+    drop_here: "Arrastra un modelo o script aquí",
+    formats_hint: ".glb .gltf .obj .stl · .schem .litematic · .py · .cantera",
+    open_button: "Abrir…",
+    section_model: "Modelo",
+    section_size: "Tamaño y orientación",
+    section_fill: "Relleno",
+    section_blocks: "Bloques",
+    section_version: "Versión de Minecraft",
+    conversion: "Conversión",
+    materials: "Materiales",
+    tools: "Herramientas",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_strings_are_translated() {
+        for s in [&EN, &ES] {
+            for v in [
+                s.appearance,
+                s.theme_dark,
+                s.theme_light,
+                s.drop_here,
+                s.formats_hint,
+                s.open_button,
+                s.section_model,
+                s.section_size,
+                s.section_fill,
+                s.section_blocks,
+                s.section_version,
+                s.conversion,
+                s.materials,
+                s.tools,
+            ] {
+                assert!(!v.is_empty());
+            }
+        }
+        assert_ne!(EN.drop_here, ES.drop_here);
+    }
+}

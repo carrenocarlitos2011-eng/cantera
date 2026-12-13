@@ -15,7 +15,7 @@ use crate::settings::{
     Settings, STORAGE_KEY,
 };
 use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
-use crate::theme::ThemeMode;
+use crate::theme::{self, Palette, ThemeMode};
 use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
     Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
@@ -172,6 +172,8 @@ pub struct CanteraApp {
     first_run_done: bool,
     locale: Locale,
     theme: ThemeMode,
+    /// The mode whose style is installed; `apply` runs only when it differs.
+    applied_theme: Option<ThemeMode>,
     /// Frame-time overlay, on when `CANTERA_FPS` is set.
     fps: Option<FrameStats>,
     autosave: Autosave,
@@ -239,6 +241,7 @@ fn file_name(path: &Path) -> String {
 
 impl CanteraApp {
     pub fn new(cc: &eframe::CreationContext) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
         let render = cc.wgpu_render_state.clone();
         if let Some(rs) = &render {
             let scene = SceneResources::new(rs);
@@ -309,6 +312,7 @@ impl CanteraApp {
             first_run_done: settings.first_run_done,
             locale: settings.locale,
             theme: settings.theme,
+            applied_theme: None,
             fps: std::env::var_os("CANTERA_FPS").map(|_| FrameStats::new(120)),
             autosave: Autosave::default(),
             first_run: None,
@@ -843,6 +847,10 @@ impl CanteraApp {
 
     // ---- settings -------------------------------------------------------
 
+    fn pal(&self) -> Palette {
+        self.theme.palette()
+    }
+
     fn settings(&self) -> Settings {
         Settings {
             jars: self.jars.clone(),
@@ -948,6 +956,16 @@ impl CanteraApp {
                         ui.selectable_value(&mut self.locale, loc, loc.label());
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label(s.appearance);
+                    for mode in ThemeMode::ALL {
+                        let label = match mode {
+                            ThemeMode::Dark => s.theme_dark,
+                            ThemeMode::Light => s.theme_light,
+                        };
+                        ui.selectable_value(&mut self.theme, mode, label);
+                    }
+                });
                 ui.separator();
                 ui.heading("Textures");
                 ui.weak("Read from your own Minecraft client jars; nothing is bundled.");
@@ -1031,7 +1049,7 @@ impl CanteraApp {
                     }
                 }
                 if let Some(e) = &self.settings_error {
-                    ui.colored_label(Color32::from_rgb(200, 60, 60), e);
+                    ui.colored_label(self.theme.palette().danger, e);
                 }
 
                 ui.separator();
@@ -1911,13 +1929,10 @@ impl CanteraApp {
                         reload_clicked = true;
                     }
                     if sess.stale {
-                        ui.colored_label(
-                            Color32::from_rgb(230, 170, 40),
-                            "Stale (last good shown)",
-                        );
+                        ui.colored_label(self.theme.palette().warning, "Stale (last good shown)");
                     }
                     if let Some(notice) = &sess.air_edits_notice {
-                        ui.colored_label(Color32::from_rgb(230, 170, 40), notice);
+                        ui.colored_label(self.theme.palette().warning, notice);
                     }
                 });
 
@@ -1936,7 +1951,7 @@ impl CanteraApp {
                             for line in &sess.log {
                                 if line.is_error {
                                     ui.colored_label(
-                                        Color32::from_rgb(220, 80, 80),
+                                        self.theme.palette().danger,
                                         egui::RichText::new(&line.text).monospace(),
                                     );
                                 } else {
@@ -1947,7 +1962,7 @@ impl CanteraApp {
                         ScriptTab::Errors => {
                             if let Some(err) = &sess.status_error {
                                 ui.colored_label(
-                                    Color32::from_rgb(220, 80, 80),
+                                    self.theme.palette().danger,
                                     egui::RichText::new(err).monospace(),
                                 );
                             }
@@ -1960,7 +1975,7 @@ impl CanteraApp {
                                     ui.strong(loc);
                                 }
                                 ui.colored_label(
-                                    Color32::from_rgb(220, 80, 80),
+                                    self.theme.palette().danger,
                                     egui::RichText::new(&err.message).monospace(),
                                 );
                                 if !err.traceback.is_empty() {
@@ -2063,11 +2078,11 @@ impl CanteraApp {
     fn banners(&mut self, ui: &mut egui::Ui) {
         if let Some(msg) = self.project.error.clone() {
             egui::Frame::new()
-                .fill(Color32::from_rgb(120, 30, 30))
+                .fill(self.pal().danger)
                 .inner_margin(6.0)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(Color32::WHITE, msg);
+                        ui.colored_label(self.theme.palette().accent_text, msg);
                         if ui.small_button("Dismiss").clicked() {
                             self.project.error = None;
                         }
@@ -2076,7 +2091,7 @@ impl CanteraApp {
         }
         if self.preview_limited {
             ui.colored_label(
-                Color32::from_rgb(200, 150, 0),
+                self.pal().warning,
                 "Preview limited to 12 million faces; lower the size to see everything. Export is unaffected.",
             );
         }
@@ -2282,7 +2297,14 @@ impl CanteraApp {
         if let Some(hit) = hover {
             let (center, symmetry) = (self.project.mirror_center, self.tool_options.symmetry);
             for cell in outline_cells(self.tool, hit, center, symmetry) {
-                paint_box_outline(ui.painter(), rect, view_proj, cell, cell, HOVER_COLOR);
+                paint_box_outline(
+                    ui.painter(),
+                    rect,
+                    view_proj,
+                    cell,
+                    cell,
+                    self.pal().hover_outline,
+                );
             }
         }
         if let Some(sel) = self.selection {
@@ -2292,7 +2314,7 @@ impl CanteraApp {
                 view_proj,
                 sel.min(),
                 sel.max(),
-                SELECTION_COLOR,
+                self.pal().selection,
             );
         }
     }
@@ -2521,6 +2543,10 @@ impl eframe::App for CanteraApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.applied_theme != Some(self.theme) {
+            theme::apply(&ctx, self.theme);
+            self.applied_theme = Some(self.theme);
+        }
         self.frame_overlay(&ctx);
         let settings = self.settings();
         if self.autosave.changed(&settings) {
@@ -2587,9 +2613,6 @@ impl CanteraApp {
         }
     }
 }
-
-const HOVER_COLOR: Color32 = Color32::from_rgb(255, 220, 40);
-const SELECTION_COLOR: Color32 = Color32::from_rgb(70, 170, 255);
 
 /// Every block name interned so far, indexed by `BlockId::index`.
 fn interned_names() -> Vec<std::sync::Arc<str>> {

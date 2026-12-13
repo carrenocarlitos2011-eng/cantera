@@ -271,7 +271,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     var c = texel.rgb * in.shade;
     if (in.block == u.highlight) {
-        c = mix(c, vec3<f32>(1.0, 0.85, 0.1), 0.5);
+        c = mix(c, vec3<f32>(0.851, 0.467, 0.259), 0.5);
     }
     return vec4<f32>(OUTPUT, 1.0);
 }
