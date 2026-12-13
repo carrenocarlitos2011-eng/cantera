@@ -6,11 +6,12 @@ use crate::geom::{local, IBox};
 use crate::section::Section;
 use crate::terrain::skip_set;
 use crate::world::World;
-use cantera_core::blockstate::base_id;
+use cantera_core::blockstate::{base_id, join, properties};
 use glam::IVec3;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -210,6 +211,225 @@ impl World {
     }
 }
 
+/// The longest side, in blocks, a text slice may have.
+pub const MAX_SLICE_SIDE: i32 = 128;
+
+/// The plane a text slice cuts: `Y(2)` is the floor plan at height 2, `Z(3)`
+/// and `X(4)` are elevations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SliceAxis {
+    Y(i32),
+    X(i32),
+    Z(i32),
+}
+
+/// Symbols given out in order once a block has no meaningful symbol of its
+/// own. No `.` (air), `v` (south) or `?` (the overflow bucket).
+const POOL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuwxyz0123456789@%&$!/|";
+
+/// The symbol a block would like: an arrow for a facing block, otherwise one
+/// per common family.
+fn preferred_symbol(name: &str) -> Option<char> {
+    let props = properties(name);
+    let base = base_id(name);
+    let base = base.strip_prefix("minecraft:").unwrap_or(base);
+    let open = props.get("open").map(String::as_str) == Some("true");
+    let directional = base.ends_with("_stairs")
+        || base.ends_with("_door")
+        || base == "ladder"
+        || base.ends_with("_wall_torch")
+        || base.ends_with("_wall_sign")
+        || base.ends_with("_bed")
+        || (base.ends_with("_trapdoor") && open);
+    if directional {
+        match props.get("facing").map(String::as_str) {
+            Some("north") => return Some('^'),
+            Some("south") => return Some('v'),
+            Some("west") => return Some('<'),
+            Some("east") => return Some('>'),
+            _ => {}
+        }
+    }
+    Some(if base.ends_with("_slab") {
+        '_'
+    } else if base.ends_with("_planks") {
+        '='
+    } else if ["_log", "_pillar", "_fence", "_wall"]
+        .iter()
+        .any(|s| base.ends_with(s))
+    {
+        '+'
+    } else if base.contains("glass") || base == "iron_bars" {
+        ':'
+    } else if base == "water" || base == "lava" {
+        '~'
+    } else if base.ends_with("torch")
+        || base.ends_with("lantern")
+        || base.contains("lamp")
+        || base == "glowstone"
+        || base == "shroomlight"
+    {
+        '*'
+    } else if ["stone", "brick", "cobble", "deepslate"]
+        .iter()
+        .any(|s| base.contains(s))
+    {
+        '#'
+    } else {
+        return None;
+    })
+}
+
+/// `oak_stairs[facing=north]`: the legend name, without `minecraft:`.
+fn legend_name(name: &str) -> String {
+    let base = base_id(name);
+    let base = base.strip_prefix("minecraft:").unwrap_or(base);
+    join(base, &properties(name))
+}
+
+/// `0, 5, 10...` placed over the columns they belong to, skipping a label
+/// that would touch the previous one.
+fn ruler(cols: &[i32]) -> String {
+    let mut line: Vec<char> = vec![' '; cols.len()];
+    let mut next_free = 0;
+    for (i, &c) in cols.iter().enumerate() {
+        if i != 0 && c % 5 != 0 {
+            continue;
+        }
+        let label: Vec<char> = c.to_string().chars().collect();
+        if i < next_free {
+            continue;
+        }
+        let end = i + label.len();
+        if line.len() < end {
+            line.resize(end, ' ');
+        }
+        line[i..end].copy_from_slice(&label);
+        next_free = end + 1;
+    }
+    line.into_iter().collect::<String>().trim_end().to_string()
+}
+
+impl World {
+    /// A text picture of one plane of `region` (the whole build when `None`):
+    /// one character per block, exact coordinates on the edges and a legend.
+    /// Symbols depend on block names and counts only, so equal builds give
+    /// equal text in any process.
+    pub fn slice_text(&self, axis: SliceAxis, region: Option<IBox>) -> Result<String, String> {
+        let Some(area) = region.or_else(|| self.bounds()) else {
+            return Ok("empty: no blocks in this region".into());
+        };
+        let (a, b) = (area.min, area.max);
+        // (plane label, column range, row range, rows go down in value?)
+        let (plane, cols, rows, row_axis, desc) = match axis {
+            SliceAxis::Y(y) => (format!("y={y}"), (a.x, b.x), (a.z, b.z), 'z', false),
+            SliceAxis::Z(z) => (format!("z={z}"), (a.x, b.x), (a.y, b.y), 'y', true),
+            SliceAxis::X(x) => (format!("x={x}"), (a.z, b.z), (a.y, b.y), 'y', true),
+        };
+        let col_axis = if matches!(axis, SliceAxis::X(_)) {
+            'z'
+        } else {
+            'x'
+        };
+        let (width, height) = (cols.1 - cols.0 + 1, rows.1 - rows.0 + 1);
+        if width > MAX_SLICE_SIDE || height > MAX_SLICE_SIDE {
+            return Err(format!(
+                "slice is {width}x{height} blocks (the text limit is {MAX_SLICE_SIDE}x{MAX_SLICE_SIDE}); \
+                 pass region=((x1, y1, z1), (x2, y2, z2)) to inspect a part"
+            ));
+        }
+        let span = format!(
+            "{col_axis} {}..{} ({width}), {row_axis} {}..{} ({height})",
+            cols.0, cols.1, rows.0, rows.1
+        );
+
+        let col_values: Vec<i32> = (cols.0..=cols.1).collect();
+        let row_values: Vec<i32> = if desc {
+            (rows.0..=rows.1).rev().collect()
+        } else {
+            (rows.0..=rows.1).collect()
+        };
+        let pos = |c: i32, r: i32| match axis {
+            SliceAxis::Y(y) => IVec3::new(c, y, r),
+            SliceAxis::Z(z) => IVec3::new(c, r, z),
+            SliceAxis::X(x) => IVec3::new(x, r, c),
+        };
+
+        // Name of every non-air cell; `None` is air.
+        let mut grid: Vec<Vec<Option<Arc<str>>>> = Vec::with_capacity(row_values.len());
+        let mut freq: BTreeMap<Arc<str>, u64> = BTreeMap::new();
+        for &r in &row_values {
+            let line = col_values
+                .iter()
+                .map(|&c| {
+                    let id = self.get(pos(c, r));
+                    if id.is_air() {
+                        return None;
+                    }
+                    let name = id.name();
+                    *freq.entry(name.clone()).or_default() += 1;
+                    Some(name)
+                })
+                .collect();
+            grid.push(line);
+        }
+        if freq.is_empty() {
+            return Ok(format!("Slice {plane} ({span}): all air"));
+        }
+
+        // The states that get a symbol: all of them unless there are more
+        // than the pool can hold, then the most used.
+        let mut kept: Vec<&Arc<str>> = freq.keys().collect();
+        if kept.len() > POOL.len() {
+            kept.sort_by(|a, b| freq[*b].cmp(&freq[*a]).then(a.cmp(b)));
+            kept.truncate(POOL.len());
+            kept.sort();
+        }
+        let mut taken: Vec<char> = Vec::new();
+        let mut pool = POOL.chars();
+        let mut symbols: BTreeMap<&str, char> = BTreeMap::new();
+        for name in kept {
+            let want = preferred_symbol(name).filter(|c| !taken.contains(c));
+            let Some(c) = want.or_else(|| pool.find(|c| !taken.contains(c))) else {
+                continue;
+            };
+            taken.push(c);
+            symbols.insert(name, c);
+        }
+        let others = freq.len() - symbols.len();
+
+        let direction = match axis {
+            SliceAxis::Y(_) => "north (-z) up, east (+x) right",
+            SliceAxis::Z(_) => "sky up, east (+x) right",
+            SliceAxis::X(_) => "sky up, south (+z) right",
+        };
+        let labels: Vec<String> = row_values.iter().map(|r| r.to_string()).collect();
+        let w = labels.iter().map(String::len).max().unwrap_or(1);
+        let mut out = format!("Slice {plane} | {span} | {direction}\n");
+        out += &format!("{}{}\n", " ".repeat(w + 5), ruler(&col_values));
+        for (label, line) in labels.iter().zip(&grid) {
+            let text: String = line
+                .iter()
+                .map(|cell| match cell {
+                    None => '.',
+                    Some(n) => symbols.get(&**n).copied().unwrap_or('?'),
+                })
+                .collect();
+            out += &format!("{row_axis}={label:>w$} | {text}\n");
+        }
+        out += "Legend:\n";
+        let mut entries: Vec<(&str, char)> = symbols.into_iter().collect();
+        entries.sort_by(|a, b| freq[b.0].cmp(&freq[a.0]).then(a.0.cmp(b.0)));
+        for (name, c) in entries {
+            out += &format!("  {c} = {} ({})\n", legend_name(name), freq[name]);
+        }
+        if others > 0 {
+            out += &format!("  ? = (+{others} more states)\n");
+        }
+        Ok(out)
+    }
+}
+
 /// `name 40% (1,234)` for the `limit` most used blocks, one per line.
 fn ranked(
     names: &[String],
@@ -318,6 +538,118 @@ mod tests {
             World::new().describe(IBox::new(IVec3::ZERO, IVec3::ONE), 5),
             "empty: no blocks in this region"
         );
+    }
+
+    fn room() -> World {
+        let mut w = World::new();
+        for x in 0..=6 {
+            for z in 0..=4 {
+                let edge = x == 0 || x == 6 || z == 0 || z == 4;
+                if edge {
+                    let corner = (x == 0 || x == 6) && (z == 0 || z == 4);
+                    w.set(
+                        IVec3::new(x, 1, z),
+                        block(if corner { "oak_log" } else { "oak_planks" }),
+                    );
+                }
+            }
+        }
+        w.set(IVec3::new(3, 1, 0), block("glass_pane"));
+        w.set(
+            IVec3::new(3, 1, 4),
+            block("oak_door[facing=south,half=lower]"),
+        );
+        w.set(
+            IVec3::new(1, 1, 1),
+            block("stone_brick_stairs[facing=north]"),
+        );
+        w
+    }
+
+    #[test]
+    fn slice_text_plan_shows_walls_doors_stairs_and_legend() {
+        let text = room().slice_text(SliceAxis::Y(1), None).unwrap();
+        assert!(
+            text.starts_with(
+                "Slice y=1 | x 0..6 (7), z 0..4 (5) | north (-z) up, east (+x) right\n"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("z=0 | +==:==+\n"), "{text}");
+        assert!(text.contains("z=1 | =^....=\n"), "{text}");
+        assert!(text.contains("z=4 | +==v==+\n"), "{text}");
+        assert!(text.contains("Legend:"), "{text}");
+        assert!(
+            text.contains("v = oak_door[facing=south,half=lower] (1)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("^ = stone_brick_stairs[facing=north] (1)"),
+            "{text}"
+        );
+        assert!(text.contains("+ = oak_log (4)"), "{text}");
+        assert!(!text.contains("minecraft:"), "{text}");
+    }
+
+    #[test]
+    fn slice_text_elevation_puts_top_at_first_row() {
+        let mut w = World::new();
+        fill(&mut w, IVec3::ZERO, IVec3::new(4, 0, 6), "stone");
+        fill(&mut w, IVec3::new(0, 5, 0), IVec3::new(4, 5, 6), "stone");
+        for axis in [SliceAxis::Z(3), SliceAxis::X(4)] {
+            let text = w.slice_text(axis, None).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert!(lines[2].starts_with("y=5 |"), "{text}");
+            assert!(lines[7].starts_with("y=0 |"), "{text}");
+        }
+    }
+
+    #[test]
+    fn slice_text_is_independent_of_intern_order() {
+        let names = ["oak_planks", "birch_planks", "stone", "oak_log", "glass"];
+        let (mut a, mut b) = (World::new(), World::new());
+        for (i, n) in names.iter().enumerate() {
+            a.set(IVec3::new(i as i32, 0, 0), block(n));
+        }
+        for (i, n) in names.iter().enumerate().rev() {
+            b.set(IVec3::new(i as i32, 0, 0), block(n));
+        }
+        assert_eq!(
+            a.slice_text(SliceAxis::Y(0), None),
+            b.slice_text(SliceAxis::Y(0), None)
+        );
+    }
+
+    #[test]
+    fn slice_text_negative_coordinates_and_all_air() {
+        let mut w = World::new();
+        fill(
+            &mut w,
+            IVec3::new(-10, 0, -5),
+            IVec3::new(-2, 0, 3),
+            "stone",
+        );
+        let text = w.slice_text(SliceAxis::Y(0), None).unwrap();
+        assert!(text.contains("x -10..-2 (9), z -5..3 (9)"), "{text}");
+        assert!(text.contains("z=-5 | #########\n"), "{text}");
+        assert!(text.contains("z= 3 | #########\n"), "{text}");
+        let air = w.slice_text(SliceAxis::Y(50), None).unwrap();
+        assert!(air.ends_with("all air"), "{air}");
+        assert_eq!(
+            World::new().slice_text(SliceAxis::Y(0), None).unwrap(),
+            "empty: no blocks in this region"
+        );
+    }
+
+    #[test]
+    fn slice_text_rejects_oversized_region() {
+        let mut w = World::new();
+        w.set(IVec3::ZERO, block("stone"));
+        w.set(IVec3::new(200, 0, 200), block("stone"));
+        let err = w.slice_text(SliceAxis::Y(0), None).unwrap_err();
+        assert!(err.contains("128x128") && err.contains("region="), "{err}");
+        let part = IBox::new(IVec3::ZERO, IVec3::new(29, 0, 29));
+        assert!(w.slice_text(SliceAxis::Y(0), Some(part)).is_ok());
     }
 
     #[test]

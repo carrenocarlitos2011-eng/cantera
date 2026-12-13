@@ -259,6 +259,15 @@ rápido posible sin importar el trabajo:
   sección que se escribe se duplica. `plan_fill` escribe el bloque también
   donde la base ya lo muestra, para que el relleno siga ahí cuando el script
   cambie la base; `plan_set` sí omite las celdas que no cambian lo visible.
+- **W35. `slice_text` es texto determinista y de tamaño acotado.**
+  `World::slice_text(SliceAxis::{Y,X,Z}, region)` dibuja un plano con un
+  carácter ASCII por bloque (`.` es aire), coordenadas exactas en los bordes
+  y una leyenda. Los símbolos salen solo de los nombres canónicos y sus
+  conteos (flechas `^ v < >` para `facing`, `+ # = _ : ~ *` por familia, un
+  pool fijo de respaldo y `?` si hay más estados que símbolos), nunca del
+  `BlockId` interno, así que dos procesos dan el mismo texto. El lado máximo
+  es `MAX_SLICE_SIDE = 128`; más allá devuelve un error que pide `region=`.
+  (El plan lo numeraba W34, que ya estaba en uso.)
 
 ### Verificación del criterio de la fase 6
 

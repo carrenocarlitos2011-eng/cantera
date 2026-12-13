@@ -51,6 +51,7 @@ pub use edits_file::{EditEntry, EditsFile, EDITS_FORMAT};
 pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary};
 pub use geom::IBox;
 pub use glam::{DVec3, IVec2, IVec3, UVec3};
+pub use inspect::{SliceAxis, MAX_SLICE_SIDE};
 pub use noise::{NoiseKind, NoiseSpec};
 pub use orient::Orient;
 pub use pattern::{mix, Pattern};
