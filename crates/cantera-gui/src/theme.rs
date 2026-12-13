@@ -87,6 +87,43 @@ impl Palette {
     }
 }
 
+/// Font family for headings and emphasis.
+pub const SEMIBOLD: &str = "semibold";
+
+/// Inter for text, Phosphor as the icon fallback, and a semibold family that
+/// falls back to the same chain.
+pub fn font_definitions() -> egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
+
+    let mut defs = egui::FontDefinitions::default();
+    for (name, bytes) in [
+        (
+            "Inter-Regular",
+            &include_bytes!("../assets/fonts/Inter-Regular.ttf")[..],
+        ),
+        (
+            "Inter-SemiBold",
+            &include_bytes!("../assets/fonts/Inter-SemiBold.ttf")[..],
+        ),
+    ] {
+        defs.font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    let prop = defs.families.entry(FontFamily::Proportional).or_default();
+    prop.insert(0, "Inter-Regular".into());
+    egui_phosphor::add_to_fonts(&mut defs, egui_phosphor::Variant::Regular);
+    let mut semi = vec!["Inter-SemiBold".to_owned()];
+    semi.extend(defs.families[&FontFamily::Proportional].iter().cloned());
+    defs.families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semi);
+    defs
+}
+
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -192,6 +229,21 @@ mod tests {
             assert!(contrast(p.accent_text, p.accent) >= 4.5, "{p:?}");
             assert!(contrast(p.text_weak, p.panel) >= 3.0, "{p:?}");
         }
+    }
+
+    #[test]
+    fn fonts_have_inter_semibold_and_icons() {
+        use egui::FontFamily;
+        let defs = font_definitions();
+        for name in ["Inter-Regular", "Inter-SemiBold", "phosphor"] {
+            assert!(defs.font_data.contains_key(name), "{name}");
+        }
+        let prop = &defs.families[&FontFamily::Proportional];
+        assert_eq!(prop[0], "Inter-Regular");
+        assert!(prop.iter().any(|f| f == "phosphor"));
+        let semi = &defs.families[&FontFamily::Name(SEMIBOLD.into())];
+        assert_eq!(semi[0], "Inter-SemiBold");
+        assert!(semi.iter().any(|f| f == "phosphor"));
     }
 
     #[test]

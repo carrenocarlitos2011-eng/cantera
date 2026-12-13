@@ -26,6 +26,7 @@ eframe = { version = "0.38", default-features = false, features = [
     "wgpu",
     "x11",
 ] }
+egui-phosphor = "0.15"
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.29"
 notify = "8"
