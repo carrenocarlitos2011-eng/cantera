@@ -105,7 +105,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 
 ## Paso 1 — Bloques con gravedad y validaciones de accesibilidad en `w.check()`
 
-> **Plan detallado aparte:** el Paso 1 (antigua Task 1) se implementa con `docs/superpowers/plans/2026-12-12-cantera-etapa2-paso1-check-gravedad.md` (3 tareas: andamios ≤ 6 + anillo de 26 secciones, `gameplay`/`blocked_access`, bindings Python). Las reglas de diseño que figuraban aquí (andamio ≤ 6 pasos, puertas y escaleras con `gameplay`, `falling_block` en Python) quedan allí cerradas y refinadas; no se duplican. **Pendiente de este archivo: Tasks 2–6.** Las Tasks 4 y 6 asumen `CheckOptions.gameplay` (Task 2 del plan detallado).
+> **Plan detallado aparte:** el Paso 1 (antigua Task 1) se implementa con `docs/superpowers/plans/2026-12-12-cantera-etapa2-paso1-check-gravedad.md` (3 tareas: andamios ≤ 6 + anillo de 26 secciones, `gameplay`/`blocked_access`, bindings Python). Las reglas de diseño que figuraban aquí (andamio ≤ 6 pasos, puertas y escaleras con `gameplay`, `falling_block` en Python) quedan allí cerradas y refinadas; no se duplican. **Hechas: Tasks 2–5 (decisiones registradas como W35 `slice_text` y W36 `connect`). Pendiente: Task 6 (decisiones W37–W38).** Las Tasks 4 y 6 asumen `CheckOptions.gameplay` (Task 2 del plan detallado).
 
 ---
 
@@ -116,7 +116,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 **Files:**
 - Modify: `crates/cantera-world/src/inspect.rs`
 - Modify: `crates/cantera-world/src/lib.rs`
-- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisión `W34`: formato y determinismo de `slice_text`)
+- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisión `W35` (el plan decía W34, ya usada): formato y determinismo de `slice_text`)
 
 **Interfaces & Format Design (`W34`):**
 - `pub const MAX_SLICE_SIDE: i32 = 128;`
@@ -145,20 +145,20 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
     - Filas: etiqueta de coordenada alineada a la derecha (`z=  0 | +===:===+`) para que el LLM lea `(x, z)` sin contar decenas de líneas a ojo.
     - Pie `Legend:` ordenado por símbolo/frecuencia: `^ = oak_stairs[facing=north,half=bottom] (9)` (omitiendo el prefijo `minecraft:` cuando es vanilla, conservando namespaces de mods y las propiedades relevantes).
 
-- [ ] **Step 1: Write the failing tests** en `crates/cantera-world/src/inspect.rs`:
+- [x] **Step 1: Write the failing tests** en `crates/cantera-world/src/inspect.rs`:
   - `slice_text_plan_shows_walls_doors_stairs_and_legend`: habitación con esquinas `oak_log`, muros `oak_planks`, ventana `glass_pane`, puerta `oak_door[facing=south,half=lower]` y peldaño `stone_brick_stairs[facing=north]` → verificar cabecera, filas exactas, símbolos direccionales `v` / `^`, `.` en el interior vacío y entradas de `Legend:`.
   - `slice_text_elevation_puts_top_at_first_row`: corte `SliceAxis::Z(3)` y `SliceAxis::X(4)` con suelo en `y=0` y tejado en `y=5` → la primera fila de la cuadrícula es `y=5` y la última `y=0`.
   - `slice_text_is_independent_of_intern_order`: construir el mismo edificio en dos mundos internando los bloques en orden inverso → `a.slice_text(...) == b.slice_text(...)` byte a byte.
   - `slice_text_negative_coordinates_and_all_air`: corte en coordenadas `(-10..-2, -5..3)` muestra etiquetas negativas bien alineadas; corte en una cota `y=50` vacía dice `all air`.
   - `slice_text_rejects_oversized_region`: mundo con bloques en `(0,0,0)` y `(200,0,200)` sin `region` → `Err` mencionando `128x128` y `region=`; pasando `region` de `30×30` → `Ok`.
 
-- [ ] **Step 2: Run** `cargo test -p cantera-world slice_text` → FAIL.
+- [x] **Step 2: Run** `cargo test -p cantera-world slice_text` → FAIL.
 
-- [ ] **Step 3: Implement** `SliceAxis`, `MAX_SLICE_SIDE` y `World::slice_text` en `crates/cantera-world/src/inspect.rs`, re-exportando en `lib.rs`, y apuntar `W34` en el documento de decisiones.
+- [x] **Step 3: Implement** `SliceAxis`, `MAX_SLICE_SIDE` y `World::slice_text` en `crates/cantera-world/src/inspect.rs`, re-exportando en `lib.rs`, y apuntar `W34` en el documento de decisiones.
 
-- [ ] **Step 4: Run** `cargo test -p cantera-world` → PASS.
+- [x] **Step 4: Run** `cargo test -p cantera-world` → PASS.
 
-- [ ] **Step 5: Commit** `feat(world): 2D ASCII slice_text plans and elevations with legend`.
+- [x] **Step 5: Commit** `feat(world): 2D ASCII slice_text plans and elevations with legend`.
 
 ### Task 3: Exponer `w.slice_text(...)` en Python, stubs y MCP
 
@@ -187,18 +187,18 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 - MCP (`crates/cantera-py/python/cantera/mcp.py`):
   - Añadir tool `slice_text` en `TOOLS` y `call()` con propiedades opcionales `y`, `x`, `z`, `region`, devolviendo el plano ASCII como texto.
 
-- [ ] **Step 1: Write the failing Python tests** en `test_check.py` y `test_mcp.py`:
+- [x] **Step 1: Write the failing Python tests** en `test_check.py` y `test_mcp.py`:
   - `test_slice_text_of_casa_example_is_compact_and_deterministic`: importar `examples/casa.py`, ejecutar `w = casa.build()`, pedir `plan = w.slice_text(y=1)` y `elev = w.slice_text(z=3)`:
     - `len(plan.splitlines()) < 30`, contiene la puerta `oak_door`, muros `oak_planks`, postes `oak_log` y `Legend:`.
     - Dos ejecuciones producen exactamente el mismo string.
   - `test_slice_text_argument_errors`: `w.slice_text()` sin ejes, `w.slice_text(y=1, x=2)` con dos ejes, y región `200×200` → `ValueError` nombrando `World.slice_text`.
   - En `test_mcp.py`: llamada JSON-RPC `tools/call` a `slice_text` con `{"y": 1}` devuelve el plano ASCII sin error.
 
-- [ ] **Step 2: Implement** el binding en `crates/cantera-py/src/world.rs`, docstring/firma en `__init__.pyi` y herramienta en `mcp.py`.
+- [x] **Step 2: Implement** el binding en `crates/cantera-py/src/world.rs`, docstring/firma en `__init__.pyi` y herramienta en `mcp.py`.
 
-- [ ] **Step 3: Build & Run** `maturin develop --release -m crates/cantera-py/Cargo.toml` y `pytest crates/cantera-py/tests` → PASS.
+- [x] **Step 3: Build & Run** `maturin develop --release -m crates/cantera-py/Cargo.toml` y `pytest crates/cantera-py/tests` → PASS.
 
-- [ ] **Step 4: Commit** `feat(py): expose World.slice_text in Python, stubs and MCP`.
+- [x] **Step 4: Commit** `feat(py): expose World.slice_text in Python, stubs and MCP`.
 
 ---
 
@@ -213,7 +213,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 - Modify: `crates/cantera-world/benches/world.rs`
 - Modify: `crates/cantera-py/src/world.rs`, `crates/cantera-py/python/cantera/__init__.pyi`
 - Create: `crates/cantera-py/tests/test_connect.py`
-- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisión `W35`: instantánea CoW y reglas de `World::connect`)
+- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisión `W36`: instantánea CoW y reglas de `World::connect`)
 
 **Interfaces & Algorithms (`W35`):**
 - Firma Rust: `pub fn connect(&mut self, region: Option<IBox>) -> u64` (devuelve el número de celdas cuyo `BlockId` cambió).
@@ -266,7 +266,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 - Python:
   - `World.connect(self, region: Optional[RegionLike] = None) -> int`: libera GIL (`py.detach`), devuelve cuántos bloques cambiaron de estado.
 
-- [ ] **Step 1: Write the failing Rust tests** en `crates/cantera-world/tests/connect.rs`:
+- [x] **Step 1: Write the failing Rust tests** en `crates/cantera-world/tests/connect.rs`:
   - `fence_ring_t_cross_and_nether_isolation`: recinto cerrado `5×5` de `oak_fence` (esquinas con 2 lados `true`, tramos rectos con 2 opuestos), intersección en `T` (3 `true`), en `+` (4 `true`), conexión a `oak_fence_gate[facing=north]` por este/oeste pero no por norte/sur, y `nether_brick_fence` junto a `oak_fence` sin conectarse entre sí.
   - `wall_up_post_and_tall_arms`: muro recto `east-west` tiene `up=false,east=low,west=low`; en las esquinas, extremos, `T`, `+` o con una `torch`/`lantern` encima tiene `up=true`; bajo un techo de `stone_bricks` los brazos pasan a `tall`.
   - `panes_connect_to_glass_walls_and_iron_bars`: ventanal de `glass_pane` empotrado en muro de `oak_planks` y junto a `glass` activa los brazos correspondientes.
@@ -276,18 +276,18 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
   - `connect_ crosses_section_boundaries_and_preserves_untouched_arcs`: recinto que cruza `x = 15..16` y `z = -1..0` conecta igual que en `(2, 0, 2)`; una sección vecina llena de `stone` conserva exactamente el mismo puntero `Arc::as_ptr` antes y después de `w.connect(None)`.
   - `connect_region_leaves_outside_untouched`: `w.connect(Some(half_box))` solo actualiza los estados dentro de `half_box`.
 
-- [ ] **Step 2: Run** `cargo test -p cantera-world --test connect` → FAIL (no compila).
+- [x] **Step 2: Run** `cargo test -p cantera-world --test connect` → FAIL (no compila).
 
-- [ ] **Step 3: Implement** `crates/cantera-world/src/connect.rs`, exportar en `lib.rs`, añadir benchmark `bench_connect` en `crates/cantera-world/benches/world.rs` y documentar `W35`.
+- [x] **Step 3: Implement** `crates/cantera-world/src/connect.rs`, exportar en `lib.rs`, añadir benchmark `bench_connect` en `crates/cantera-world/benches/world.rs` y documentar `W35`.
 
-- [ ] **Step 4: Run** `cargo test -p cantera-world` → PASS. Verificar también tiempos en `--release` sobre un mundo de miles de secciones.
+- [x] **Step 4: Run** `cargo test -p cantera-world` → PASS. Verificar también tiempos en `--release` sobre un mundo de miles de secciones.
 
-- [ ] **Step 5: Expose `w.connect(region=None)` in Python**:
+- [x] **Step 5: Expose `w.connect(region=None)` in Python**:
   - Añadir método `connect` en `crates/cantera-py/src/world.rs` y docstring/firma en `crates/cantera-py/python/cantera/__init__.pyi`.
   - Crear `crates/cantera-py/tests/test_connect.py` probando recinto de vallas, tejado a 4 aguas, `region=`, idempotencia (`w.connect() == 0` en segunda llamada) e invarianza con `w.paste(..., rotate=90)` y `rotate=270, mirror="x"`.
   - Ejecutar `maturin develop --release -m crates/cantera-py/Cargo.toml` y `pytest crates/cantera-py/tests` → PASS.
 
-- [ ] **Step 6: Commit** `feat(world,py): parallel World.connect() for fences, walls, panes and stair corners`.
+- [x] **Step 6: Commit** `feat(world,py): parallel World.connect() for fences, walls, panes and stair corners`.
 
 ---
 
@@ -326,7 +326,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
   5. **`pane(props)` (`*_pane`, `iron_bars`):**
      - Poste central `([7, 0, 7], [9, 16, 9])` + una aleta vertical por cada dirección con `=true` (`north`: `([7, 0, 0], [9, 16, 7])`, `south`: `([7, 0, 9], [9, 16, 16])`, `west`: `([0, 0, 7], [7, 16, 9])`, `east`: `([9, 0, 7], [16, 16, 9])`).
 
-- [ ] **Step 1: Write the failing unit & render tests**:
+- [x] **Step 1: Write the failing unit & render tests**:
   - En `crates/cantera-core/src/shape.rs`:
     - `stair_corners_cover_the_right_quadrants`: verificar volúmenes en dieciseisavos (`bottom` = 2048; `outer_*` = 2048 + 512 = 2560; `straight` = 2048 + 1024 = 3072; `inner_*` = 2048 + 1536 = 3584) sin solapamiento entre cajas para las 4 orientaciones y `half=bottom/top`.
     - `connected_fences_walls_and_panes_grow_arms`: verificar que `oak_fence[east=true,north=true]` añade brazos hacia `-Z` y `+X`, `cobblestone_wall[east=low,up=false,west=low]` no sobresale a `y=16`, y `glass_pane[north=true,south=true]` cubre `z: 0..16`.
@@ -334,13 +334,13 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
     - `inverted_stair_looks_clearly_different_from_right_stair`: renderizar un faldón de tejado limpio vs el mismo tejado con una escalera invertida (`facing` opuesto o `half=top`) → las imágenes difieren en una fracción significativa de píxeles de la celda afectada, tanto en `Backend::Cpu` como en `Backend::Gpu` (cuando hay adaptador disponible).
     - `connected_fence_ring_draws_arms_between_posts`: un recinto tras `w.connect()` tiene píxeles pintados en el punto medio entre dos postes consecutivos, mientras que sin `w.connect()` allí se ve el color de fondo/suelo.
 
-- [ ] **Step 2: Run** `cargo test -p cantera-core -p cantera-render` → FAIL.
+- [x] **Step 2: Run** `cargo test -p cantera-core -p cantera-render` → FAIL.
 
-- [ ] **Step 3: Implement** las formas ampliadas en `crates/cantera-core/src/shape.rs`.
+- [x] **Step 3: Implement** las formas ampliadas en `crates/cantera-core/src/shape.rs`.
 
-- [ ] **Step 4: Run** `cargo test --workspace` → PASS.
+- [x] **Step 4: Run** `cargo test --workspace` → PASS.
 
-- [ ] **Step 5: Commit** `feat(core,render): stair corner shapes and connected arms for fences, walls and panes`.
+- [x] **Step 5: Commit** `feat(core,render): stair corner shapes and connected arms for fences, walls and panes`.
 
 ### Task 6: Marcadores visuales `highlight_issues` en `cantera-render`, bindings Python y cierre documental
 

@@ -6,6 +6,20 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Stage 2: tools for the agent loop (2026-12-12)
+
+- `cantera-world`: `World::slice_text(SliceAxis, region)` (ASCII plans and
+  elevations, deterministic symbols, legend, 128 x 128 limit);
+  `World::connect(region)` (parallel copy-on-write pass that sets fence, wall,
+  pane and stair-corner states from a snapshot); `check` gains `falling_block`
+  (sand, gravel, concrete powder, anvils, scaffolding beyond 6 blocks) and the
+  optional `gameplay` mode (`blocked_access`), with a 26-section incremental ring.
+- `cantera-core::shape`: stair corners (`inner_*`, `outer_*`), connected arms
+  for fences, walls, panes and iron bars, and fence gates by `facing` / `open`,
+  drawn by the GPU and CPU renderers and the GUI.
+- `cantera-py`: `World.slice_text(y=, x=, z=, region=)`, `World.connect(region=)`,
+  `World.check(gameplay=)`, MCP tool `slice_text`, stubs and `AGENTS.md`.
+
 ## Phase 8: direct Minecraft world export and split schematics (2026-12-12)
 
 - `cantera-world`: direct Anvil `.mca` region writer (Minecraft Java 1.18+)

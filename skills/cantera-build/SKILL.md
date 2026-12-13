@@ -21,11 +21,17 @@ calls, look at it, check it, save it.
    wrong. Fix the cause in the script (a missing support block, the other half of
    a door, a gap in the wall), re-run, and check again until `w.check().ok`.
 5. `print(w.describe())` is a text view for reasoning when you cannot see a render.
-6. Report: the file path, the size (`w.save` returns blocks and region), the
+   `print(w.slice_text(y=2))` (or `x=`, `z=`, `region=`) prints one plane with one
+   character per block, exact coordinates and a legend: use it to verify walls, doors
+   and corridors to the block.
+6. After roofs with corners, fence or wall enclosures and windows, call `w.connect()`:
+   it sets fence arms, wall posts and stair corners from the neighbours. `check()` also
+   reports `falling_block`, and with `gameplay=True` `blocked_access`.
+7. Report: the file path, the size (`w.save` returns blocks and region), the
    render, and that `check()` is clean.
 
 Do not claim a build is done while `check()` reports problems or before you have
 looked at a render. `w.fingerprint()` tells you whether an edit changed anything.
 
 Without a shell, `python -m cantera.mcp` is a stdio MCP server with the same
-loop as tools: `build`, `render`, `check`, `describe`, `save`, `guide`.
+loop as tools: `build`, `render`, `check`, `describe`, `slice_text`, `save`, `guide`.

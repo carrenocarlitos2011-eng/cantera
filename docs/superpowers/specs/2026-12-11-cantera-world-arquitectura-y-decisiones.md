@@ -314,5 +314,8 @@ produce la misma huella que `EditedWorld::materialize()` (verificado por
 - **Fase 8** (exportar a mundo `.mca`): ver la hoja de ruta.
 - **`check` no conoce todas las reglas del juego**: no valida tamaños de
   portales, spawn de mobs ni redstone; las reglas de soporte cubren los casos más comunes.
-- **El render pinta cubos de un color por bloque**: no enseña la dirección de
-  una escalera ni estados finos; para eso está `check` y `describe`.
+- **El render no dibuja todos los bloques no cúbicos**: escaleras (con
+  esquinas), losas, puertas, trampillas, plantas y los brazos de vallas, muros
+  y paneles se ven con su forma; camas, cofres, yunques, botones y similares
+  siguen como cubos. Para los estados finos están `check`, `describe` y
+  `slice_text`.

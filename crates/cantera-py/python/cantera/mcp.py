@@ -5,7 +5,7 @@
 Add it to an MCP client (Claude Code, Claude Desktop...) as a stdio server
 with command `python` and args `-m cantera.mcp`. It keeps one `World` between
 calls and gives the agent the same loop as the library: `build` (run Python
-that edits the world `w`), `render` (a picture), `check`, `describe`, `save`.
+that edits the world `w`), `render` (a picture), `check`, `describe`, `slice_text`, `save`.
 
 `build` runs the code it is given in this process, exactly like a Python
 prompt would: only connect it to agents you would let run Python.

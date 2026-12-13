@@ -49,7 +49,8 @@ VIRTUAL_ENV=$PWD/.venv PATH=$PWD/.venv/bin:$PATH maturin develop --release -m cr
 | **Terrain** (numpy) | `w.terrain(heightmap, top=, fill=, deep=)`, `w.fill_air`, `w.smooth`, `w.erode`, `w.overlay`, `w.scatter`, `w.road`; `c.noise.perlin / simplex / worley / fbm / heightmap / rivers`; `c.layout.grid / lots` |
 | **Queries** (numpy) | `w.heightmap()`, `w.highest`, `w.surface`, `w.where`, `w.exposed`, `w.count`, `w.to_array`, `w.from_array`, `c.block_id`, `c.block_name` |
 | **Look** | `w.render(path, view="iso" / "top" / "side" / "slice", region=, grid=True)`, or a free camera with `eye=` and `target=`; returns an `Image` |
-| **Check** | `w.check()`, `w.describe()`, `w.fingerprint()` |
+| **Connect** | `w.connect(region=None)` sets fence/wall/pane arms and stair corners from the neighbours (returns blocks changed) |
+| **Check** | `w.check(gameplay=)`, `w.describe()`, `w.slice_text(y= / x= / z=, region=)`, `w.fingerprint()` |
 | **Save** | `w.save("x.litematic" / "x.schem", version=)`, `w.stats()`, `w.materials()` |
 
 Read `help(cantera)` or the `.pyi` stubs for every argument, with examples.
@@ -79,6 +80,8 @@ share); they run in parallel without the GIL.
 ```python
 print(w.check())      # unsupported torches, broken doors/beds, loose water, floating blocks...
 print(w.describe())   # size, main blocks and layers as text
+print(w.slice_text(y=1))  # one floor plan as text, with coordinates and a legend
+w.connect()           # fence arms, wall posts and stair corners from the neighbours
 w.fingerprint()       # same build, same hash, in any process
 print(c.guide())      # AGENTS.md: the loop, the rules and the cheat sheet
 ```
@@ -107,7 +110,7 @@ differ only by their timestamps.
 
 **Without a shell:** `python -m cantera.mcp` (or the `cantera-mcp` script) is a
 stdio [MCP](https://modelcontextprotocol.io) server that keeps one `World` and
-offers the tools `build`, `render`, `check`, `describe`, `save` and `guide`.
+offers the tools `build`, `render`, `check`, `describe`, `slice_text`, `save` and `guide`.
 `build` runs the code it receives with `exec`, like a Python prompt: connect it
 only to agents you would let run Python.
 

@@ -20,10 +20,16 @@ w.save("build.litematic")
 1. **Build** with whole-shape calls (below).
 2. **Look**: `w.render("a.png")` (isometric), `w.render("top.png", view="top", grid=True)`
    (a map with coordinates), `w.render("cut.png", view="slice", y=12)` (one floor).
-   Open the PNG and judge it. The renderer paints each block as a flat colour cube:
-   it shows shapes and layout, not stair direction or block states.
+   Open the PNG and judge it. The renderer draws the real silhouettes of stairs
+   (including inner and outer corners), slabs, doors, trapdoors, plants and connected
+   fences, walls and panes, so stair direction and arms are visible.
 3. **Read**: `print(w.describe())` lists size, the main blocks and what each band of
    heights is made of, so you can reason without a picture.
+   `print(w.slice_text(y=2))` (or `x=`, `z=`, plus `region=`) prints one plane as text,
+   one character per block (`.` is air, arrows `^ v < >` for stairs, doors and ladders),
+   with exact coordinates on the edges and a `Legend:`. Use it to verify the alignment of
+   walls, doors and corridors to the block in few tokens. Planes are at most 128 x 128.
+   The text is the same for the same build in any process.
 4. **Check**: `print(w.check())` finds what pictures hide, each with `(x, y, z)`:
    - `unsupported`: torch, plant, carpet, rail, sign, ladder, button, lantern with
      nothing to hold it;
@@ -41,6 +47,17 @@ w.save("build.litematic")
    huge worlds; `limit=` lists more than 50 per kind.
 
 Done means: `check()` is clean, the render looks right, `save()` wrote the file.
+
+## Connecting fences, walls, panes and stairs
+
+Fences, walls, glass panes, iron bars and stairs keep their neighbours in their
+state (`north=true`, `east=low`, `shape=inner_left`). After placing a roof with
+corners, an enclosure or a window, call `w.connect()` (or `w.connect(region=...)`): it
+rewrites those states in parallel from what is next to each block, and returns how many
+blocks changed (a second call returns 0). The result is the same before or after
+`paste(..., rotate=, mirror=)`. Place plain blocks (`"oak_fence"`,
+`"oak_stairs[facing=south]"`) and let `connect()` set the arms and corners; never loop
+over blocks to set them.
 
 ## Rules that make builds good the first time
 

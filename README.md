@@ -176,8 +176,9 @@ cantera-gui            # or: cantera-gui house.glb
 
 The preview draws slabs, stairs, plants, fences, panes, carpets and snow
 with their shape, and grass and leaves in the default biome's green. It
-shows stairs and slabs as in the file; corner stairs and fence connections
-are drawn simplified.
+shows stairs (with inner and outer corners), slabs and the arms of fences,
+walls and panes as the block state says; run `w.connect()` in a script to set
+those states from the neighbours.
 
 The app needs a GPU supported by wgpu (Vulkan, Metal, DirectX 12 or OpenGL).
 

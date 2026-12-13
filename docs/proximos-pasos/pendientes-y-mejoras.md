@@ -46,16 +46,16 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 ### A. Para potenciar el bucle autónomo de agentes (Construir → Ver → Validar → Corregir)
 
-- [ ] **Auto-conexión de estados de bloque en Rust (`w.connect()`)**
+- [x] ~~**Auto-conexión de estados de bloque en Rust (`w.connect()`)**~~ (hecho: `connect.rs`, decisión W36)
   Pasada paralela por secciones en `cantera-world` que ajuste automáticamente propiedades dependientes de vecinos: esquinas de escaleras (`shape=inner_left`, `outer_right`, etc.) y conexiones `north/east/south/west` en vallas (`fence`), muros (`wall`), paneles de cristal (`glass_pane`) y barrotes (`iron_bars`). Evita cálculos complejos o bucles en Python.
-- [ ] **Geometría no cúbica completa, transparencia y marcadores de errores en `cantera-render` y `cantera-gui`**
+- [ ] **Geometría no cúbica completa, transparencia y marcadores de errores en `cantera-render` y `cantera-gui`** (hecho: esquinas de escaleras y brazos de vallas/muros/paneles/barrotes, `fence_gate`; pendiente: `highlight_issues`, cajas de bloques comunes, transparencias)
   - Ampliar `cantera-core::shape` para dibujar **brazos conectados** (`north/east/south/west`) en vallas, muros, paneles de cristal y barrotes, **esquinas de escaleras** (`shape=inner_* / outer_*`) y **cajas de colisión propias** para bloques no cúbicos comunes (camas, cofres, barriles/faroles, yunques, botones, placas de presión, escaleras de mano, cadenas, campanas, etc.).
   - Mejorar el soporte de **bloques transparentes y translúcidos** (cristal, cristal tintado, hielo, agua, hojas, miel, slime) y huecos/aberturas sin oclusión falsa entre caras adyacentes.
   - Opción `w.render("debug.png", highlight_issues=True)` que superponga marcadores visuales sobre las coordenadas reportadas por `w.check()`.
-- [ ] **Nuevas validaciones físicas y arquitectónicas en `w.check()`**
+- [x] ~~**Nuevas validaciones físicas y arquitectónicas en `w.check()`**~~ (hecho: `falling_block` y `gameplay=True`; sin cubrir: luz 0 / `spawnable`)
   - **`falling_block`**: arena, grava, polvo de hormigón, yunques o andamios con aire debajo.
   - **Accesibilidad / escala de jugador (opcional)**: puertas obstruidas, escaleras sin 2 bloques libres de altura para pasar, o interiores cerrados con nivel de luz 0 (`spawnable` para construcciones survival).
-- [ ] **Planos de corte en texto (`w.slice_text(y=..., region=...)`)**
+- [x] ~~**Planos de corte en texto (`w.slice_text(y=..., region=...)`)**~~ (hecho: decisión W35)
   Generar una planta o alzado 2D en ASCII con leyenda automática de símbolos, ideal para que un LLM verifique alineación exacta de muros, puertas y pasillos con muy pocos tokens.
 
 ### B. Nuevas primitivas geométricas y procedurales en Rust
