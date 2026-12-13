@@ -23,6 +23,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile=..\LICENSE-MIT
+SetupIconFile=..\crates\cantera-gui\assets\cantera.ico
 UninstallDisplayIcon={app}\cantera-gui.exe
 
 [Tasks]

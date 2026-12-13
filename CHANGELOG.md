@@ -11,7 +11,8 @@ behind each choice in
 First official release: the CLI, the desktop app and the Python API share
 version 1.0.0.
 
-- `cantera-gui`: the window icon is the logo in black and orange.
+- The logo in black and orange is the window icon and the icon of
+  `cantera.exe`, `cantera-gui.exe` and the Windows installer.
 - `cantera-gui`: the options pill stacks its brush and selection rows and
   never covers the tool rail; the Materials panel can be narrowed, long
   names wrap and the list scrolls.
