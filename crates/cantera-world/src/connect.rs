@@ -57,25 +57,24 @@ fn dir_index(name: &str) -> Option<usize> {
     NAMES.iter().position(|n| *n == name)
 }
 
-/// Cubes by `shape_of` that are not solid on every face.
+/// Cubes by `shape_of` that are not solid on every face: `shape_of` already
+/// gives boxes to slabs, stairs, chests, beds, buttons, lanterns and the like.
 fn solid_cube(name: &str) -> bool {
-    const SUFFIXES: [&str; 14] = [
+    const SUFFIXES: [&str; 11] = [
         "_leaves",
-        "_button",
-        "_pressure_plate",
         "_sign",
         "_banner",
-        "_torch",
-        "_lantern",
         "_head",
         "_skull",
         "_rail",
-        "_bed",
         "_candle",
         "_coral_fan",
         "_hanging_sign",
+        "_pot",
+        "_candle_cake",
     ];
-    const EXACT: [&str; 36] = [
+    const PREFIXES: [&str; 1] = ["potted_"];
+    const EXACT: [&str; 52] = [
         "air",
         "cave_air",
         "void_air",
@@ -88,9 +87,7 @@ fn solid_cube(name: &str) -> bool {
         "redstone_wire",
         "cobweb",
         "scaffolding",
-        "ladder",
         "vine",
-        "chain",
         "end_rod",
         "barrier",
         "light",
@@ -102,19 +99,38 @@ fn solid_cube(name: &str) -> bool {
         "kelp_plant",
         "seagrass",
         "tall_seagrass",
-        "bell",
         "lectern",
-        "chest",
-        "trapped_chest",
-        "ender_chest",
         "hopper",
         "cauldron",
         "cake",
         "farmland",
         "dirt_path",
+        "composter",
+        "brewing_stand",
+        "enchanting_table",
+        "daylight_detector",
+        "repeater",
+        "comparator",
+        "lightning_rod",
+        "conduit",
+        "grindstone",
+        "stonecutter",
+        "dragon_egg",
+        "turtle_egg",
+        "sea_pickle",
+        "pointed_dripstone",
+        "amethyst_cluster",
+        "large_amethyst_bud",
+        "medium_amethyst_bud",
+        "small_amethyst_bud",
+        "powder_snow",
+        "bamboo",
+        "chorus_plant",
+        "chorus_flower",
     ];
     !EXACT.contains(&name)
         && !SUFFIXES.iter().any(|s| name.ends_with(s))
+        && !PREFIXES.iter().any(|p| name.starts_with(p))
         && shape_of(name) == Shape::Cube
 }
 

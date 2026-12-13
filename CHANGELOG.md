@@ -15,8 +15,9 @@ behind each choice in
   (sand, gravel, concrete powder, anvils, scaffolding beyond 6 blocks) and the
   optional `gameplay` mode (`blocked_access`), with a 26-section incremental ring.
 - `cantera-core::shape`: stair corners (`inner_*`, `outer_*`), connected arms
-  for fences, walls, panes and iron bars, and fence gates by `facing` / `open`,
-  drawn by the GPU and CPU renderers and the GUI.
+  for fences, walls, panes and iron bars, fence gates by `facing` / `open`, and
+  boxes for beds, chests, anvils, buttons, pressure plates, ladders, chains,
+  lanterns and bells, drawn by the GPU and CPU renderers and the GUI.
 - `cantera-render`: `IssueMarker` and `Options.markers`; `overlay::markers`
   draws the edges of each reported block over the finished picture (GPU, CPU
   and `slice_image`), without touching the mesh cache.

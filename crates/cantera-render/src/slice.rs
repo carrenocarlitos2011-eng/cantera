@@ -13,6 +13,7 @@ use rayon::prelude::*;
 /// The blocks at height `y` seen from above, `width` x `height` pixels.
 /// `region` limits the x/z area drawn (default: everything the world has at
 /// any height).
+#[allow(clippy::too_many_arguments)]
 pub fn slice_image(
     world: &World,
     y: i32,

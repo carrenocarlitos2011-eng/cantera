@@ -211,9 +211,63 @@ fn wall(props: &BTreeMap<String, String>) -> Shape {
     }))
 }
 
+/// Beds are a 9/16 slab (the legs are left out).
+fn bed() -> Shape {
+    Shape::Boxes(vec![([0, 3, 0], [16, 9, 16])])
+}
+
+/// An anvil: base, waist and a top that runs along the axis its `facing`
+/// turns a quarter clockwise.
+fn anvil(props: &BTreeMap<String, String>) -> Shape {
+    let along_x = matches!(
+        props.get("facing").map(String::as_str),
+        Some("north" | "south") | None
+    );
+    let top = if along_x {
+        ([0, 10, 3], [16, 16, 13])
+    } else {
+        ([3, 10, 0], [13, 16, 16])
+    };
+    Shape::Boxes(vec![
+        ([2, 0, 2], [14, 4, 14]),
+        ([4, 4, 4], [12, 10, 12]),
+        top,
+    ])
+}
+
+/// A button: 6 x 4 x 2 on the floor, ceiling or the wall it leans on.
+fn button(props: &BTreeMap<String, String>) -> Shape {
+    let face = props.get("face").map_or("wall", String::as_str);
+    let facing = props.get("facing").map_or("north", String::as_str);
+    Shape::Boxes(vec![match (face, facing) {
+        ("floor", _) => ([5, 0, 6], [11, 2, 10]),
+        ("ceiling", _) => ([5, 14, 6], [11, 16, 10]),
+        (_, "south") => ([5, 6, 0], [11, 10, 2]),
+        (_, "east") => ([0, 6, 5], [2, 10, 11]),
+        (_, "west") => ([14, 6, 5], [16, 10, 11]),
+        _ => ([5, 6, 14], [11, 10, 16]),
+    }])
+}
+
+fn chain(props: &BTreeMap<String, String>) -> Shape {
+    Shape::Boxes(vec![match props.get("axis").map(String::as_str) {
+        Some("x") => ([0, 7, 7], [16, 9, 9]),
+        Some("z") => ([7, 7, 0], [9, 9, 16]),
+        _ => ([7, 0, 7], [9, 16, 9]),
+    }])
+}
+
+fn lantern(props: &BTreeMap<String, String>) -> Shape {
+    let up = u8::from(props.get("hanging").is_some_and(|v| v == "true"));
+    Shape::Boxes(vec![
+        ([5, up, 5], [11, 7 + up, 11]),
+        ([6, 7 + up, 6], [10, 9 + up, 10]),
+    ])
+}
+
 fn pane(props: &BTreeMap<String, String>) -> Shape {
     Shape::Boxes(with_arms(([7, 0, 7], [9, 16, 9]), props, |dir, v| {
-        (v == "true").then(|| match dir {
+        (v == "true").then_some(match dir {
             "north" => ([7, 0, 0], [9, 16, 7]),
             "south" => ([7, 0, 9], [9, 16, 16]),
             "west" => ([0, 0, 7], [7, 16, 9]),
@@ -313,6 +367,34 @@ pub fn shape_of(id: &str) -> Shape {
     }
     if name.ends_with("_pane") || name == "iron_bars" {
         return pane(&state());
+    }
+    if name.ends_with("_bed") {
+        return bed();
+    }
+    if matches!(name, "chest" | "trapped_chest" | "ender_chest") {
+        return Shape::Boxes(vec![([1, 0, 1], [15, 14, 15])]);
+    }
+    if matches!(name, "anvil" | "chipped_anvil" | "damaged_anvil") {
+        return anvil(&state());
+    }
+    if name.ends_with("_button") {
+        return button(&state());
+    }
+    if name.ends_with("_pressure_plate") {
+        return Shape::Boxes(vec![([1, 0, 1], [15, 1, 15])]);
+    }
+    if name == "ladder" {
+        let facing = state().get("facing").cloned().unwrap_or_default();
+        return Shape::Boxes(vec![panel_facing(&facing)]);
+    }
+    if name.ends_with("chain") {
+        return chain(&state());
+    }
+    if name.ends_with("lantern") {
+        return lantern(&state());
+    }
+    if name == "bell" {
+        return Shape::Boxes(vec![([5, 6, 5], [11, 13, 11]), ([4, 13, 4], [12, 15, 12])]);
     }
     if matches!(name, "torch" | "redstone_torch" | "soul_torch") {
         return Shape::Boxes(vec![([7, 0, 7], [9, 10, 9])]);
@@ -496,6 +578,50 @@ mod tests {
         assert!(open.contains(&([0, 5, 0], [2, 16, 7])));
         let open_south = boxes("minecraft:oak_fence_gate[facing=south,open=true]");
         assert!(open_south.contains(&([14, 5, 9], [16, 16, 16])));
+    }
+
+    #[test]
+    fn common_small_blocks_have_their_own_boxes() {
+        assert_eq!(
+            boxes("minecraft:red_bed[facing=north,part=head]"),
+            [([0, 3, 0], [16, 9, 16])]
+        );
+        assert_eq!(
+            boxes("minecraft:chest[facing=north]"),
+            [([1, 0, 1], [15, 14, 15])]
+        );
+        assert_eq!(boxes("minecraft:ender_chest"), [([1, 0, 1], [15, 14, 15])]);
+        let anvil = boxes("minecraft:anvil[facing=north]");
+        assert_eq!(anvil.len(), 3);
+        assert_eq!(anvil[2], ([0, 10, 3], [16, 16, 13]));
+        assert_eq!(
+            boxes("minecraft:anvil[facing=east]")[2],
+            ([3, 10, 0], [13, 16, 16])
+        );
+        assert_eq!(
+            boxes("minecraft:stone_button[face=floor,facing=north]"),
+            [([5, 0, 6], [11, 2, 10])]
+        );
+        assert_eq!(
+            boxes("minecraft:oak_button[face=wall,facing=north]"),
+            [([5, 6, 14], [11, 10, 16])]
+        );
+        assert_eq!(
+            boxes("minecraft:oak_pressure_plate"),
+            [([1, 0, 1], [15, 1, 15])]
+        );
+        // A ladder facing north leans on the wall to its south.
+        assert_eq!(
+            boxes("minecraft:ladder[facing=north]"),
+            [([0, 0, 13], [16, 16, 16])]
+        );
+        assert_eq!(boxes("minecraft:chain[axis=y]"), [([7, 0, 7], [9, 16, 9])]);
+        assert_eq!(boxes("minecraft:chain[axis=x]"), [([0, 7, 7], [16, 9, 9])]);
+        let hung = boxes("minecraft:lantern[hanging=true]");
+        let standing = boxes("minecraft:soul_lantern");
+        assert_eq!(hung[0], ([5, 1, 5], [11, 8, 11]));
+        assert_eq!(standing[0], ([5, 0, 5], [11, 7, 11]));
+        assert_eq!(boxes("minecraft:bell").len(), 2);
     }
 
     #[test]

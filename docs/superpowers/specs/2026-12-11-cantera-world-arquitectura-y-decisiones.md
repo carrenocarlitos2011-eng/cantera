@@ -332,7 +332,9 @@ produce la misma huella que `EditedWorld::materialize()` (verificado por
 - **`check` no conoce todas las reglas del juego**: no valida tamaños de
   portales, spawn de mobs ni redstone; las reglas de soporte cubren los casos más comunes.
 - **El render no dibuja todos los bloques no cúbicos**: escaleras (con
-  esquinas), losas, puertas, trampillas, plantas y los brazos de vallas, muros
-  y paneles se ven con su forma; camas, cofres, yunques, botones y similares
-  siguen como cubos. Para los estados finos están `check`, `describe` y
+  esquinas), losas, puertas, trampillas, plantas, los brazos de vallas, muros
+  y paneles, camas, cofres, yunques, botones, placas de presión, escaleras de
+  mano, cadenas, faroles y campanas se ven con una caja aproximada (sin las
+  patas de la cama ni el marco de la campana); el resto (palancas, hogueras,
+  alfombras de musgo...) sigue como cubo. Para los estados finos están `check`, `describe` y
   `slice_text`.

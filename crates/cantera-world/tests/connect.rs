@@ -244,3 +244,29 @@ fn connect_region_leaves_outside_untouched() {
     assert!(w.connect(None) > 0);
     assert!(is(&w, (30, 0, 0), "east", "true"));
 }
+
+#[test]
+fn fences_ignore_blocks_that_are_not_solid_cubes() {
+    let mut w = World::new();
+    put(&mut w, (0, 0, 0), "oak_fence");
+    for (i, other) in [
+        "chest[facing=north]",
+        "oak_button[face=floor]",
+        "lantern",
+        "red_bed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 10 * (i as i32 + 1);
+        put(&mut w, (x, 0, 0), "oak_fence");
+        put(&mut w, (x + 1, 0, 0), other);
+    }
+    put(&mut w, (100, 0, 0), "oak_fence");
+    put(&mut w, (101, 0, 0), "stone");
+    w.connect(None);
+    for i in 1..=4 {
+        assert!(is_or(&w, (10 * i, 0, 0), "east", "false", "false"), "{i}");
+    }
+    assert!(is(&w, (100, 0, 0), "east", "true"));
+}
