@@ -4,13 +4,24 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use cantera_gui::app::CanteraApp;
-use eframe::egui;
+use eframe::{egui, egui_wgpu};
 use std::process::ExitCode;
+
+/// A measurement run (`CANTERA_FPS`) needs uncapped frames, or every mean
+/// reads the monitor's refresh rate.
+fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
+    let mut options = egui_wgpu::WgpuConfiguration::default();
+    if std::env::var_os("CANTERA_FPS").is_some() {
+        options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+    }
+    options
+}
 
 fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         depth_buffer: 24,
+        wgpu_options: wgpu_options(),
         viewport: egui::ViewportBuilder::default()
             .with_title("cantera")
             .with_inner_size([1280.0, 800.0])

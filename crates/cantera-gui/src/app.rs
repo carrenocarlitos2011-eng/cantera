@@ -1,6 +1,7 @@
 //! The window: menus, panels, viewport and dialogs. Domain logic lives in
 //! `state`, `jobs` and `view`; this file only wires them to egui.
 
+use crate::frame_stats::FrameStats;
 use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::project_file::{self, Source};
@@ -169,6 +170,8 @@ pub struct CanteraApp {
     last_dir: Option<PathBuf>,
     first_run_done: bool,
     locale: Locale,
+    /// Frame-time overlay, on when `CANTERA_FPS` is set.
+    fps: Option<FrameStats>,
     autosave: Autosave,
     first_run: Option<Vec<(JarCandidate, bool)>>,
     show_settings: bool,
@@ -303,6 +306,7 @@ impl CanteraApp {
             last_dir: settings.last_dir.clone(),
             first_run_done: settings.first_run_done,
             locale: settings.locale,
+            fps: std::env::var_os("CANTERA_FPS").map(|_| FrameStats::new(120)),
             autosave: Autosave::default(),
             first_run: None,
             show_settings: false,
@@ -2513,6 +2517,7 @@ impl eframe::App for CanteraApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.frame_overlay(&ctx);
         let settings = self.settings();
         if self.autosave.changed(&settings) {
             if let Some(storage) = frame.storage_mut() {
@@ -2553,6 +2558,29 @@ impl eframe::App for CanteraApp {
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);
+    }
+}
+
+impl CanteraApp {
+    fn frame_overlay(&mut self, ctx: &egui::Context) {
+        let Some(stats) = &mut self.fps else { return };
+        stats.push(ctx.input(|i| i.unstable_dt));
+        // Continuous repaint so the mean reflects rendering cost, not idle time.
+        ctx.request_repaint();
+        if let Some(ms) = stats.mean_ms() {
+            // Also to stderr, so a measurement run can be logged to a file.
+            if ctx.cumulative_frame_nr() % 120 == 0 {
+                eprintln!("frame {ms:.3} ms");
+            }
+            let pos = ctx.content_rect().right_top() + egui::vec2(-8.0, 32.0);
+            ctx.debug_painter().text(
+                pos,
+                egui::Align2::RIGHT_TOP,
+                format!("{ms:.2} ms"),
+                egui::FontId::monospace(12.0),
+                Color32::WHITE,
+            );
+        }
     }
 }
 
