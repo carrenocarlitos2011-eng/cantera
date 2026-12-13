@@ -6,6 +6,7 @@
 use cantera_gui::app::CanteraApp;
 use eframe::{egui, egui_wgpu};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 /// A measurement run (`CANTERA_FPS`) needs uncapped frames, or every mean
 /// reads the monitor's refresh rate.
@@ -17,6 +18,16 @@ fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
     options
 }
 
+/// The logo in brand colors, drawn once at startup.
+fn window_icon() -> egui::IconData {
+    const SIZE: u32 = 256;
+    egui::IconData {
+        rgba: cantera_gui::logo::rasterize(SIZE, [0xea, 0xe5, 0xdc, 255], [0xd9, 0x77, 0x42, 255]),
+        width: SIZE,
+        height: SIZE,
+    }
+}
+
 fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -26,7 +37,8 @@ fn main() -> ExitCode {
             .with_title("cantera")
             .with_inner_size([1280.0, 800.0])
             .with_maximized(true)
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(Arc::new(window_icon())),
         ..Default::default()
     };
     let result = eframe::run_native(
