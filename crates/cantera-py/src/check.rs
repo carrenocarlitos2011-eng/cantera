@@ -1,6 +1,7 @@
 //! `World.check()`: what is wrong with a build, with exact coordinates.
 
-use cantera_world::{CheckReport, Issue};
+use cantera_render::IssueMarker;
+use cantera_world::{CheckReport, Issue, IssueKind};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -9,6 +10,7 @@ use pyo3::types::PyDict;
 #[derive(Clone)]
 pub struct PyIssue {
     kind: &'static str,
+    raw_kind: IssueKind,
     pos: Option<(i32, i32, i32)>,
     block: Option<String>,
     message: String,
@@ -18,10 +20,23 @@ impl From<&Issue> for PyIssue {
     fn from(i: &Issue) -> Self {
         PyIssue {
             kind: i.kind.name(),
+            raw_kind: i.kind,
             pos: i.pos.map(|p| (p.x, p.y, p.z)),
             block: i.block.map(|b| b.name().to_string()),
             message: i.message.clone(),
         }
+    }
+}
+
+impl PyIssue {
+    /// The marker `render(highlight_issues=...)` draws for it, if it has a position.
+    pub(crate) fn marker(&self) -> Option<IssueMarker> {
+        let (x, y, z) = self.pos?;
+        let p = cantera_world::IVec3::new(x, y, z);
+        Some(IssueMarker {
+            region: cantera_world::IBox::new(p, p),
+            kind: self.raw_kind,
+        })
     }
 }
 
@@ -78,6 +93,12 @@ impl From<CheckReport> for PyCheckReport {
             totals: r.totals.iter().map(|(k, n)| (k.name(), *n)).collect(),
             notes: r.notes,
         }
+    }
+}
+
+impl PyCheckReport {
+    pub(crate) fn markers(&self) -> Vec<IssueMarker> {
+        self.issues.iter().filter_map(PyIssue::marker).collect()
     }
 }
 

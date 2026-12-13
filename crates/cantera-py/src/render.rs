@@ -3,7 +3,7 @@
 
 use crate::errors::{with_call, EmptyWorldError};
 use crate::geom::{dvec3, to_box};
-use cantera_render::{Backend, Image, Options, RenderError, Renderer, Side, View};
+use cantera_render::{Backend, Image, IssueMarker, Options, RenderError, Renderer, Side, View};
 use cantera_world::{IBox, World};
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -180,6 +180,7 @@ pub struct Args<'a, 'py> {
     pub backend: &'a str,
     pub background: Option<(u8, u8, u8)>,
     pub supersample: u32,
+    pub markers: Vec<IssueMarker>,
 }
 
 pub fn render(
@@ -247,7 +248,9 @@ pub fn render(
             })?;
             let img = py
                 .detach(|| {
-                    cantera_render::slice_image(world, y, region, width, height, background, a.grid)
+                    cantera_render::slice_image(
+                        world, y, region, width, height, background, a.grid, &a.markers,
+                    )
                 })
                 .map_err(|e| to_py(CALL, e))?;
             return finish(py, img, "cpu", 0, a.path);
@@ -269,6 +272,7 @@ pub fn render(
         backend,
         ssaa: a.supersample,
         lod: true,
+        markers: a.markers,
     };
     let rendered = py
         .detach(|| cache.0.render(world, &opts))

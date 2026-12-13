@@ -756,6 +756,7 @@ class World:
         backend: str = "auto",
         background: Optional[Tuple[int, int, int]] = None,
         supersample: int = 2,
+        highlight_issues: Union[bool, CheckReport, Iterable[Issue]] = False,
     ) -> Image:
         """A picture of the build, to see what you made.
 
@@ -775,6 +776,14 @@ class World:
         coordinates on the picture and ``axes=True`` draws x (red), y (green)
         and z (blue) from the lowest corner. ``size`` is ``(width, height)`` in
         pixels (default ``(1024, 768)``); ``supersample`` 1-4 smooths edges.
+
+        ``highlight_issues`` circles the exact blocks that ``check()`` complains
+        about, in red (structure and physics), cyan (loose fluid) or amber
+        (floating, too new, blocked access), even when a wall hides them.
+        ``True`` runs ``check()`` for you; pass a ``CheckReport`` (for example
+        ``w.check(gameplay=True)``) or a list of its ``Issue`` objects to mark
+        only those. Anything else raises ``TypeError``. It works in every view,
+        and in ``"slice"`` marks the issues on that layer.
 
         With ``path`` (a ``.png``) the file is written; the returned ``Image``
         holds the pixels either way. The GPU is used when there is one;

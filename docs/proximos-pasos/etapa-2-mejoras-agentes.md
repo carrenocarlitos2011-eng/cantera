@@ -4,10 +4,8 @@
 >
 > Todas respetan los principios del proyecto: *"Python da órdenes, Rust hace el trabajo"*, ejecución en paralelo con `rayon` sin el GIL, memoria dispersa `O(construido)` y validación determinista.
 
-> **Estado (2026-12-12):** Pasos 1, 2 y 3 hechos, y del Paso 4 las formas no
-> cúbicas (esquinas de escaleras, brazos de vallas/muros/paneles). Falta
-> `highlight_issues` (Task 6 del plan). Decisiones: W33b (check), W35
-> (`slice_text`), W36 (`connect`).
+> **Estado (2026-12-12):** Pasos 1 a 4 hechos. Decisiones: W33b (check), W35
+> (`slice_text`), W36 (`connect`), W37 y W38 (`highlight_issues`).
 
 ---
 

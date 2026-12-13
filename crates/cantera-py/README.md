@@ -48,7 +48,7 @@ VIRTUAL_ENV=$PWD/.venv PATH=$PWD/.venv/bin:$PATH maturin develop --release -m cr
 | **Reuse** | `w.copy(region, anchor=)` gives a `Template`; `w.paste(t, at, rotate=, mirror=, mode=)` rotates block states too; `w.paste_many(t, points, rotate="random", seed=)`; `c.load(path)` reads `.schem`, `.litematic` and `.nbt`; `c.from_model("statue.glb", height=60)`; `c.template("house.py")` runs a script that returns a template (cached) |
 | **Terrain** (numpy) | `w.terrain(heightmap, top=, fill=, deep=)`, `w.fill_air`, `w.smooth`, `w.erode`, `w.overlay`, `w.scatter`, `w.road`; `c.noise.perlin / simplex / worley / fbm / heightmap / rivers`; `c.layout.grid / lots` |
 | **Queries** (numpy) | `w.heightmap()`, `w.highest`, `w.surface`, `w.where`, `w.exposed`, `w.count`, `w.to_array`, `w.from_array`, `c.block_id`, `c.block_name` |
-| **Look** | `w.render(path, view="iso" / "top" / "side" / "slice", region=, grid=True)`, or a free camera with `eye=` and `target=`; returns an `Image` |
+| **Look** | `w.render(path, view="iso" / "top" / "side" / "slice", region=, grid=True, highlight_issues=True)`, or a free camera with `eye=` and `target=`; returns an `Image`. `highlight_issues` circles what `check()` reports |
 | **Connect** | `w.connect(region=None)` sets fence/wall/pane arms and stair corners from the neighbours (returns blocks changed) |
 | **Check** | `w.check(gameplay=)`, `w.describe()`, `w.slice_text(y= / x= / z=, region=)`, `w.fingerprint()` |
 | **Save** | `w.save("x.litematic" / "x.schem", version=)`, `w.stats()`, `w.materials()` |

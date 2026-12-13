@@ -13,6 +13,7 @@ mod view;
 
 pub use look::{look, Look};
 pub use mesh::{mesh_section, Mesh, Quad, MAX_LOD, SHADE};
+pub use overlay::IssueMarker;
 pub use raster::Image;
 pub use scene::{touches, Scene, Update};
 pub use slice::slice_image;
@@ -73,6 +74,8 @@ pub struct Options {
     pub ssaa: u32,
     /// Pick coarser meshes for far or small things.
     pub lod: bool,
+    /// Blocks to circle on the finished picture (see [`IssueMarker`]).
+    pub markers: Vec<IssueMarker>,
 }
 
 impl Default for Options {
@@ -88,6 +91,7 @@ impl Default for Options {
             backend: Backend::Auto,
             ssaa: 2,
             lod: true,
+            markers: Vec::new(),
         }
     }
 }
@@ -192,6 +196,9 @@ impl Renderer {
         if opts.axes {
             let len = (bounds.size().max_element() as f32 / 4.0).clamp(2.0, 64.0);
             overlay::axes(&mut image, &cam, bounds.min.as_vec3(), len);
+        }
+        if !opts.markers.is_empty() {
+            overlay::markers(&mut image, &cam, &opts.markers);
         }
         Ok(Rendered {
             image,

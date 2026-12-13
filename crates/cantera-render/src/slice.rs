@@ -2,7 +2,7 @@
 //! or a GPU: what a plan drawing of a floor looks like.
 
 use crate::look::look;
-use crate::overlay;
+use crate::overlay::{self, IssueMarker};
 use crate::raster::Image;
 use crate::view::{camera, View};
 use crate::RenderError;
@@ -21,6 +21,7 @@ pub fn slice_image(
     height: u32,
     background: [u8; 4],
     grid: bool,
+    markers: &[IssueMarker],
 ) -> Result<Image, RenderError> {
     crate::check_size(width, height)?;
     let area = match (region, world.bounds()) {
@@ -83,6 +84,14 @@ pub fn slice_image(
     };
     if grid {
         overlay::grid(&mut img, &cam, &layer, y as f32, true);
+    }
+    let here: Vec<IssueMarker> = markers
+        .iter()
+        .filter(|m| m.region.min.y - 1 <= y && y <= m.region.max.y + 1)
+        .cloned()
+        .collect();
+    if !here.is_empty() {
+        overlay::markers(&mut img, &cam, &here);
     }
     Ok(img)
 }

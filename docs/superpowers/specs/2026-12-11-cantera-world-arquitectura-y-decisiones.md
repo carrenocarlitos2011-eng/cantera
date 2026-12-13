@@ -280,6 +280,23 @@ rápido posible sin importar el trabajo:
   propiedad cuenta como su valor por defecto, de modo que una segunda llamada
   devuelve 0 y rotar/espejar con `paste` conmuta con `connect`.
   (El plan lo numeraba W35.)
+- **W37. Los marcadores de errores se dibujan sobre la imagen terminada.**
+  `IssueMarker { region, kind }` viaja en `Options.markers`; `overlay::markers`
+  proyecta las 12 aristas del bloque (con un margen de 0.03) con un halo
+  oscuro y el color del tipo (rojo estructura y física, cian fluido, ámbar
+  global) y una cruz en el centro. Va después del GPU o la CPU y de la
+  cuadrícula, así que se ve aunque un muro tape el bloque, da lo mismo en
+  los dos motores y no invalida las mallas de `Scene` ni los buffers de
+  `wgpu`. En `slice_image` solo cuentan los marcadores a menos de un bloque de
+  la capa. Si un bloque sale en dos informes (una antorcha sin soporte es
+  también un grupo flotante), los tipos amplios se dibujan antes y el
+  específico queda encima.
+- **W38. `render(highlight_issues=)` acepta tres formas.** `True` ejecuta
+  `check()` (suelo incluido, `limit=500`, sin `gameplay`) dentro de
+  `py.detach`; un `CheckReport` o un iterable de `Issue` se usan tal cual, sin
+  volver a comprobar, para poder filtrar un tipo o pasar
+  `w.check(gameplay=True)`. Cualquier otro valor es un `TypeError` que nombra
+  `World.render(highlight_issues)`. (El plan lo numeraba W36 y W37.)
 
 ### Verificación del criterio de la fase 6
 

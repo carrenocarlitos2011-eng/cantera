@@ -105,7 +105,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 
 ## Paso 1 — Bloques con gravedad y validaciones de accesibilidad en `w.check()`
 
-> **Plan detallado aparte:** el Paso 1 (antigua Task 1) se implementa con `docs/superpowers/plans/2026-12-12-cantera-etapa2-paso1-check-gravedad.md` (3 tareas: andamios ≤ 6 + anillo de 26 secciones, `gameplay`/`blocked_access`, bindings Python). Las reglas de diseño que figuraban aquí (andamio ≤ 6 pasos, puertas y escaleras con `gameplay`, `falling_block` en Python) quedan allí cerradas y refinadas; no se duplican. **Hechas: Tasks 2–5 (decisiones registradas como W35 `slice_text` y W36 `connect`). Pendiente: Task 6 (decisiones W37–W38).** Las Tasks 4 y 6 asumen `CheckOptions.gameplay` (Task 2 del plan detallado).
+> **Plan detallado aparte:** el Paso 1 (antigua Task 1) se implementa con `docs/superpowers/plans/2026-12-12-cantera-etapa2-paso1-check-gravedad.md` (3 tareas: andamios ≤ 6 + anillo de 26 secciones, `gameplay`/`blocked_access`, bindings Python). Las reglas de diseño que figuraban aquí (andamio ≤ 6 pasos, puertas y escaleras con `gameplay`, `falling_block` en Python) quedan allí cerradas y refinadas; no se duplican. **Hechas: Tasks 2–5 (decisiones registradas como W35 `slice_text` y W36 `connect`). Task 6 hecha (W37 marcadores, W38 `highlight_issues`).** Las Tasks 4 y 6 asumen `CheckOptions.gameplay` (Task 2 del plan detallado).
 
 ---
 
@@ -351,7 +351,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 - Modify: `crates/cantera-py/python/cantera/__init__.pyi`, `python/cantera/mcp.py`, `python/cantera/AGENTS.md`
 - Modify: `skills/cantera-build/SKILL.md`
 - Modify: `crates/cantera-py/tests/test_render.py`
-- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisiones `W36` y `W37`)
+- Modify: `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md` (decisiones `W37` y `W38`)
 
 **Interfaces & Visual Design (`W36`, `W37`):**
 - En `cantera-render`:
@@ -382,7 +382,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
     - Usar `print(w.slice_text(y=...))` (o `x=`, `z=`) para verificar al milímetro la alineación de muros, puertas y pasillos en pocos tokens.
     - Mencionar `falling_block` y `gameplay=True` en la sección de `w.check()`.
 
-- [ ] **Step 1: Write the failing Rust & Python tests**:
+- [x] **Step 1: Write the failing Rust & Python tests**:
   - En `crates/cantera-render/tests/cpu.rs`:
     - `markers_highlight_the_exact_projected_cell_even_behind_a_wall`: escena con un muro de piedra y una antorcha sin soporte detrás (`IssueMarker` en la coordenada de la antorcha); renderizar sin `markers` y con `markers` → en el píxel proyectado `cam.project(torch_center)` aparece el rojo vivo `[255, 56, 56]` cuando `markers` está activo, y el caché `Renderer::scene().version()` no cambia entre ambas llamadas.
   - En `crates/cantera-py/tests/test_render.py`:
@@ -393,16 +393,16 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
       - Pasar `highlight_issues="bad"` lanza `TypeError` nombrando `World.render(highlight_issues)`.
     - `test_city_render_with_highlight_issues_stays_under_budget`: construir `examples/ciudad.py` y medir `w.render(size=(1024, 768), highlight_issues=True)` → `< 3.0 s` en `--release`.
 
-- [ ] **Step 2: Run** `cargo test -p cantera-render` → FAIL.
+- [x] **Step 2: Run** `cargo test -p cantera-render` → FAIL.
 
-- [ ] **Step 3: Implement** `IssueMarker` + `overlay::markers` en `cantera-render` (`overlay.rs`, `lib.rs`, `slice.rs`), el soporte de `highlight_issues` en `cantera-py` (`render.rs`, `world.rs`, `check.rs`), y actualizar `__init__.pyi`, `mcp.py`, `AGENTS.md`, `skills/cantera-build/SKILL.md` y decisiones `W36`–`W37`.
+- [x] **Step 3: Implement** `IssueMarker` + `overlay::markers` en `cantera-render` (`overlay.rs`, `lib.rs`, `slice.rs`), el soporte de `highlight_issues` en `cantera-py` (`render.rs`, `world.rs`, `check.rs`), y actualizar `__init__.pyi`, `mcp.py`, `AGENTS.md`, `skills/cantera-build/SKILL.md` y decisiones `W36`–`W37`.
 
-- [ ] **Step 4: Build & Run all verification suites**:
+- [x] **Step 4: Build & Run all verification suites**:
   - `cargo test --workspace`
   - `maturin develop --release -m crates/cantera-py/Cargo.toml`
   - `pytest crates/cantera-py/tests`
 
-- [ ] **Step 5: Commit** `feat(render,py): highlight_issues visual markers and updated agent workflow docs`.
+- [x] **Step 5: Commit** `feat(render,py): highlight_issues visual markers and updated agent workflow docs`.
 
 ---
 

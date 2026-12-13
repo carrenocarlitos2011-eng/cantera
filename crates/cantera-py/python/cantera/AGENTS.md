@@ -23,6 +23,10 @@ w.save("build.litematic")
    Open the PNG and judge it. The renderer draws the real silhouettes of stairs
    (including inner and outer corners), slabs, doors, trapdoors, plants and connected
    fences, walls and panes, so stair direction and arms are visible.
+   `w.render("debug.png", highlight_issues=True)` circles in the picture the exact blocks
+   `check()` reports (red: structure and physics, cyan: loose fluid, amber: floating, too
+   new, blocked access), even behind a wall; pass `report = w.check(gameplay=True)` or a list
+   of its issues to mark only those. It works in every view, `view="slice"` included.
 3. **Read**: `print(w.describe())` lists size, the main blocks and what each band of
    heights is made of, so you can reason without a picture.
    `print(w.slice_text(y=2))` (or `x=`, `z=`, plus `region=`) prints one plane as text,

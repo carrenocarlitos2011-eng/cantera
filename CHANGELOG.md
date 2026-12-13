@@ -17,8 +17,13 @@ behind each choice in
 - `cantera-core::shape`: stair corners (`inner_*`, `outer_*`), connected arms
   for fences, walls, panes and iron bars, and fence gates by `facing` / `open`,
   drawn by the GPU and CPU renderers and the GUI.
+- `cantera-render`: `IssueMarker` and `Options.markers`; `overlay::markers`
+  draws the edges of each reported block over the finished picture (GPU, CPU
+  and `slice_image`), without touching the mesh cache.
 - `cantera-py`: `World.slice_text(y=, x=, z=, region=)`, `World.connect(region=)`,
-  `World.check(gameplay=)`, MCP tool `slice_text`, stubs and `AGENTS.md`.
+  `World.check(gameplay=)`, `World.render(highlight_issues=)` (`True`, a
+  `CheckReport` or a list of `Issue`), MCP tool `slice_text`, the `render`
+  option `highlight_issues`, stubs and `AGENTS.md`.
 
 ## Phase 8: direct Minecraft world export and split schematics (2026-12-12)
 

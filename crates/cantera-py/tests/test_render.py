@@ -259,3 +259,73 @@ def test_big_build_renders_fast_enough():
     second = time.perf_counter() - start
     assert second < first + 5
     assert img.quads > 1000
+
+
+def _reds(image):
+    pixels = [image.pixel(x, y) for y in range(image.height) for x in range(image.width)]
+    return sum(1 for r, g, b, _ in pixels if r > 230 and g < 80 and b < 80)
+
+
+def _floating_world():
+    w = c.World()
+    w.box((0, 0, 0), (9, 0, 9), "stone")
+    w.set((4, 4, 4), "sand")
+    w.set((7, 4, 7), "torch")
+    return w
+
+
+def test_render_highlight_issues_bool_and_explicit_list():
+    w = _floating_world()
+    clean = w.render(size=(320, 240), backend="cpu")
+    marked = w.render(size=(320, 240), backend="cpu", highlight_issues=True)
+    assert marked.rgba() != clean.rgba()
+    assert _reds(clean) == 0 and _reds(marked) > 0
+
+    report = w.check(floating=False)
+    assert {i.kind for i in report.issues} == {"falling_block", "unsupported"}
+    from_report = w.render(size=(320, 240), backend="cpu", highlight_issues=report)
+    one = w.render(size=(320, 240), backend="cpu", highlight_issues=[report.issues[0]])
+    assert _reds(from_report) > _reds(one) > 0
+
+    layer = w.render(view="slice", y=4, size=(200, 200), highlight_issues=True)
+    assert layer.rgba() != w.render(view="slice", y=4, size=(200, 200)).rgba()
+    assert _reds(layer) > 0
+    assert w.render(size=(80, 60), backend="cpu", highlight_issues=False).rgba() == w.render(
+        size=(80, 60), backend="cpu"
+    ).rgba()
+
+    with pytest.raises(TypeError, match=r"World\.render\(highlight_issues\)"):
+        w.render(highlight_issues="bad")
+    with pytest.raises(TypeError, match=r"World\.render\(highlight_issues\)"):
+        w.render(highlight_issues=[1, 2])
+
+
+def test_gameplay_issues_can_be_highlighted():
+    w = c.World()
+    w.box((0, 0, 0), (9, 0, 9), "stone")
+    w.set((4, 1, 4), "oak_door[half=lower,facing=south]")
+    w.set((4, 2, 4), "oak_door[half=upper,facing=south]")
+    w.set((4, 1, 5), "stone")
+    report = w.check(floating=False, gameplay=True)
+    assert [i.kind for i in report.issues] == ["blocked_access"]
+    plain = w.render(size=(240, 180), backend="cpu")
+    marked = w.render(size=(240, 180), backend="cpu", highlight_issues=report)
+    assert marked.rgba() != plain.rgba()
+
+
+def test_city_render_with_highlight_issues_stays_under_budget():
+    import sys
+    import time
+    from pathlib import Path
+
+    examples = str(Path(__file__).resolve().parent.parent / "examples")
+    sys.path.insert(0, examples)
+    try:
+        import ciudad
+    finally:
+        sys.path.remove(examples)
+    w = ciudad.build()
+    w.render(size=(256, 192))  # meshes and (if any) the GPU are warm
+    start = time.perf_counter()
+    w.render(size=(1024, 768), highlight_issues=True)
+    assert time.perf_counter() - start < 3.0

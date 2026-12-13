@@ -269,14 +269,14 @@ fn slice_shows_one_layer() {
         &Pattern::Block(block("gold_block")),
     );
     let bg = [0, 0, 0, 255];
-    let l0 = slice_image(&w, 0, None, 100, 100, bg, false).unwrap();
-    let l1 = slice_image(&w, 1, None, 100, 100, bg, false).unwrap();
+    let l0 = slice_image(&w, 0, None, 100, 100, bg, false, &[]).unwrap();
+    let l1 = slice_image(&w, 1, None, 100, 100, bg, false, &[]).unwrap();
     let stone = look(block("stone")).rgb;
     let gold = look(block("gold_block")).rgb;
     assert!(close(l0.pixel(75, 55), stone, 1) && close(l0.pixel(25, 55), stone, 1));
     assert!(close(l1.pixel(25, 55), gold, 1));
     assert_eq!(l1.pixel(75, 55), bg, "air at that height is background");
-    let none = slice_image(&World::new(), 0, None, 10, 10, bg, false);
+    let none = slice_image(&World::new(), 0, None, 10, 10, bg, false, &[]);
     assert!(matches!(none, Err(RenderError::Empty)));
 }
 
@@ -404,4 +404,48 @@ fn connected_fence_ring_draws_arms_between_posts() {
     let arm = render(&mut joined, &view).unwrap().image.pixel(100, 100);
     assert_eq!(gap, [10, 20, 30, 255]);
     assert_ne!(arm, [10, 20, 30, 255]);
+}
+
+#[test]
+fn markers_highlight_the_exact_projected_cell_even_behind_a_wall() {
+    use cantera_world::IssueKind;
+    let mut w = world_of(&[
+        (IVec3::new(0, 0, 0), IVec3::new(9, 0, 9), "stone"),
+        (IVec3::new(0, 1, 6), IVec3::new(9, 4, 6), "stone"),
+    ]);
+    // A torch with nothing to hold it, hidden from the front by the wall.
+    let torch = IVec3::new(4, 3, 4);
+    w.set(torch, block("torch"));
+    let view = View::Side(Side::South);
+    let mut r = Renderer::new();
+    let plain = r.render(&mut w, &cpu(view)).unwrap();
+    let version = r.scene().version();
+    let marked_opts = Options {
+        markers: vec![IssueMarker {
+            region: IBox::new(torch, torch),
+            kind: IssueKind::Unsupported,
+        }],
+        ..cpu(view)
+    };
+    let marked = r.render(&mut w, &marked_opts).unwrap();
+    assert_eq!(marked.meshed_sections, 0);
+    assert_eq!(r.scene().version(), version);
+
+    let bounds = w.bounds().unwrap();
+    let cam = camera(&view, &bounds, 200, 200);
+    let (x, y, _) = cam.project(torch.as_vec3() + Vec3::splat(0.5)).unwrap();
+    let at = (x as u32, y as u32);
+    assert!(!close(plain.image.pixel(at.0, at.1), [255, 56, 56], 20));
+    assert!(close(marked.image.pixel(at.0, at.1), [255, 56, 56], 2));
+    assert_ne!(plain.image, marked.image);
+
+    // The same marker, in a layer picture, only where the layer reaches it.
+    let m = &marked_opts.markers;
+    let bg = [10, 20, 30, 255];
+    let on = slice_image(&w, 3, None, 100, 100, bg, false, m).unwrap();
+    let off = slice_image(&w, 3, None, 100, 100, bg, false, &[]).unwrap();
+    let far = slice_image(&w, 8, None, 100, 100, bg, false, m).unwrap();
+    let far_plain = slice_image(&w, 8, None, 100, 100, bg, false, &[]).unwrap();
+    assert_ne!(on, off);
+    assert_eq!(far, far_plain);
 }

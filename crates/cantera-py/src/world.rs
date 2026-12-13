@@ -1,7 +1,7 @@
 //! `World`: the sparse build, and everything you do to it.
 
 use crate::block::{to_block, PyBlock};
-use crate::check::PyCheckReport;
+use crate::check::{PyCheckReport, PyIssue};
 use crate::errors::{describe, from_core, with_call, CanteraWarning};
 use crate::geom::{extent, ivec3, to_box, volume, PyBox};
 use crate::pattern::to_pattern;
@@ -954,11 +954,13 @@ impl PyWorld {
     /// that part. With `path` (a `.png`) the file is written as well; the
     /// returned `Image` holds the pixels either way. `grid=True` draws block
     /// coordinates, `axes=True` the x (red), y (green) and z (blue) axes.
+    /// `highlight_issues` circles the blocks `check()` complains about: `True`
+    /// runs `check()` first, or pass its `CheckReport` or a list of `Issue`s.
     /// The GPU is used when there is one, else the CPU draws it, slower.
     #[pyo3(signature = (
         path=None, view="iso", *, angle=None, side="south", y=None, size=None,
         region=None, eye=None, target=None, fov=60.0, grid=false, axes=false,
-        backend="auto", background=None, supersample=2
+        backend="auto", background=None, supersample=2, highlight_issues=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn render(
@@ -979,7 +981,9 @@ impl PyWorld {
         backend: &str,
         background: Option<(u8, u8, u8)>,
         supersample: u32,
+        highlight_issues: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<PyImage> {
+        let markers = highlight_markers(self, py, highlight_issues, region)?;
         render::render(
             py,
             &mut self.inner,
@@ -1000,6 +1004,7 @@ impl PyWorld {
                 backend,
                 background,
                 supersample,
+                markers,
             },
         )
     }
@@ -1553,4 +1558,54 @@ impl PyPartsSummary {
             self.version
         )
     }
+}
+
+/// The markers for `render(highlight_issues=...)`; see `World.render`.
+fn highlight_markers(
+    world: &PyWorld,
+    py: Python<'_>,
+    value: Option<&Bound<'_, PyAny>>,
+    region: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<cantera_render::IssueMarker>> {
+    const CALL: &str = "World.render";
+    let Some(value) = value.filter(|v| !v.is_none()) else {
+        return Ok(Vec::new());
+    };
+    if let Ok(on) = value.extract::<bool>() {
+        if !on {
+            return Ok(Vec::new());
+        }
+        let area = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => world.inner.bounds(),
+        };
+        let Some(area) = area else {
+            return Ok(Vec::new());
+        };
+        let opts = CheckOptions {
+            floating: true,
+            ground: None,
+            gameplay: false,
+            limit: 500,
+            data_version: world.version.data_version,
+        };
+        let report = PyCheckReport::from(py.detach(|| world.inner.check(area, &opts)));
+        return Ok(report.markers());
+    }
+    if let Ok(report) = value.extract::<PyRef<'_, PyCheckReport>>() {
+        return Ok(report.markers());
+    }
+    let bad = || {
+        PyTypeError::new_err(format!(
+            "{CALL}(highlight_issues): expected a bool, CheckReport or iterable of Issue, got {}",
+            describe(value)
+        ))
+    };
+    let mut markers = Vec::new();
+    for item in value.try_iter().map_err(|_| bad())? {
+        let item = item.map_err(|_| bad())?;
+        let issue = item.extract::<PyRef<'_, PyIssue>>().map_err(|_| bad())?;
+        markers.extend(issue.marker());
+    }
+    Ok(markers)
 }

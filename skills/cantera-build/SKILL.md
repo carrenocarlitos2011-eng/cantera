@@ -16,7 +16,8 @@ calls, look at it, check it, save it.
    loop over single blocks. Reuse parts with `Template` and `paste_many`.
 3. **Look**: `w.render("iso.png")` and `w.render("top.png", view="top", grid=True)`.
    Open the images and compare them with what was asked. Say what is off before
-   changing anything.
+   changing anything. `w.render("debug.png", highlight_issues=True)` circles the
+   blocks `check()` reports, so you see where each problem is.
 4. **Check**: `print(w.check())`. Every issue has coordinates and says what is
    wrong. Fix the cause in the script (a missing support block, the other half of
    a door, a gap in the wall), re-run, and check again until `w.check().ok`.

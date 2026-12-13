@@ -53,7 +53,8 @@ TOOLS = [
         "name": "render",
         "description": (
             "A picture of the build. view: iso (default), top, side, slice (needs y) or free. "
-            "Each block is a flat-coloured cube: it shows shape and layout, not stair direction."
+            "Stairs (with corners), slabs, doors, plants and connected fences/walls/panes show their real "
+            "shape. highlight_issues=true circles the blocks check() reports."
         ),
         "inputSchema": {
             "type": "object",
@@ -65,6 +66,10 @@ TOOLS = [
                 "region": _REGION,
                 "size": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
                 "grid": {"type": "boolean", "description": "Draw block coordinates."},
+                "highlight_issues": {
+                    "type": "boolean",
+                    "description": "Circle the blocks that check() reports (red, cyan or amber).",
+                },
             },
         },
     },
@@ -184,7 +189,7 @@ def call(session, name, args):
         out, bad = session.build(args["code"], bool(args.get("reset")))
         return text(out), bad
     if name == "render":
-        kw = {k: args[k] for k in ("angle", "side", "y", "grid") if k in args}
+        kw = {k: args[k] for k in ("angle", "side", "y", "grid", "highlight_issues") if k in args}
         if "size" in args:
             kw["size"] = tuple(args["size"])
         if "region" in args:
