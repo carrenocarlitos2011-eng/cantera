@@ -23,7 +23,8 @@ w.save("build.litematic")
    Open the PNG and judge it. The renderer draws the real silhouettes of stairs
    (including inner and outer corners), slabs, doors, trapdoors, plants, beds, chests,
    anvils, buttons, ladders, lanterns and connected fences, walls and panes, so stair
-   direction and arms are visible.
+   direction and arms are visible. Glass, water, ice, leaves, honey and slime are drawn
+   translucent, so what is behind or inside them shows.
    `w.render("debug.png", highlight_issues=True)` circles in the picture the exact blocks
    `check()` reports (red: structure and physics, cyan: loose fluid, amber: floating, too
    new, blocked access), even behind a wall; pass `report = w.check(gameplay=True)` or a list

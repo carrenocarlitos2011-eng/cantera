@@ -42,6 +42,22 @@ fn hashed(name: &str) -> [u8; 3] {
     ]
 }
 
+/// How much of a block's own colour shows, by block name without the
+/// namespace: glass and water let most of what is behind through, leaves and
+/// tinted glass only a little.
+fn alpha_of(short: &str) -> u8 {
+    match short {
+        "tinted_glass" => 215,
+        "water" | "bubble_column" => 150,
+        "ice" | "frosted_ice" => 160,
+        "blue_ice" => 200,
+        "slime_block" | "honey_block" => 170,
+        s if s.ends_with("glass") || s.ends_with("glass_pane") => 110,
+        s if s.ends_with("_leaves") => 205,
+        _ => 255,
+    }
+}
+
 fn compute(id: BlockId) -> Look {
     let name = id.name();
     let base = base_id(&name);
@@ -52,17 +68,7 @@ fn compute(id: BlockId) -> Look {
             "light" | "barrier" | "structure_void" | "structure_block" | "jigsaw"
         );
     let rgb = table().get(base).copied().unwrap_or_else(|| hashed(base));
-    let alpha = if short.ends_with("glass") || short.ends_with("glass_pane") {
-        110
-    } else if short == "water" {
-        150
-    } else if short == "ice" || short == "frosted_ice" {
-        160
-    } else if short == "slime_block" || short == "honey_block" {
-        170
-    } else {
-        255
-    };
+    let alpha = alpha_of(short);
     Look {
         rgb,
         alpha,

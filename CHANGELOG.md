@@ -18,6 +18,9 @@ behind each choice in
   for fences, walls, panes and iron bars, fence gates by `facing` / `open`, and
   boxes for beds, chests, anvils, buttons, pressure plates, ladders, chains,
   lanterns and bells, drawn by the GPU and CPU renderers and the GUI.
+- `cantera-render`: translucency for leaves, tinted glass and blue ice besides
+  glass, water, ice, slime and honey; faces between blocks of the same material
+  (water of two levels, leaves with different states) are no longer drawn.
 - `cantera-render`: `IssueMarker` and `Options.markers`; `overlay::markers`
   draws the edges of each reported block over the finished picture (GPU, CPU
   and `slice_image`), without touching the mesh cache.

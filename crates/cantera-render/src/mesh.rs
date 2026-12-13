@@ -155,7 +155,7 @@ fn load_grid(world: &World, key: IVec3, lod: u8) -> Option<Grid> {
 /// Whether a face of full-cube `a` is seen when `b` is next to it.
 /// Non-cubic neighbors (stairs, slabs, doors, fences...) never hide a full
 /// cube's face.
-fn exposed(a: &Look, a_id: BlockId, b: &Look, b_id: BlockId, b_is_cube: bool) -> bool {
+fn exposed(a: &Look, b: &Look, b_is_cube: bool) -> bool {
     if a.invisible {
         return false;
     }
@@ -165,8 +165,9 @@ fn exposed(a: &Look, a_id: BlockId, b: &Look, b_id: BlockId, b_is_cube: bool) ->
     if b.alpha == 255 {
         return false;
     }
-    // Next to something see-through: seen unless it is the same block.
-    a.alpha == 255 || a_id != b_id
+    // Next to something see-through: seen unless it is the same material
+    // (water of two levels, leaves with different distances, glass and glass).
+    a.alpha == 255 || a.rgb != b.rgb || a.alpha != b.alpha
 }
 
 fn rgba(l: &Look) -> [u8; 4] {
@@ -271,7 +272,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     };
                     let ln = look_of(next);
                     let next_cube = is_cube_cached(&mut shapes, next);
-                    mask[a + b * n] = exposed(&lh, here, &ln, next, next_cube).then_some(here);
+                    mask[a + b * n] = exposed(&lh, &ln, next_cube).then_some(here);
                 }
             }
             // Merge equal neighbours into rectangles.
@@ -431,6 +432,43 @@ mod tests {
         let mut w2 = World::new();
         cube(&mut w2, IVec3::ZERO, IVec3::new(1, 0, 0), "glass");
         assert_eq!(mesh_section(&w2, IVec3::ZERO, 0).clear.len(), 6);
+    }
+
+    #[test]
+    fn same_material_with_different_states_hides_its_inner_faces() {
+        let mut w = World::new();
+        w.set(IVec3::ZERO, BlockId::parse("water[level=0]").unwrap());
+        w.set(
+            IVec3::new(1, 0, 0),
+            BlockId::parse("water[level=3]").unwrap(),
+        );
+        assert_eq!(mesh_section(&w, IVec3::ZERO, 0).clear.len(), 10);
+        // Water against glass: two different materials, both faces drawn.
+        let mut w = World::new();
+        w.set(IVec3::ZERO, BlockId::parse("water").unwrap());
+        w.set(IVec3::new(1, 0, 0), BlockId::parse("glass").unwrap());
+        assert_eq!(mesh_section(&w, IVec3::ZERO, 0).clear.len(), 12);
+    }
+
+    #[test]
+    fn leaves_ice_and_tinted_glass_are_see_through_but_stone_is_not() {
+        for (name, clear) in [
+            ("oak_leaves", true),
+            ("ice", true),
+            ("blue_ice", true),
+            ("tinted_glass", true),
+            ("white_stained_glass", true),
+            ("honey_block", true),
+            ("packed_ice", false),
+            ("stone", false),
+        ] {
+            let l = look(BlockId::parse(name).unwrap());
+            assert_eq!(l.alpha < 255, clear, "{name}");
+        }
+        let leaves = look(BlockId::parse("oak_leaves").unwrap()).alpha;
+        let glass = look(BlockId::parse("glass").unwrap()).alpha;
+        let tinted = look(BlockId::parse("tinted_glass").unwrap()).alpha;
+        assert!(glass < leaves && glass < tinted);
     }
 
     #[test]

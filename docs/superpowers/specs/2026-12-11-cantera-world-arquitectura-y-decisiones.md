@@ -297,6 +297,14 @@ rápido posible sin importar el trabajo:
   volver a comprobar, para poder filtrar un tipo o pasar
   `w.check(gameplay=True)`. Cualquier otro valor es un `TypeError` que nombra
   `World.render(highlight_issues)`. (El plan lo numeraba W36 y W37.)
+- **W39. La translucidez se decide por material, no por estado.** `look`
+  da un alfa por nombre (cristal 110, agua 150, hielo 160, miel y slime 170,
+  hoja 205, cristal tintado 215) y el mallador oculta la cara entre dos
+  bloques con el mismo color y alfa aunque su estado cambie (agua de
+  distinto nivel, hojas con otra distancia). Entre materiales distintos se
+  dibujan las dos caras y las translúcidas se ordenan por profundidad. La
+  vista previa de `cantera-gui` usa su propio mallador con texturas y no mezcla
+  el alfa de los bloques.
 
 ### Verificación del criterio de la fase 6
 

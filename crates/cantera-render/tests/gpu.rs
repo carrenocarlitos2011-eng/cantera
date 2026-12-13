@@ -197,3 +197,23 @@ fn gpu_draws_inverted_stairs_and_fence_arms_like_cpu() {
     assert!(differing(&gp, &gj, 12) > 0.005, "gpu draws no fence arms");
     assert!(differing(&gj, &cj, 12) < 0.03);
 }
+
+#[test]
+fn gpu_matches_cpu_with_leaves_ice_and_water() {
+    let mut w = city();
+    for (i, name) in ["oak_leaves", "ice", "tinted_glass", "water", "honey_block"]
+        .iter()
+        .enumerate()
+    {
+        let x = 4 + i as i32 * 12;
+        w.fill(
+            &Cuboid(IBox::new(IVec3::new(x, 0, 24), IVec3::new(x + 4, 3, 28))),
+            &Pattern::Block(block(name)),
+        );
+    }
+    let Some((gpu, cpu)) = gpu_or_skip(&mut w, View::Iso { corner: 0 }) else {
+        return;
+    };
+    let d = differing(&gpu, &cpu, 14);
+    assert!(d < 0.03, "{:.2}% of pixels differ", d * 100.0);
+}

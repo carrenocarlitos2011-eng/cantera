@@ -449,3 +449,40 @@ fn markers_highlight_the_exact_projected_cell_even_behind_a_wall() {
     assert_ne!(on, off);
     assert_eq!(far, far_plain);
 }
+
+#[test]
+fn translucent_blocks_show_what_is_behind_them_in_proportion_to_their_alpha() {
+    // A stone wall, then one block of each kind in front of it, seen from the south.
+    let pixel_behind = |front: &str| {
+        let mut w = world_of(&[(IVec3::new(0, 0, 0), IVec3::new(0, 0, 0), "stone")]);
+        w.set(IVec3::new(0, 0, 1), block(front));
+        let r = render(&mut w, &cpu(View::Side(Side::South))).unwrap();
+        r.image.pixel(100, 100)
+    };
+    let stone = shaded("stone", 4);
+    let plain = pixel_behind("stone");
+    assert!(close(plain, shaded("stone", 4), 1));
+    let mut spreads = Vec::new();
+    for name in ["glass", "oak_leaves", "tinted_glass", "ice"] {
+        let p = pixel_behind(name);
+        let own = shaded(name, 4);
+        // Between the block's own colour and the stone behind it.
+        for k in 0..3 {
+            let (lo, hi) = (own[k].min(stone[k]), own[k].max(stone[k]));
+            assert!(
+                (lo..=hi).contains(&p[k]) || (i32::from(p[k]) - i32::from(lo)).abs() <= 2,
+                "{name}: channel {k} = {}, between {lo} and {hi}",
+                p[k]
+            );
+        }
+        spreads.push((name, p));
+    }
+    // Glass lets more of the stone through than tinted glass does.
+    let dist = |a: [u8; 4], b: [u8; 3]| {
+        (0..3)
+            .map(|k| (i32::from(a[k]) - i32::from(b[k])).abs())
+            .sum::<i32>()
+    };
+    let of = |n: &str| spreads.iter().find(|(m, _)| *m == n).unwrap().1;
+    assert!(dist(of("glass"), stone) < dist(of("tinted_glass"), stone));
+}
