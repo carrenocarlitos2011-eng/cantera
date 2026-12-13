@@ -20,6 +20,7 @@ use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
     Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
 };
+use crate::ui_kit;
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
 use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{
@@ -1309,69 +1310,108 @@ impl CanteraApp {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        use egui_phosphor::regular as icon;
         let s = self.locale.strings();
+        let pal = self.pal();
+        let ic = |glyph: &str, text: &str| format!("{glyph}  {text}");
         egui::MenuBar::new().ui(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+            ui_kit::paint_logo(ui.painter(), rect, pal.text, pal.accent);
+            ui.label(
+                egui::RichText::new("cantera")
+                    .family(egui::FontFamily::Name(theme::SEMIBOLD.into())),
+            );
+            ui.add_space(8.0);
             ui.menu_button(s.menu_file, |ui| {
-                if ui.button(s.open).clicked() {
+                if ui.button(ic(icon::FOLDER_OPEN, s.open)).clicked() {
                     self.pick_model();
                 }
                 let can_save = self.project.world.is_some() && !self.saving;
                 if ui
-                    .add_enabled(can_save, egui::Button::new(s.save_project))
+                    .add_enabled(
+                        can_save,
+                        egui::Button::new(ic(icon::FLOPPY_DISK, s.save_project)),
+                    )
                     .clicked()
                 {
                     self.save_project(false);
                 }
                 if ui
-                    .add_enabled(can_save, egui::Button::new(s.save_project_as))
+                    .add_enabled(
+                        can_save,
+                        egui::Button::new(ic(icon::FLOPPY_DISK, s.save_project_as)),
+                    )
                     .clicked()
                 {
                     self.save_project(true);
                 }
                 let can_export = self.project.world.is_some() && !self.exporting;
                 if ui
-                    .add_enabled(can_export, egui::Button::new(s.export))
+                    .add_enabled(can_export, egui::Button::new(ic(icon::EXPORT, s.export)))
                     .clicked()
                 {
                     self.export_dialog();
                 }
                 if ui
-                    .add_enabled(can_export, egui::Button::new(s.export_world))
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::GLOBE, s.export_world)),
+                    )
                     .clicked()
                 {
                     self.export_world_dialog();
                 }
                 if ui
-                    .add_enabled(can_export, egui::Button::new(s.export_parts))
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::SQUARES_FOUR, s.export_parts)),
+                    )
                     .clicked()
                 {
                     self.export_parts_dialog();
                 }
                 ui.separator();
-                if ui.button(s.settings).clicked() {
+                if ui.button(ic(icon::GEAR, s.settings)).clicked() {
                     self.show_settings = true;
                 }
             });
             ui.menu_button(s.menu_edit, |ui| {
                 if ui
-                    .add_enabled(!self.project.history.is_empty(), egui::Button::new(s.undo))
+                    .add_enabled(
+                        !self.project.history.is_empty(),
+                        egui::Button::new(ic(icon::ARROW_COUNTER_CLOCKWISE, s.undo)),
+                    )
                     .clicked()
                 {
                     self.undo();
                 }
-                if ui.button(s.redo).clicked() {
+                if ui.button(ic(icon::ARROW_CLOCKWISE, s.redo)).clicked() {
                     self.redo();
                 }
             });
             ui.menu_button(s.menu_view, |ui| {
-                if ui.button(s.frame_model).clicked() {
+                if ui.button(ic(icon::CORNERS_OUT, s.frame_model)).clicked() {
                     self.frame();
                 }
                 ui.add_enabled(
                     self.project.original.is_some(),
-                    egui::Checkbox::new(&mut self.show_original, s.show_original),
+                    egui::Checkbox::new(&mut self.show_original, ic(icon::EYE, s.show_original)),
                 )
                 .on_disabled_hover_text(s.no_original_hint);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The menu entry carries the shortcut; the button stays short.
+                let label = s.export.split(" (").next().unwrap_or(s.export);
+                let can_export = self.project.world.is_some() && !self.exporting;
+                let clicked = ui
+                    .add_enabled_ui(can_export, |ui| {
+                        ui_kit::primary_button(ui, &pal, &ic(icon::EXPORT, label))
+                    })
+                    .inner
+                    .clicked();
+                if clicked {
+                    self.export_dialog();
+                }
             });
         });
     }
@@ -2028,13 +2068,18 @@ impl CanteraApp {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal();
         ui.horizontal(|ui| {
             if let Some(b) = self.project.world.as_ref().and_then(EditedWorld::bounds) {
                 let s = b.max - b.min + IVec3::ONE;
-                ui.label(format!(
-                    "{}×{}×{} · {} blocks",
-                    s.x, s.y, s.z, self.project.total
-                ));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}×{}×{} · {} blocks",
+                        s.x, s.y, s.z, self.project.total
+                    ))
+                    .small()
+                    .color(pal.text_weak),
+                );
             }
             if self.busy || self.exporting {
                 let (text, fraction) = match self.progress {
@@ -2047,31 +2092,25 @@ impl CanteraApp {
                 ui.add(
                     egui::ProgressBar::new(fraction)
                         .desired_width(220.0)
+                        .fill(pal.accent)
                         .text(text),
                 );
             }
-            if self.jars.is_empty()
-                && ui
-                    .small_button("Flat colors · Configure textures…")
-                    .clicked()
-            {
+            if self.jars.is_empty() && ui.link("Flat colors · Configure textures…").clicked() {
                 self.show_settings = true;
             }
             let n = self.project.warnings.len() + self.project.notices.len();
-            if n > 0 && ui.button(format!("{n} warnings")).clicked() {
-                self.show_warnings = !self.show_warnings;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        self.project.world.is_some() && !self.exporting,
-                        egui::Button::new("Export…"),
-                    )
-                    .clicked()
-                {
-                    self.export_dialog();
+            if n > 0 {
+                let chip = ui_kit::chip(
+                    ui,
+                    &format!("{} {n} warnings", egui_phosphor::regular::WARNING),
+                    pal.warning,
+                    pal.accent_text,
+                );
+                if chip.interact(egui::Sense::click()).clicked() {
+                    self.show_warnings = !self.show_warnings;
                 }
-            });
+            }
         });
     }
 
