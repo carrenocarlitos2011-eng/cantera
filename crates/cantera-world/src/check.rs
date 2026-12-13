@@ -374,14 +374,9 @@ impl Ctx<'_> {
                 "will fall: nothing solid under it".into(),
             ),
             Rule::Scaffolding if !self.holds(below) => {
-                let bridged = [
-                    p + IVec3::X,
-                    p - IVec3::X,
-                    p + IVec3::Z,
-                    p - IVec3::Z,
-                ]
-                .into_iter()
-                .any(|n| base_id(&self.name(n)) == "minecraft:scaffolding");
+                let bridged = [p + IVec3::X, p - IVec3::X, p + IVec3::Z, p - IVec3::Z]
+                    .into_iter()
+                    .any(|n| base_id(&self.name(n)) == "minecraft:scaffolding");
                 if bridged {
                     None
                 } else {

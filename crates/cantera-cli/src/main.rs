@@ -249,7 +249,11 @@ fn convert(args: ConvertArgs) -> Result<()> {
             let res = world.save_world(&args.output, resolved.mc, &opts, &report);
             report.finish();
             let summary = res?;
-            let status = if summary.created { "new world" } else { "updated" };
+            let status = if summary.created {
+                "new world"
+            } else {
+                "updated"
+            };
             println!(
                 "✔ {} ({status}) — {} regions, {} chunks, {} blocks",
                 summary.folder.display(),

@@ -1328,10 +1328,7 @@ impl CanteraApp {
             });
             ui.menu_button(s.menu_edit, |ui| {
                 if ui
-                    .add_enabled(
-                        !self.project.history.is_empty(),
-                        egui::Button::new(s.undo),
-                    )
+                    .add_enabled(!self.project.history.is_empty(), egui::Button::new(s.undo))
                     .clicked()
                 {
                     self.undo();

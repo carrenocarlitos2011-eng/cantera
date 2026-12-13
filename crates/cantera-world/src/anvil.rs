@@ -158,7 +158,7 @@ fn chunk_heights(sections: &[(i32, &Section)]) -> [i32; 256] {
     let mut heights = [0i32; 256];
     // Walk sections top-down so the first non-air block in each column wins.
     let mut sorted: Vec<(i32, &Section)> = sections.to_vec();
-    sorted.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    sorted.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     let mut remaining = 256usize;
     for (sy, sec) in sorted {
         if remaining == 0 {
@@ -251,8 +251,7 @@ fn shift_chunk_sections(
                                 clipped = true;
                                 continue;
                             }
-                            let target =
-                                out.entry(tsy).or_insert(Section::Uniform(BlockId::AIR));
+                            let target = out.entry(tsy).or_insert(Section::Uniform(BlockId::AIR));
                             target.set(Section::index(lx, tly, lz), b);
                         }
                     }
@@ -379,11 +378,7 @@ fn read_existing_region(path: &Path) -> std::io::Result<Vec<Option<RawChunkSlot>
         }
         let len = u32::from_be_bytes(data[start..start + 4].try_into().unwrap()) as usize;
         let end = (start + 4 + len).min(data.len());
-        let ts = u32::from_be_bytes(
-            data[SECTOR + i * 4..SECTOR + i * 4 + 4]
-                .try_into()
-                .unwrap(),
-        );
+        let ts = u32::from_be_bytes(data[SECTOR + i * 4..SECTOR + i * 4 + 4].try_into().unwrap());
         slots[i] = Some(RawChunkSlot {
             timestamp: ts,
             framed: data[start..end].to_vec(),
@@ -610,8 +605,10 @@ impl World {
                 .push((key.y, sec));
         }
 
-        let mut by_region: FxHashMap<IVec2, Vec<(IVec2, Vec<(i32, &Section)>)>> =
-            FxHashMap::default();
+        type ChunkSections<'a> = (IVec2, Vec<(i32, &'a Section)>);
+        type EncodedSlot = (usize, Option<(Vec<u8>, u64)>);
+
+        let mut by_region: FxHashMap<IVec2, Vec<ChunkSections<'_>>> = FxHashMap::default();
         for (chunk, secs) in by_chunk {
             let region = IVec2::new(chunk.x.div_euclid(32), chunk.y.div_euclid(32));
             by_region.entry(region).or_default().push((chunk, secs));
@@ -630,9 +627,8 @@ impl World {
             for r in region_keys {
                 let mca = region_dir.join(format!("r.{}.{}.mca", r.x, r.y));
                 if mca.is_file() {
-                    let bdir = backup_dir.get_or_insert_with(|| {
-                        folder.join(format!("region.backup-{now_secs}"))
-                    });
+                    let bdir = backup_dir
+                        .get_or_insert_with(|| folder.join(format!("region.backup-{now_secs}")));
                     std::fs::create_dir_all(&*bdir)?;
                     std::fs::copy(&mca, bdir.join(format!("r.{}.{}.mca", r.x, r.y)))?;
                 }
@@ -643,8 +639,7 @@ impl World {
         let done_regions = AtomicU64::new(0);
         report.progress(Stage::Export, 0, total_regions);
 
-        let regions_vec: Vec<(IVec2, Vec<(IVec2, Vec<(i32, &Section)>)>)> =
-            by_region.into_iter().collect();
+        let regions_vec: Vec<(IVec2, Vec<ChunkSections<'_>>)> = by_region.into_iter().collect();
 
         let results: Result<Vec<(usize, u64)>> = regions_vec
             .into_par_iter()
@@ -660,7 +655,7 @@ impl World {
                 };
 
                 // Encode chunks in this region in parallel when there are many.
-                let encoded_chunks: Result<Vec<(usize, Option<(Vec<u8>, u64)>)>> = chunks
+                let encoded_chunks: Result<Vec<EncodedSlot>> = chunks
                     .into_par_iter()
                     .map(|(chunk, secs)| {
                         if report.is_cancelled() {
@@ -679,24 +674,12 @@ impl World {
                                         .then_some((nsy, s))
                                 })
                                 .collect();
-                            encode_chunk(
-                                chunk.x,
-                                chunk.y,
-                                &shifted,
-                                mc.data_version,
-                                &opts.biome,
-                            )?
+                            encode_chunk(chunk.x, chunk.y, &shifted, mc.data_version, &opts.biome)?
                         } else {
                             let (owned, _clipped) = shift_chunk_sections(&secs, opts.y_offset);
                             let refs: Vec<(i32, &Section)> =
                                 owned.iter().map(|(y, s)| (*y, s)).collect();
-                            encode_chunk(
-                                chunk.x,
-                                chunk.y,
-                                &refs,
-                                mc.data_version,
-                                &opts.biome,
-                            )?
+                            encode_chunk(chunk.x, chunk.y, &refs, mc.data_version, &opts.biome)?
                         };
                         let framed = match encoded {
                             Some((nbt, count)) => {
@@ -829,7 +812,10 @@ mod tests {
         let mut w = World::new();
         let stone = block("minecraft:stone");
         let stairs = block("minecraft:oak_stairs[facing=east,half=top]");
-        w.fill(&Cuboid(IBox::new(IVec3::new(0, 0, 0), IVec3::new(3, 2, 3))), &Pattern::Block(stone));
+        w.fill(
+            &Cuboid(IBox::new(IVec3::new(0, 0, 0), IVec3::new(3, 2, 3))),
+            &Pattern::Block(stone),
+        );
         w.set(IVec3::new(1, 3, 1), stairs);
 
         let dir = tempfile::tempdir().unwrap();
@@ -865,7 +851,10 @@ mod tests {
         assert_eq!(field(&chunk, "xPos"), &Value::Int(0));
         assert_eq!(field(&chunk, "zPos"), &Value::Int(0));
         assert_eq!(field(&chunk, "yPos"), &Value::Int(-4));
-        assert_eq!(field(&chunk, "Status"), &Value::String("minecraft:full".into()));
+        assert_eq!(
+            field(&chunk, "Status"),
+            &Value::String("minecraft:full".into())
+        );
         assert_eq!(field(&chunk, "isLightOn"), &Value::Byte(0));
 
         // Check sections and block_states palette
@@ -892,7 +881,7 @@ mod tests {
             panic!("MOTION_BLOCKING not a long array");
         };
         assert_eq!(mb.len(), 37);
-        let col_idx = 1 * 16 + 1; // z=1, x=1
+        let col_idx = 16 + 1; // z=1, x=1
         let val = ((mb[col_idx / 7] as u64) >> ((col_idx % 7) * 9)) & 0x1FF;
         assert_eq!(val, (67 - MIN_Y + 1) as u64);
     }

@@ -1092,7 +1092,9 @@ impl PyWorld {
                 let (summary, bounds, counts) = py
                     .detach(|| -> cantera_core::Result<_> {
                         let s = inner.save_world(&path, mc, &opts, &report)?;
-                        let b = inner.bounds().unwrap_or(IBox::new(IVec3::ZERO, IVec3::ZERO));
+                        let b = inner
+                            .bounds()
+                            .unwrap_or(IBox::new(IVec3::ZERO, IVec3::ZERO));
                         let c: Vec<(String, u64)> = inner
                             .counts()
                             .into_iter()
@@ -1190,6 +1192,7 @@ impl PyWorld {
     /// (`region/r.<x>.<z>.mca`). Creates `level.dat` if the folder is new,
     /// and backs up modified region files by default when updating an existing
     /// world.
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (folder=None, *, version=None, y_offset=0, biome="minecraft:plains", backup=true, level_name=None))]
     fn save_world(
         &self,
@@ -1284,7 +1287,8 @@ impl PyWorld {
                     }
                     UVec3::new(side as u32, 384, side as u32)
                 } else {
-                    let v = ivec3(obj, "max_size").map_err(|e| with_call(py, CALL, "max_size", e))?;
+                    let v =
+                        ivec3(obj, "max_size").map_err(|e| with_call(py, CALL, "max_size", e))?;
                     if v.x <= 0 || v.y <= 0 || v.z <= 0 {
                         return Err(PyValueError::new_err(format!(
                             "{CALL}(max_size): every axis must be positive, got ({}, {}, {})",
