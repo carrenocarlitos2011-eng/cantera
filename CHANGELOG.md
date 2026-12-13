@@ -6,6 +6,26 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Desktop app redesign (2026-12-13)
+
+- `cantera-gui`: new look built on the cantera brand: dark theme by default
+  with a Light option in Settings (saved with the other settings; older
+  settings files load as Dark), the orange accent on the one main action per
+  screen, Inter for text and Phosphor icons.
+- Top bar with the logo, menus and an **Export** button; a compact status bar
+  with a warnings chip.
+- The viewport has a gradient background, a floating tool rail (with the
+  active block swatch) and an options pill that appears only for tools that
+  use it; clicks on them never reach the model. With no model loaded it shows
+  the logo, the accepted formats and an **Open** button.
+- Conversion settings are grouped in collapsible sections (Model, Size &
+  orientation, Fill, Blocks, Minecraft version); the Materials panel has a
+  copy button, a search field with an icon, larger swatches and a card for
+  the selected material. The first-run window shows the logo.
+- `CANTERA_FPS=1` turns off vsync and prints the frame time to stderr, for
+  performance checks. Frame time with the new UI: 3.6 ms against 4.06 ms
+  before (DamagedHelmet, size 64, integrated GPU).
+
 ## Stage 2: tools for the agent loop (2026-12-12)
 
 - `cantera-world`: `World::slice_text(SliceAxis, region)` (ASCII plans and

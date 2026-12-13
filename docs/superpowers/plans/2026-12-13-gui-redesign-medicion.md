@@ -12,3 +12,6 @@ Modelo: `DamagedHelmet.glb`, tamaño 64 (lado mayor), cámara quieta.
 | Momento | Commit | ms promedio | muestras |
 |---|---|---|---|
 | Base (antes del rediseño) | Tarea 1 | 4.06 | 55 |
+| Final (rediseño completo) | 167fcc1 | 3.63 / 3.67 (dos corridas) | 64 / 64 |
+
+Resultado: −10 % frente a la base, dentro del criterio (≤ 5 % peor).
