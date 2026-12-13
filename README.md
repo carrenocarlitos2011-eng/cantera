@@ -4,6 +4,10 @@
 
 **Turn 3D models or Python scripts into Minecraft Java builds.**
 
+<img src="docs/media/before-after.gif" alt="A 3D helmet model next to the same helmet converted to Minecraft blocks by cantera" width="640">
+
+<sub>Model: <a href="https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet">Battle Damaged Sci-fi Helmet</a> by theblueturtle_, CC BY 4.0.</sub>
+
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue)](#license)
 [![Minecraft](https://img.shields.io/badge/Minecraft%20Java-1.20%2B-green)](#limitations)
