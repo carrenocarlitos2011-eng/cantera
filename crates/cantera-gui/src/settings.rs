@@ -1,6 +1,7 @@
 //! What the app remembers between runs, and where Minecraft's jars are.
 
 use crate::i18n::Locale;
+use crate::theme::ThemeMode;
 use cantera_core::textures::jar_version;
 use cantera_core::version::{self, McVersion};
 use cantera_core::{GridParams, ModelParams};
@@ -27,6 +28,8 @@ pub struct Settings {
     pub python: Option<PathBuf>,
     /// UI language (`En` or `Es`).
     pub locale: Locale,
+    /// Dark or light look.
+    pub theme: ThemeMode,
 }
 
 /// Remembers what was last written, so settings are saved as soon as they
@@ -284,10 +287,19 @@ mod tests {
             jars: vec!["a.jar".into()],
             packs: vec!["p.zip".into()],
             first_run_done: true,
+            theme: ThemeMode::Light,
             ..Settings::default()
         };
         s.grid.fill = cantera_core::FillMode::Solid;
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn old_settings_without_theme_load_dark() {
+        let s: Settings = serde_json::from_str(r#"{"locale":"Es","first_run_done":true}"#).unwrap();
+        assert_eq!(s.theme, ThemeMode::Dark);
+        assert_eq!(s.locale, Locale::Es);
+        assert!(s.first_run_done);
     }
 }

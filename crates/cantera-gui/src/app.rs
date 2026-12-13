@@ -15,6 +15,7 @@ use crate::settings::{
     Settings, STORAGE_KEY,
 };
 use crate::state::{error_message, filter_counts, materials_text, search_blocks, Applied, Project};
+use crate::theme::ThemeMode;
 use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection, BrushShape,
     Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
@@ -170,6 +171,7 @@ pub struct CanteraApp {
     last_dir: Option<PathBuf>,
     first_run_done: bool,
     locale: Locale,
+    theme: ThemeMode,
     /// Frame-time overlay, on when `CANTERA_FPS` is set.
     fps: Option<FrameStats>,
     autosave: Autosave,
@@ -306,6 +308,7 @@ impl CanteraApp {
             last_dir: settings.last_dir.clone(),
             first_run_done: settings.first_run_done,
             locale: settings.locale,
+            theme: settings.theme,
             fps: std::env::var_os("CANTERA_FPS").map(|_| FrameStats::new(120)),
             autosave: Autosave::default(),
             first_run: None,
@@ -851,6 +854,7 @@ impl CanteraApp {
             first_run_done: self.first_run_done,
             python: self.python.clone(),
             locale: self.locale,
+            theme: self.theme,
         }
     }
 

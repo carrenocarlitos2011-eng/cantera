@@ -12,5 +12,6 @@ pub mod startup;
 pub mod state;
 #[cfg(test)]
 mod test_support;
+pub mod theme;
 pub mod tools;
 pub mod view;
