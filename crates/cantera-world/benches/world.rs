@@ -95,6 +95,19 @@ fn benches(c: &mut Criterion) {
             w
         })
     });
+    // Mostly stone (nothing to connect) with a few hundred fences and stairs.
+    let mut town = mixed.clone();
+    for i in 0..400 {
+        let (x, z) = (i * 2 % 999, i / 3 * 2 % 999);
+        town.set(IVec3::new(x, 100, z), block("oak_fence"));
+        town.set(IVec3::new(x, 101, z + 1), block("oak_stairs[facing=north]"));
+    }
+    c.bench_function("connect_sparse_100m", |b| {
+        b.iter(|| {
+            let mut w = town.clone();
+            w.connect(None)
+        })
+    });
     let region = big_box().0;
     let mc = find("1.21.11").unwrap();
     c.bench_function("export_litematic_100m", |b| {

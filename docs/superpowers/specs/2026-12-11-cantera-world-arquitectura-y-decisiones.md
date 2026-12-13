@@ -268,6 +268,18 @@ rápido posible sin importar el trabajo:
   `BlockId` interno, así que dos procesos dan el mismo texto. El lado máximo
   es `MAX_SLICE_SIDE = 128`; más allá devuelve un error que pide `region=`.
   (El plan lo numeraba W34, que ya estaba en uso.)
+- **W36. `World::connect` rellena el estado de conexión desde una instantánea.**
+  Vallas, muros, paneles, barrotes y escaleras guardan a sus vecinos en el
+  estado (`north=true`, `east=low`, `shape=inner_left`). `connect(region)`
+  clona el mapa de `Arc<Section>` (solo punteros), clasifica cada `BlockId`
+  una vez (`Role`), descarta en paralelo las secciones sin ningún bloque
+  conectable (su `Arc` no se toca ni se marca sucia) y calcula el estado
+  nuevo de cada celda leyendo solo la instantánea, así que el resultado no
+  depende del orden ni de los hilos. Las reglas de escaleras son las del
+  juego (`StairBlock.getStairsShape`); un bloque al que le falta una
+  propiedad cuenta como su valor por defecto, de modo que una segunda llamada
+  devuelve 0 y rotar/espejar con `paste` conmuta con `connect`.
+  (El plan lo numeraba W35.)
 
 ### Verificación del criterio de la fase 6
 

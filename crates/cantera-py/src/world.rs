@@ -13,8 +13,8 @@ use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
 use cantera_core::{CanteraError as CoreError, CollectReport};
 use cantera_world::{
-    BlockId, CheckOptions, CheckReport, SliceAxis, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
-    Shape, UVec3, World, WorldOptions,
+    BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
+    Shape, SliceAxis, UVec3, World, WorldOptions,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -908,6 +908,23 @@ impl PyWorld {
         };
         py.detach(|| self.inner.slice_text(axis, region))
             .map_err(|msg| PyValueError::new_err(format!("{CALL}: {msg}")))
+    }
+
+    /// Rewrites the connection state of every fence, wall, glass pane, iron
+    /// bar and stair from its neighbours: fence arms (`north=true`), wall
+    /// arms and posts (`east=low`, `up=false`), pane arms and stair corners
+    /// (`shape=inner_left`...). Call it after placing roofs, enclosures or
+    /// windows. Looks in `region` (default: the whole build) and returns how
+    /// many blocks changed; a second call returns 0.
+    #[pyo3(signature = (region=None))]
+    fn connect(&mut self, py: Python<'_>, region: Option<&Bound<'_, PyAny>>) -> PyResult<u64> {
+        const CALL: &str = "World.connect";
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        let inner = &mut self.inner;
+        Ok(py.detach(|| inner.connect(region)))
     }
 
     /// A 16-digit hex hash of every block and where it is. The same build

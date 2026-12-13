@@ -664,6 +664,17 @@ class World:
 
         >>> print(w.slice_text(y=1))
         """
+    def connect(self, region: Optional[RegionLike] = None) -> int:
+        """Rewrites the connection state of every fence, wall, glass pane, iron bar
+        and stair from its neighbours: fence arms (``north=true``), wall arms and
+        posts (``east=low``, ``up=false``), pane arms and stair corners
+        (``shape=inner_left``...). Call it after placing roofs, enclosures or
+        windows. Looks in ``region`` (default: the whole build) and returns how
+        many blocks changed; a second call returns 0.
+
+        >>> w.connect()
+        0
+        """
     def fingerprint(self) -> str:
         """A 16-digit hex hash of every block and where it is. The same build always
         has the same fingerprint, in any process, however it was made: compare two

@@ -21,6 +21,7 @@
 mod anvil;
 mod block;
 mod check;
+mod connect;
 mod delta;
 mod edited;
 mod edits_file;
