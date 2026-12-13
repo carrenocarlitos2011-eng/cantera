@@ -2569,7 +2569,7 @@ impl CanteraApp {
         ctx.request_repaint();
         if let Some(ms) = stats.mean_ms() {
             // Also to stderr, so a measurement run can be logged to a file.
-            if ctx.cumulative_frame_nr() % 120 == 0 {
+            if ctx.cumulative_frame_nr().is_multiple_of(120) {
                 eprintln!("frame {ms:.3} ms");
             }
             let pos = ctx.content_rect().right_top() + egui::vec2(-8.0, 32.0);
