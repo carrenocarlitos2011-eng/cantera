@@ -105,64 +105,7 @@ Task 2 (inspect: slice_text en Rust) ──► Task 3 (slice_text │
 
 ## Paso 1 — Bloques con gravedad y validaciones de accesibilidad en `w.check()`
 
-### Task 1: Completar `FallingBlock` (`scaffolding` ≤ 6), añadir `gameplay` y exponer en Python
-
-**Files:**
-- Modify: `crates/cantera-world/src/check.rs`
-- Modify: `crates/cantera-world/tests/check_incremental.rs`
-- Modify: `crates/cantera-cli/src/run.rs` y `crates/cantera-gui/src/` (sitios que construyen `CheckOptions`)
-- Modify: `crates/cantera-py/src/check.rs`, `crates/cantera-py/src/world.rs`
-- Modify: `crates/cantera-py/python/cantera/__init__.pyi`
-- Modify: `crates/cantera-py/tests/test_check.py`
-
-**Interfaces & Rules:**
-- `IssueKind`:
-  - Confirmar `IssueKind::FallingBlock` (`name() -> "falling_block"`).
-  - Añadir `IssueKind::BlockedAccess` (`name() -> "blocked_access"`), activado solo cuando `opts.gameplay == true`.
-- `CheckOptions`:
-  - Añadir `pub gameplay: bool` (por defecto `false`; implementar `Default` o actualizar constructores literales en CLI/GUI/tests).
-- Regla `Falling` en `check.rs`:
-  - Cubre `sand`, `red_sand`, `gravel`, `suspicious_sand`, `suspicious_gravel`, `*_concrete_powder`, `anvil`, `chipped_anvil`, `damaged_anvil`, `dragon_egg`.
-  - Falla si `!self.holds(p - IVec3::Y)` (es decir, debajo hay aire, `water`, `lava`, plantas, antorchas, alfombras, etc.).
-  - Una pila vertical de arena cuyos bloques descansan sobre piedra a `y = 0` es válida (`holds` acepta bloques `Rule::Falling` debajo); si toda la pila tiene aire en su base `y = 1`, solo el bloque inferior `y = 1` reporta `FallingBlock` (causa raíz exacta para que el agente la corrija).
-- Regla `Scaffolding` en `check.rs`:
-  - Un bloque `minecraft:scaffolding` en `p` es estable si:
-    1. `self.holds(p - IVec3::Y)` (tiene bloque sólido o `scaffolding` debajo; nota: si el `scaffolding` inferior tampoco tiene soporte en su base, ese inferior reportará la causa raíz), **o**
-    2. Existe un camino horizontal ortogonal (`±X`, `±Z` en la misma cota `y`) de bloques `minecraft:scaffolding` de longitud **≤ 6 pasos** hasta algún `scaffolding` en `q` que tenga `self.holds(q - IVec3::Y)`.
-  - Si un tramo horizontal de andamios en voladizo supera 6 bloques desde la columna vertical (`distancia >= 7`) o si un grupo de andamios flota en el aire sin ninguna columna vertical debajo, se reporta `IssueKind::FallingBlock` con mensaje claro (`"will fall: more than 6 blocks horizontally from supported scaffolding"` / `"will fall: no supported scaffolding column within 6 blocks"`).
-  - *Compatibilidad incremental (`check_sections`):* un cambio en `(x, y - 1, z)` o a ≤ 6 bloques horizontales cae siempre en la misma sección de `16³` o en una de sus vecinas inmediatas (`dx, dy, dz ∈ {-1, 0, 1}`). En `check_incremental.rs` (y en el caché de `cantera-gui` si solo invalida 6 vecinas ortogonales, verificar si una esquina diagonal horizontal a distancia ≤ 6 `(dx=1, dz=1)` necesita invalidar las vecinas en anillo `3×3×3` o `[-1..=1]³`, 26 vecinas baratas): actualizar el conjunto de invalidación incremental si hace falta para que `incremental_matches_full` sea 100 % exacto.
-- Reglas opcionales `gameplay` (`opts.gameplay == true`):
-  - **Puerta obstruida:** para `*_door[half=lower]` con `facing` (`north`/`south`/`east`/`west`), sean `front = p + dir(facing)` y `back = p - dir(facing)`. Si **alguno** de los dos lados del vano tiene un bloque sólido no transitable en `side` o `side + Y` (excluyendo puertas, carteles, botones, placas de presión, antorchas, alfombras, plantas y aire), reportar `IssueKind::BlockedAccess` indicando qué coordenada obstruye el paso de la puerta.
-  - **Escalera sin cabezada libre (`headroom`):** para `*_stairs[half=bottom]`, si `p + Y` o `p + 2*Y` contiene un bloque que obstruye el paso (un bloque sólido/no transitable, salvo en `p + 2*Y` otra losa superior `*_slab[type=top]`? No: en Minecraft el jugador mide 1.8 bloques, así que en una escalera necesita libres `p + Y` y `p + 2*Y` encima del peldaño para subir sin golpearse), reportar `IssueKind::BlockedAccess` (`"has less than 2 blocks of headroom above it"`).
-- Python:
-  - `World.check(self, region=None, *, floating=True, ground=None, gameplay=False, limit=50) -> CheckReport`.
-
-- [ ] **Step 1: Write the failing Rust tests** en `crates/cantera-world/src/check.rs` y `crates/cantera-world/tests/check_incremental.rs`:
-  - `gravity_blocks_over_air_or_water_report_falling_block`: probar `sand`, `red_sand`, `gravel`, `white_concrete_powder`, `anvil`, `chipped_anvil`, `damaged_anvil`, `dragon_egg` sobre aire y sobre `water` (contenida en cuenco) → todos reportan `FallingBlock` con su coordenada exacta; los mismos bloques sobre `stone` (y una columna de 3 de `sand` sobre `stone`) dan 0 issues; una columna de 3 de `sand` sobre aire reporta la base de la columna.
-  - `scaffolding_respects_six_block_cantilever_and_rejects_floating_loops`:
-    - Columna de `scaffolding` desde suelo `y=1..5` + brazo horizontal en `y=5` para `dx = 1..=6` → limpio; añadir `dx = 7` → `FallingBlock` en `dx = 7`.
-    - Dos bloques `scaffolding` adyacentes flotando en `y = 8` sin columna debajo → ambos reportan `FallingBlock` (sin sostenerse en ciclo).
-  - `gameplay_flags_obstructed_doors_and_low_headroom_stairs`:
-    - Puerta con `stone` justo delante (`z + 1`) → limpia con `gameplay: false`, `BlockedAccess` con `gameplay: true`.
-    - Tramo de `oak_stairs[facing=north,half=bottom]` con techo de `stone` en `y + 2` → limpio con `gameplay: false`, `BlockedAccess` con `gameplay: true`; con techo en `y + 3` → limpio en ambos.
-  - En `tests/check_incremental.rs`: ampliar la paleta aleatoria del fuzzer `sections_union_equals_full_check` e `incremental_matches_full` con `sand`, `gravel`, `anvil` y `scaffolding`, más un test explícito que quita y vuelve a poner el bloque `stone` bajo `sand` en frontera de sección (`y = 16`, soporte en `y = 15`).
-
-- [ ] **Step 2: Run** `cargo test -p cantera-world` → verificar que fallan los tests nuevos (`scaffolding` a distancia > 6 / ciclos y `gameplay`).
-
-- [ ] **Step 3: Implement** las mejoras en `crates/cantera-world/src/check.rs` (BFS horizontal acotado a 6 pasos para `Rule::Scaffolding`, pase `gameplay` en `Ctx::check`, actualización de `CheckOptions` en el workspace y vecindad de invalidación en GUI si aplica).
-
-- [ ] **Step 4: Run** `cargo test --workspace` → PASS en todos los crates de Rust.
-
-- [ ] **Step 5: Expose in `cantera-py` + stubs + Python tests**:
-  - Añadir `gameplay=false` a `World::check` en `crates/cantera-py/src/world.rs`, actualizar docstrings en `crates/cantera-py/src/check.rs` y `crates/cantera-py/python/cantera/__init__.pyi`, y añadir `gameplay` al schema de `check` en `crates/cantera-py/python/cantera/mcp.py`.
-  - Añadir tests en `crates/cantera-py/tests/test_check.py` para `falling_block` (arena, grava, hormigón en polvo, yunque, andamios > 6) y `gameplay=True`.
-  - Recompilar extensión y correr suite Python:
-    - `maturin develop --release -m crates/cantera-py/Cargo.toml`
-    - `pytest crates/cantera-py/tests` → PASS (incluyendo `test_stub_covers_every_public_name_with_a_docstring`).
-
-- [ ] **Step 6: Verify examples remain clean** corriendo `pytest crates/cantera-py/tests/test_examples.py` (confirmar que `casa`, `torre`, `castillo`, `pueblo`, `ciudad` siguen pasando `check()` sin falsos positivos).
-
-- [ ] **Step 7: Commit** `feat(check): complete falling_block with scaffolding range and optional gameplay checks`.
+> **Plan detallado aparte:** el Paso 1 (antigua Task 1) se implementa con `docs/superpowers/plans/2026-12-12-cantera-etapa2-paso1-check-gravedad.md` (3 tareas: andamios ≤ 6 + anillo de 26 secciones, `gameplay`/`blocked_access`, bindings Python). Las reglas de diseño que figuraban aquí (andamio ≤ 6 pasos, puertas y escaleras con `gameplay`, `falling_block` en Python) quedan allí cerradas y refinadas; no se duplican. **Pendiente de este archivo: Tasks 2–6.** Las Tasks 4 y 6 asumen `CheckOptions.gameplay` (Task 2 del plan detallado).
 
 ---
 
