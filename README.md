@@ -303,7 +303,7 @@ cantera is free and open source and will stay that way: there is no pro version 
 
 The code is free under MIT or Apache-2.0. The name "cantera" and its logo identify the official project: forks are welcome, but please give them a different name and logo.
 
-cantera is not an official Minecraft product. It is not approved by or associated with Mojang or Microsoft. It does not ship any Minecraft assets: block colors and textures are read from your own game files.
+cantera is not an official Minecraft product. It is not approved by or associated with Mojang or Microsoft. It does not ship any Minecraft assets: the color table stores only block ids and numbers, and the textured preview reads your own game files.
 
 ## License
 
