@@ -647,6 +647,23 @@ class World:
         """A plain-text summary of ``region`` (default: the whole build) for
         reasoning without a picture: size, how full the box is, the ``top`` main
         blocks and what each band of heights is made of."""
+    def slice_text(
+        self,
+        y: Optional[int] = None,
+        *,
+        x: Optional[int] = None,
+        z: Optional[int] = None,
+        region: Optional[RegionLike] = None,
+    ) -> str:
+        """One plane of the build as text, to check walls, doors and stairs to the
+        block without a picture. ``y=`` is a floor plan (north up, east right),
+        ``z=`` and ``x=`` are elevations (sky up). Give exactly one. Each block is
+        one character (``.`` is air) with exact coordinates on the edges and a
+        ``Legend:`` at the bottom; the same build always prints the same text.
+        ``region`` limits it; a side may be at most 128 blocks.
+
+        >>> print(w.slice_text(y=1))
+        """
     def fingerprint(self) -> str:
         """A 16-digit hex hash of every block and where it is. The same build always
         has the same fingerprint, in any process, however it was made: compare two

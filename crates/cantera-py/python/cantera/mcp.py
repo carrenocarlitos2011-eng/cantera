@@ -95,6 +95,23 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {"region": _REGION}},
     },
     {
+        "name": "slice_text",
+        "description": (
+            "One plane of the build as compact text, to verify walls, doors and stairs to the block. "
+            "Give exactly one of y (floor plan), z or x (elevations). Each block is one character, "
+            "with exact coordinates on the edges and a legend."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "y": {"type": "integer", "description": "Floor plan at this height."},
+                "x": {"type": "integer", "description": "Elevation cut at this x."},
+                "z": {"type": "integer", "description": "Elevation cut at this z."},
+                "region": _REGION,
+            },
+        },
+    },
+    {
         "name": "save",
         "description": "Write the build to a .litematic (Litematica) or .schem (WorldEdit) file.",
         "inputSchema": {
@@ -184,6 +201,9 @@ def call(session, name, args):
         return text(str(report)), False
     if name == "describe":
         return text(session.world.describe(_region(args.get("region")))), False
+    if name == "slice_text":
+        plane = {k: args[k] for k in ("y", "x", "z") if args.get(k) is not None}
+        return text(session.world.slice_text(**plane, region=_region(args.get("region")))), False
     if name == "save":
         summary = session.world.save(args["path"], version=args.get("version"))
         shown = f"{summary.blocks:,} blocks in {tuple(summary.region.size)} -> {summary.path}"

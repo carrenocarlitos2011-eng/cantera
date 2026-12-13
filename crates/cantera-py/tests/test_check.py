@@ -1,5 +1,8 @@
 """World.check / describe / fingerprint: what is wrong with a build, in words."""
 
+import sys
+from pathlib import Path
+
 import pytest
 
 import cantera as c
@@ -221,3 +224,37 @@ def test_gameplay_is_opt_in():
 def test_gameplay_is_keyword_only():
     with pytest.raises(TypeError):
         c.World().check(None, True, None, True)
+
+
+def _casa():
+    examples = str(Path(__file__).resolve().parent.parent / "examples")
+    sys.path.insert(0, examples)
+    try:
+        import casa
+    finally:
+        sys.path.remove(examples)
+    return casa.build()
+
+
+def test_slice_text_of_casa_example_is_compact_and_deterministic():
+    w = _casa()
+    plan = w.slice_text(y=2)
+    assert len(plan.splitlines()) < 30
+    assert "oak_door" in plan and "oak_planks" in plan and "oak_log" in plan
+    assert "Legend:" in plan
+    assert plan == _casa().slice_text(y=2)
+    elev = w.slice_text(z=3)
+    assert elev.startswith("Slice z=3") and "Legend:" in elev
+    assert w.slice_text(x=0).startswith("Slice x=0")
+
+
+def test_slice_text_argument_errors():
+    w = c.World()
+    w.box((0, 0, 0), (200, 0, 200), "stone")
+    with pytest.raises(ValueError, match=r"World\.slice_text"):
+        w.slice_text()
+    with pytest.raises(ValueError, match=r"World\.slice_text.*exactly one"):
+        w.slice_text(y=1, x=2)
+    with pytest.raises(ValueError, match=r"World\.slice_text.*128x128"):
+        w.slice_text(y=0)
+    assert "Legend:" in w.slice_text(0, region=((0, 0, 0), (20, 0, 20)))

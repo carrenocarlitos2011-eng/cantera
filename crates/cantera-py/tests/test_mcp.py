@@ -58,7 +58,7 @@ def test_handshake_and_tool_list(client):
     assert reply["result"]["protocolVersion"] == "2024-11-05"
     assert client.send("notifications/initialized", notify=True) is None
     tools = client.send("tools/list")["result"]["tools"]
-    assert {t["name"] for t in tools} == {"build", "render", "check", "describe", "save", "guide"}
+    assert {t["name"] for t in tools} == {"build", "render", "check", "describe", "slice_text", "save", "guide"}
     assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools)
     assert client.send("ping")["result"] == {}
 
@@ -75,6 +75,13 @@ def test_check_gameplay_flag(client):
     client.tool("build", code=code)
     assert "nothing found" in text(client.tool("check", floating=False))
     assert "blocked_access" in text(client.tool("check", floating=False, gameplay=True))
+
+
+def test_slice_text_tool(client):
+    client.tool("build", code="w.box((0,0,0),(4,0,4),'stone')")
+    plan = client.tool("slice_text", y=0)
+    assert not plan["isError"] and "Legend:" in text(plan) and "#####" in text(plan)
+    assert client.tool("slice_text")["isError"]
 
 
 def test_the_whole_loop(client, tmp_path):

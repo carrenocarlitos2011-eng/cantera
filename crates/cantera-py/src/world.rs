@@ -13,7 +13,7 @@ use cantera_core::version::McVersion;
 use cantera_core::version::{find, latest};
 use cantera_core::{CanteraError as CoreError, CollectReport};
 use cantera_world::{
-    BlockId, CheckOptions, CheckReport, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
+    BlockId, CheckOptions, CheckReport, SliceAxis, Cuboid, Cylinder, DVec3, EditsFile, Ellipsoid, IBox, IVec3,
     Shape, UVec3, World, WorldOptions,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -870,6 +870,44 @@ impl PyWorld {
             return Ok("empty: nothing built yet".into());
         };
         Ok(py.detach(|| self.inner.describe(b, top.max(1))))
+    }
+
+    /// One plane of the build as text, to check walls, doors and stairs to
+    /// the block without a picture. `y=` is a floor plan (north up, east
+    /// right), `z=` and `x=` are elevations (sky up). Give exactly one.
+    /// Each block is one character (`.` is air) with exact coordinates on
+    /// the edges and a `Legend:` at the bottom; the same build always prints
+    /// the same text. `region` limits it; a side may be at most 128 blocks.
+    #[pyo3(signature = (y=None, *, x=None, z=None, region=None))]
+    fn slice_text(
+        &self,
+        py: Python<'_>,
+        y: Option<i64>,
+        x: Option<i64>,
+        z: Option<i64>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<String> {
+        const CALL: &str = "World.slice_text";
+        let coord = |name: &str, v: i64| {
+            i32::try_from(v)
+                .map_err(|_| PyValueError::new_err(format!("{CALL}({name}): {v} is out of range")))
+        };
+        let axis = match (y, x, z) {
+            (Some(y), None, None) => SliceAxis::Y(coord("y", y)?),
+            (None, Some(x), None) => SliceAxis::X(coord("x", x)?),
+            (None, None, Some(z)) => SliceAxis::Z(coord("z", z)?),
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: give exactly one plane coordinate: y=, x= or z="
+                )))
+            }
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        py.detach(|| self.inner.slice_text(axis, region))
+            .map_err(|msg| PyValueError::new_err(format!("{CALL}: {msg}")))
     }
 
     /// A 16-digit hex hash of every block and where it is. The same build
