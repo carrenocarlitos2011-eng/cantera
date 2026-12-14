@@ -21,6 +21,14 @@ la última ejecución, antes de abrir el juego:
 | pueblo | 1 060 653 | 0 | 0 |
 | ciudad | 6 443 482 | 0 | 0 |
 
+## Comprobación automática de los archivos (hecha)
+
+Los 10 archivos de `local/verificacion/` se volvieron a leer y se pegaron en un
+`World` vacío: para cada uno, los bloques con todos sus estados (orientación de
+escaleras y mitad, mitades de puertas, conexiones de vallas) coinciden
+exactamente con los del ejemplo original y `w.check()` da 0 problemas. Esto
+cubre que el archivo dice lo correcto; falta ver cómo lo interpreta el juego.
+
 ## Qué hacer (necesita Minecraft Java, Litematica y WorldEdit)
 
 1. Crea un mundo creativo plano de la versión que usas.
