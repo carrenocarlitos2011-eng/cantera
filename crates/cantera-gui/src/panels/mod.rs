@@ -3,8 +3,10 @@
 pub mod agent;
 pub mod check;
 pub mod inspect;
+pub mod paste;
 pub mod pattern;
 pub mod render_dialog;
+pub mod road;
 pub mod shapes;
 pub mod terrain;
 pub mod world_tools;

@@ -118,6 +118,20 @@ pub enum Job {
         op: crate::panels::terrain::TerrainOp,
         revision: u64,
     },
+    /// Lays a road through `points` (`x`, `z`) on what `world` shows.
+    Road {
+        world: EditedWorld,
+        points: Vec<cantera_world::IVec2>,
+        params: crate::panels::road::RoadParams,
+        revision: u64,
+    },
+    /// Pastes a template at one spot or scattered over a region.
+    Paste {
+        world: EditedWorld,
+        target: crate::panels::paste::PasteTarget,
+        params: crate::panels::paste::PasteParams,
+        revision: u64,
+    },
     /// Writes a `.cantera` project.
     SaveProject {
         file: Box<ProjectFile>,
@@ -141,7 +155,7 @@ impl Job {
             Job::SaveProject { .. } => 4,
             Job::Check { .. } => 5,
             Job::Render { .. } => 6,
-            Job::Terrain { .. } => 7,
+            Job::Terrain { .. } | Job::Road { .. } | Job::Paste { .. } => 7,
         }
     }
 }
@@ -461,6 +475,24 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             revision,
         } => Ok(Output::Terrain {
             edit: crate::panels::terrain::terrain_edit(&world, region, &op)?,
+            revision,
+        }),
+        Job::Road {
+            world,
+            points,
+            params,
+            revision,
+        } => Ok(Output::Terrain {
+            edit: crate::panels::road::road_edit(&world, &points, &params)?,
+            revision,
+        }),
+        Job::Paste {
+            world,
+            target,
+            params,
+            revision,
+        } => Ok(Output::Terrain {
+            edit: crate::panels::paste::target_edit(&world, target, &params)?,
             revision,
         }),
         Job::Render {

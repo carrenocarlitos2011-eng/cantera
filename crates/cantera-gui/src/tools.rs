@@ -22,17 +22,23 @@ pub enum Tool {
     Eyedropper,
     /// Marks the two corners of a region.
     Select,
+    /// Clicks add road points; Enter builds the road.
+    Path,
+    /// Clicks paste the template on top of the clicked block.
+    Paste,
 }
 
 impl Tool {
-    /// Tools in toolbar order with their labels; keys 1-5 pick the editing ones.
-    pub const ALL: [(Tool, &'static str); 6] = [
+    /// Tools in toolbar order with their labels; keys 1-7 pick the editing ones.
+    pub const ALL: [(Tool, &'static str); 8] = [
         (Tool::Orbit, "Orbit"),
         (Tool::Place, "Place"),
         (Tool::Remove, "Remove"),
         (Tool::Paint, "Paint"),
         (Tool::Eyedropper, "Eyedropper"),
         (Tool::Select, "Select"),
+        (Tool::Path, "Path"),
+        (Tool::Paste, "Paste"),
     ];
 
     /// Tools whose clicks use the brush and the symmetry.
@@ -147,7 +153,7 @@ pub fn apply_tool(
     center: Vec3,
 ) -> ToolAction {
     let (kind, at) = match tool {
-        Tool::Orbit | Tool::Select => return ToolAction::Nothing,
+        Tool::Orbit | Tool::Select | Tool::Path | Tool::Paste => return ToolAction::Nothing,
         Tool::Eyedropper => return ToolAction::SetActive(world.get(hit.cell)),
         Tool::Place if active.is_air() => return ToolAction::Nothing,
         Tool::Paint if active.is_air() => return ToolAction::Nothing,
@@ -184,7 +190,8 @@ pub fn apply_tool(
 pub fn outline_cells(tool: Tool, hit: Hit, center: Vec3, symmetry: Symmetry) -> Vec<IVec3> {
     let at = match tool {
         Tool::Orbit => return Vec::new(),
-        Tool::Select | Tool::Eyedropper => return vec![hit.cell],
+        Tool::Select | Tool::Eyedropper | Tool::Path => return vec![hit.cell],
+        Tool::Paste => return vec![neighbor(hit.cell, hit.face)],
         Tool::Place => neighbor(hit.cell, hit.face),
         Tool::Paint | Tool::Remove => hit.cell,
     };

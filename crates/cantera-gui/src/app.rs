@@ -9,7 +9,9 @@ use crate::panels::agent::{
 };
 use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
+use crate::panels::paste::{PasteDialog, PasteTarget, RotatePick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
+use crate::panels::road::RoadParams;
 use crate::panels::shapes::{preview_box, shape_edit, ShapeDialog, ShapeKind};
 use crate::panels::terrain::{TerrainDialog, TerrainOp, TerrainTab};
 use crate::panels::world_tools::{
@@ -38,7 +40,7 @@ use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{
     dirty_chunks, lod_level, mesh_all, mesh_chunk_lod, mesh_keys, remesh_is_big, Quad, Shaped, SIDE,
 };
-use crate::view::pick::{pick, Hit};
+use crate::view::pick::{neighbor, pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use crate::view::shape::texture_sources;
 use crate::world_ops;
@@ -47,7 +49,7 @@ use cantera_core::{
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
 use cantera_render::Side;
-use cantera_world::{Axis, RoofKind};
+use cantera_world::{Axis, IVec2, PasteMode, RoofKind, Template};
 use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit, MAX_MOSS_RADIUS};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
@@ -235,7 +237,15 @@ pub struct CanteraApp {
     agent: AgentPanel,
     terrain: Option<TerrainDialog>,
     terrain_gen: u64,
+    /// A terrain, road or paste job is running.
     shaping: bool,
+    road: RoadParams,
+    /// Cells the *Path* tool clicked, in order.
+    path_points: Vec<IVec3>,
+    road_error: Option<String>,
+    road_gen: u64,
+    paste: PasteDialog,
+    paste_gen: u64,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -410,6 +420,12 @@ impl CanteraApp {
             terrain: None,
             terrain_gen: 0,
             shaping: false,
+            road: RoadParams::default(),
+            path_points: Vec::new(),
+            road_error: None,
+            road_gen: 0,
+            paste: PasteDialog::default(),
+            paste_gen: 0,
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -729,6 +745,9 @@ impl CanteraApp {
                     }
                     Ok(Output::Terrain { edit, revision }) => {
                         self.shaping = false;
+                        if gen == self.road_gen {
+                            self.path_points.clear();
+                        }
                         self.terrain_done(ctx, edit, revision);
                     }
                     Ok(Output::Checked(report)) => {
@@ -763,6 +782,12 @@ impl CanteraApp {
                             if let Some(d) = self.terrain.as_mut() {
                                 d.error = error_message(&e);
                             }
+                        } else if gen == self.road_gen {
+                            self.shaping = false;
+                            self.road_error = error_message(&e);
+                        } else if gen == self.paste_gen {
+                            self.shaping = false;
+                            self.paste.error = error_message(&e);
                         } else if gen == self.colors_gen {
                             self.building_colors = false;
                             self.settings_error = error_message(&e);
@@ -3389,6 +3414,252 @@ impl CanteraApp {
         }
     }
 
+    /// The *Path* tool's settings and the points clicked so far.
+    fn road_window(&mut self, ctx: &egui::Context) {
+        if self.tool != Tool::Path {
+            return;
+        }
+        let s = self.locale.strings();
+        let (danger, shaping) = (self.pal().danger, self.shaping);
+        let points = self.path_points.len();
+        let (mut build, mut clear) = (false, false);
+        let error = self.road_error.clone();
+        let r = &mut self.road;
+        egui::Window::new(s.road)
+            .collapsible(true)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.weak(s.road_hint);
+                egui::Grid::new("road_params")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label(s.road_width);
+                        ui.add(egui::DragValue::new(&mut r.width).range(1..=32));
+                        ui.end_row();
+                        ui.label(s.terrain_block);
+                        ui.text_edit_singleline(&mut r.block);
+                        ui.end_row();
+                        let mut smart = r.max_slope.is_some();
+                        ui.checkbox(&mut smart, s.road_smart);
+                        ui.end_row();
+                        r.max_slope = smart.then_some(r.max_slope.unwrap_or(1));
+                        if let Some(slope) = r.max_slope.as_mut() {
+                            ui.label(s.road_max_slope);
+                            ui.add(egui::DragValue::new(slope).range(1..=8));
+                            ui.end_row();
+                            ui.label(s.road_max_cut);
+                            ui.add(egui::DragValue::new(&mut r.max_cut).range(0..=8));
+                            ui.end_row();
+                            let mut slab = r.slab.is_some();
+                            ui.checkbox(&mut slab, s.road_slab);
+                            if slab {
+                                let name = r.slab.get_or_insert_with(|| "stone_brick_slab".into());
+                                ui.text_edit_singleline(name);
+                            } else {
+                                r.slab = None;
+                            }
+                            ui.end_row();
+                            ui.checkbox(&mut r.bridge, s.road_bridge);
+                            ui.end_row();
+                        }
+                    });
+                if let Some(e) = &error {
+                    ui.colored_label(danger, e);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} {points}", s.road_points));
+                    build = ui
+                        .add_enabled(!shaping && points >= 2, egui::Button::new(s.road_build))
+                        .clicked();
+                    clear = ui
+                        .add_enabled(points > 0, egui::Button::new(s.road_clear))
+                        .clicked();
+                    if shaping {
+                        ui.spinner();
+                    }
+                });
+            });
+        if clear {
+            self.path_points.clear();
+        }
+        if build {
+            self.start_road();
+        }
+    }
+
+    fn start_road(&mut self) {
+        if self.shaping || self.path_points.len() < 2 {
+            return;
+        }
+        let Some(world) = self.project.world.clone() else {
+            return;
+        };
+        self.road_error = None;
+        self.road_gen = self.worker.submit(Job::Road {
+            world,
+            points: self
+                .path_points
+                .iter()
+                .map(|p| IVec2::new(p.x, p.z))
+                .collect(),
+            params: self.road.clone(),
+            revision: self.project.revision,
+        });
+        self.shaping = true;
+    }
+
+    /// The *Paste* tool's template, turn, mirror, mode and scatter.
+    fn paste_window(&mut self, ctx: &egui::Context) {
+        if self.tool != Tool::Paste {
+            return;
+        }
+        let s = self.locale.strings();
+        let (danger, shaping, sel) = (self.pal().danger, self.shaping, self.selection);
+        let (mut load, mut copy, mut scatter) = (false, false, false);
+        let d = &mut self.paste;
+        egui::Window::new(s.paste)
+            .collapsible(true)
+            .resizable(false)
+            .show(ctx, |ui| {
+                match &d.template {
+                    Some((name, t)) => {
+                        let size = t.bounds().size();
+                        ui.strong(format!("{name} · {}×{}×{}", size.x, size.y, size.z));
+                    }
+                    None => {
+                        ui.weak(s.paste_none);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    load = ui.button(s.paste_load).clicked();
+                    copy = ui
+                        .add_enabled(sel.is_some(), egui::Button::new(s.paste_from_selection))
+                        .clicked();
+                });
+                ui.separator();
+                egui::Grid::new("paste_params")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label(s.paste_rotate);
+                        ui.horizontal(|ui| {
+                            for deg in [0, 90, 180, 270] {
+                                ui.selectable_value(
+                                    &mut d.rotate,
+                                    RotatePick::Fixed(deg),
+                                    format!("{deg}°"),
+                                );
+                            }
+                            ui.selectable_value(&mut d.rotate, RotatePick::Random, s.paste_random);
+                        });
+                        ui.end_row();
+                        ui.label(s.paste_mirror);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut d.mirror, None, s.paste_no_mirror);
+                            ui.selectable_value(&mut d.mirror, Some(Axis::X), "X");
+                            ui.selectable_value(&mut d.mirror, Some(Axis::Z), "Z");
+                        });
+                        ui.end_row();
+                        ui.label(s.paste_mode);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut d.mode, PasteMode::Replace, s.paste_replace);
+                            ui.selectable_value(
+                                &mut d.mode,
+                                PasteMode::IgnoreAir,
+                                s.paste_ignore_air,
+                            );
+                            ui.selectable_value(&mut d.mode, PasteMode::OnlyAir, s.paste_only_air);
+                        });
+                        ui.end_row();
+                        ui.label(s.seed);
+                        ui.add(egui::DragValue::new(&mut d.seed));
+                        ui.end_row();
+                    });
+                ui.weak(s.paste_hint);
+                ui.separator();
+                ui.strong(s.scatter);
+                egui::Grid::new("scatter_params")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        ui.label(s.scatter_count);
+                        ui.add(egui::DragValue::new(&mut d.count).range(1..=1000));
+                        ui.end_row();
+                        ui.label(s.scatter_spacing);
+                        ui.add(egui::DragValue::new(&mut d.min_dist).range(1.0..=256.0));
+                        ui.end_row();
+                    });
+                ui.weak(s.scatter_hint);
+                ui.horizontal(|ui| {
+                    scatter = ui
+                        .add_enabled(
+                            !shaping && d.template.is_some(),
+                            egui::Button::new(s.scatter),
+                        )
+                        .clicked();
+                    if shaping {
+                        ui.spinner();
+                    }
+                });
+                if let Some(e) = &d.error {
+                    ui.colored_label(danger, e);
+                }
+            });
+        if load {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Structure", &["schem", "litematic", "nbt"])
+                .pick_file()
+            {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                match Template::load(&path, IVec3::ZERO) {
+                    Ok(t) => {
+                        self.paste.template = Some((name, Arc::new(t)));
+                        self.paste.error = None;
+                    }
+                    Err(e) => self.paste.error = error_message(&e),
+                }
+            }
+        }
+        if let (true, Some(sel), Some(world)) = (copy, sel, self.project.world.as_ref()) {
+            let region = IBox::new(sel.min(), sel.max());
+            let t = world.materialize().copy_region(region, sel.min());
+            self.paste.template = Some((s.paste_from_selection.into(), Arc::new(t)));
+            self.paste.error = None;
+        }
+        if scatter {
+            let region = self
+                .project
+                .world
+                .as_ref()
+                .and_then(|w| world_ops::tool_region(self.selection, w));
+            if let Some(region) = region {
+                self.start_paste(PasteTarget::Scatter(region));
+            }
+        }
+    }
+
+    fn start_paste(&mut self, target: PasteTarget) {
+        if self.shaping {
+            return;
+        }
+        let Some(params) = self.paste.params() else {
+            self.paste.error = Some(self.locale.strings().paste_none.into());
+            return;
+        };
+        let Some(world) = self.project.world.clone() else {
+            return;
+        };
+        self.paste.error = None;
+        self.paste_gen = self.worker.submit(Job::Paste {
+            world,
+            target,
+            params,
+            revision: self.project.revision,
+        });
+        self.shaping = true;
+    }
+
     /// *Agent*: the link, the MCP config, the guide, the hand edits an
     /// agent will be told about, and the console.
     fn agent_window(&mut self, ctx: &egui::Context) {
@@ -3641,6 +3912,11 @@ impl CanteraApp {
             let (lo, hi) = preview_box(sel, &d.kind);
             paint_box_outline(ui.painter(), rect, view_proj, lo, hi, pal.accent);
         }
+        if self.tool == Tool::Path {
+            for &p in &self.path_points {
+                paint_box_outline(ui.painter(), rect, view_proj, p, p, pal.accent);
+            }
+        }
         if let Some(r) = self.check.report.as_ref().filter(|_| self.check.show_marks) {
             for issue in &r.issues {
                 if let Some(p) = issue.pos {
@@ -3666,6 +3942,15 @@ impl CanteraApp {
                 });
             }
             self.selecting = !self.selecting;
+            return;
+        }
+        if self.tool == Tool::Path {
+            self.path_points.push(hit.cell);
+            self.road_error = None;
+            return;
+        }
+        if self.tool == Tool::Paste {
+            self.start_paste(PasteTarget::At(neighbor(hit.cell, hit.face)));
             return;
         }
         let Some(world) = self.project.world.as_ref() else {
@@ -3842,6 +4127,15 @@ impl CanteraApp {
         if ctx.input(|i| i.key_pressed(egui::Key::F)) {
             self.frame();
         }
+        if self.tool == Tool::Path && !self.path_points.is_empty() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.start_road();
+            }
+            // Esc drops the points first; a second Esc leaves the tool.
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.path_points.clear();
+            }
+        }
         let keys = [
             (egui::Key::Escape, Tool::Orbit),
             (egui::Key::Num1, Tool::Place),
@@ -3849,6 +4143,8 @@ impl CanteraApp {
             (egui::Key::Num3, Tool::Paint),
             (egui::Key::Num4, Tool::Eyedropper),
             (egui::Key::Num5, Tool::Select),
+            (egui::Key::Num6, Tool::Path),
+            (egui::Key::Num7, Tool::Paste),
         ];
         for (key, tool) in keys {
             if ctx.input(|i| i.key_pressed(key)) {
@@ -3924,6 +4220,8 @@ impl eframe::App for CanteraApp {
         self.shape_window(&ctx);
         self.agent_window(&ctx);
         self.terrain_window(&ctx);
+        self.road_window(&ctx);
+        self.paste_window(&ctx);
         self.guide_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
@@ -3996,6 +4294,8 @@ fn tool_icon(tool: Tool) -> &'static str {
         Tool::Paint => icon::PAINT_BRUSH,
         Tool::Eyedropper => icon::EYEDROPPER,
         Tool::Select => icon::SELECTION,
+        Tool::Path => icon::PATH,
+        Tool::Paste => icon::STAMP,
     }
 }
 
