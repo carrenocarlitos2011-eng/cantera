@@ -29,7 +29,9 @@ Convert **glTF/GLB**, **OBJ** (with `.mtl` & textures), and **STL** meshes — o
 The desktop app can check builds and mark issues, inspect summaries and text
 slices, and save PNG views. Its tools also include shapes and mixed block
 patterns and sweeps, connecting and weathering blocks, terrain generation and editing,
-roads, template paste and scatter, and signs, containers and banners. The Agent panel shows the live link,
+roads, template paste and scatter, and signs, containers and banners. Terrain
+generation accepts weighted block mixes for its top, fill and deep layers.
+The Agent panel shows the live link,
 the agent guide and pending hand edits, and offers a Python console. World
 edits made with these tools can be undone and redone.
 

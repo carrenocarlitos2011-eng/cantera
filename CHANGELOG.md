@@ -21,6 +21,7 @@ behind each choice in
   update the GUI and Python package together for the extended delta protocol.
 - Added curve sweeps, memory compaction, and paste at explicit positions with
   per-position or seeded random turns and seeded random mirrors.
+- Terrain generation accepts weighted block mixes for each of its three layers.
 
 ## Pending items and improvements (2026-12-13)
 

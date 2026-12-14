@@ -106,7 +106,7 @@ Comprobaciones tras T8:
 ### T7 — Terreno (`panels/terrain.rs`)
 
 - Pestañas:
-  - **Generar**: ruido Perlin, semilla, escala, octavas, altura base, amplitud, bloques de superficie, relleno y fondo, y nivel de agua opcional.
+  - **Generar**: ruido Perlin, semilla, escala, octavas, altura base, amplitud, patrones de superficie, relleno y fondo (bloques individuales o mezclas con peso), y nivel de agua opcional.
   - **Suavizar**.
   - **Erosionar**.
   - **Capa superior**.
@@ -179,6 +179,7 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
   - la misma semilla da el mismo paisaje;
   - el agua no tapa el suelo;
   - suavizar, erosionar y capa superior actúan sobre la selección;
+  - las mezclas con peso funcionan en las tres capas de generación;
   - cada operación se deshace con un Ctrl+Z.
 - **Caminos:**
   - se ven los marcadores;
@@ -210,7 +211,6 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
 - **Formas y patrones:**
   - El tamaño de cúpula y toro sale de la selección, no de radios escritos a mano.
   - El tejado no usa el editor de patrón; tiene sus propios campos de escalera, losa y extremos.
-  - Los bloques del terreno son nombres sueltos, no mezclas `mix`.
 - **Pegar:**
   - El punto de pegado es la celda pegada a la cara donde haces clic.
 - **Enlace:** `user_edits` informa de la posición y el bloque de una entidad editada, pero no incluye su NBT. El protocolo actualizado envía una instantánea completa de entidades en cada delta.

@@ -3492,13 +3492,40 @@ impl CanteraApp {
                             ui.label(s.terrain_amplitude);
                             ui.add(egui::DragValue::new(&mut p.amplitude).range(0.0..=256.0));
                             ui.end_row();
-                            for (label, name) in [
+                            for (label, editor) in [
                                 (s.terrain_top, &mut p.top),
                                 (s.terrain_fill, &mut p.fill),
                                 (s.terrain_deep, &mut p.deep),
                             ] {
                                 ui.label(label);
-                                ui.text_edit_singleline(name);
+                                ui.vertical(|ui| {
+                                    let mut remove = None;
+                                    for (i, (name, weight)) in editor.entries.iter_mut().enumerate()
+                                    {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::TextEdit::singleline(name)
+                                                    .desired_width(150.0),
+                                            );
+                                            ui.add(egui::DragValue::new(weight).range(0..=100));
+                                            if ui.small_button("✕").clicked() {
+                                                remove = Some(i);
+                                            }
+                                        });
+                                    }
+                                    if let Some(i) = remove {
+                                        editor.entries.remove(i);
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.button(s.pattern_add).clicked() {
+                                            editor.entries.push(("stone".into(), 1));
+                                        }
+                                        if editor.entries.len() > 1 {
+                                            ui.label(s.seed);
+                                            ui.add(egui::DragValue::new(&mut editor.seed));
+                                        }
+                                    });
+                                });
                                 ui.end_row();
                             }
                             ui.checkbox(&mut d.water, s.terrain_water);

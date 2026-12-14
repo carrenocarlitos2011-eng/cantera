@@ -1,6 +1,7 @@
 //! The *Terrain…* window: landscapes from noise, then smoothing, erosion,
 //! a top layer and water, all as one undoable edit.
 
+use crate::panels::pattern::PatternEditor;
 use crate::world_ops::op_edit;
 use cantera_world::{
     BlockId, Columns, Cuboid, EditedWorld, IBox, IVec3, Layer, NoiseKind, NoiseSpec, Pattern,
@@ -21,9 +22,9 @@ pub struct TerrainParams {
     pub base: i32,
     /// How far above or below `base` the hills reach.
     pub amplitude: f64,
-    pub top: String,
-    pub fill: String,
-    pub deep: String,
+    pub top: PatternEditor,
+    pub fill: PatternEditor,
+    pub deep: PatternEditor,
     /// Air at or under this height becomes water.
     pub water_level: Option<i32>,
 }
@@ -44,9 +45,9 @@ impl Default for TerrainParams {
             },
             base: 64,
             amplitude: 32.0,
-            top: "grass_block".into(),
-            fill: "dirt".into(),
-            deep: "stone".into(),
+            top: PatternEditor::new(Some("grass_block")),
+            fill: PatternEditor::new(Some("dirt")),
+            deep: PatternEditor::new(Some("stone")),
             water_level: None,
         }
     }
@@ -128,8 +129,8 @@ impl TerrainDialog {
     }
 }
 
-fn layer(name: &str) -> Result<Layer> {
-    Ok(Layer::Same(Pattern::Block(BlockId::parse(name.trim())?)))
+fn layer(editor: &PatternEditor) -> Result<Layer> {
+    Ok(Layer::Same(editor.to_pattern()?))
 }
 
 /// What `op` does to `world`; `region` is where smoothing, erosion and the
@@ -230,6 +231,69 @@ mod tests {
         assert_ne!(a, c);
         // Every column is filled from the bottom up.
         assert!(a.iter().any(|c| c.0 == IVec3::new(15, 0, 15)));
+    }
+
+    #[test]
+    fn generation_uses_weighted_top_pattern() {
+        let mut p = small(7);
+        p.top.entries = vec![("grass_block".into(), 1), ("sand".into(), 1)];
+        p.top.seed = 42;
+        let region = IBox::new(IVec3::ZERO, IVec3::ONE);
+        let edit = terrain_edit(&empty(), region, &TerrainOp::Generate(p.clone())).unwrap();
+        let again = terrain_edit(&empty(), region, &TerrainOp::Generate(p)).unwrap();
+        let placed = cells(&edit);
+        assert_eq!(placed, cells(&again));
+        assert!(placed
+            .iter()
+            .any(|(_, b)| *b == BlockId::parse("grass_block").unwrap()));
+        assert!(placed
+            .iter()
+            .any(|(_, b)| *b == BlockId::parse("sand").unwrap()));
+    }
+
+    #[test]
+    fn generation_rejects_invalid_pattern_without_editing_world() {
+        let mut p = small(7);
+        p.fill.entries.push(("stone_brik".into(), 1));
+        let world = empty();
+        let error = terrain_edit(
+            &world,
+            IBox::new(IVec3::ZERO, IVec3::ONE),
+            &TerrainOp::Generate(p),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("stone_bricks"));
+        assert_eq!(world.materialize().total_blocks(), 0);
+    }
+
+    #[test]
+    fn each_generated_layer_accepts_a_weighted_mix() {
+        let mut p = small(1);
+        p.base = 5;
+        p.amplitude = 0.0;
+        p.top.entries = vec![("grass_block".into(), 1), ("sand".into(), 1)];
+        p.fill.entries = vec![("dirt".into(), 1), ("gravel".into(), 1)];
+        p.deep.entries = vec![("stone".into(), 1), ("andesite".into(), 1)];
+        let edit = terrain_edit(
+            &empty(),
+            IBox::new(IVec3::ZERO, IVec3::ONE),
+            &TerrainOp::Generate(p),
+        )
+        .unwrap();
+        let placed = cells(&edit);
+        for (y, names) in [
+            (5, ["grass_block", "sand"]),
+            (4, ["dirt", "gravel"]),
+            (0, ["stone", "andesite"]),
+        ] {
+            for name in names {
+                let block = BlockId::parse(name).unwrap();
+                assert!(
+                    placed.iter().any(|(pos, id)| pos.y == y && *id == block),
+                    "{name} at y={y}"
+                );
+            }
+        }
     }
 
     #[test]
