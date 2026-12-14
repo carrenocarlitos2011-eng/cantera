@@ -7,6 +7,9 @@ use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
+use crate::panels::world_tools::{
+    connect_edit, stats, tools_enabled, weather_edit, Stats, WeatherDialog,
+};
 use crate::project_file::{self, Source};
 use crate::script::{
     pool::{Pool, PythonSpawner},
@@ -39,7 +42,7 @@ use cantera_core::{
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
 use cantera_render::Side;
-use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit};
+use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit, MAX_MOSS_RADIUS};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
@@ -220,6 +223,8 @@ pub struct CanteraApp {
     rendering: bool,
     /// One line in the status bar about the last finished action.
     status_note: Option<String>,
+    weather: WeatherDialog,
+    stats: Option<Stats>,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -387,6 +392,8 @@ impl CanteraApp {
             render_gen: 0,
             rendering: false,
             status_note: None,
+            weather: WeatherDialog::default(),
+            stats: None,
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -1566,6 +1573,27 @@ impl CanteraApp {
                     egui::Checkbox::new(&mut self.show_original, ic(icon::EYE, s.show_original)),
                 )
                 .on_disabled_hover_text(s.no_original_hint);
+            });
+            ui.menu_button(s.menu_tools, |ui| {
+                let on = tools_enabled(&self.project);
+                if ui
+                    .add_enabled(on, egui::Button::new(ic(icon::LINK, s.connect_blocks)))
+                    .clicked()
+                {
+                    self.connect();
+                }
+                if ui
+                    .add_enabled(on, egui::Button::new(ic(icon::SNOWFLAKE, s.weather)))
+                    .clicked()
+                {
+                    self.weather.open = true;
+                }
+                if ui
+                    .add_enabled(on, egui::Button::new(ic(icon::CHART_BAR, s.stats)))
+                    .clicked()
+                {
+                    self.stats = self.project.world.as_ref().map(stats);
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The menu entry carries the shortcut; the button stays short.
@@ -2884,6 +2912,118 @@ impl CanteraApp {
         }
     }
 
+    /// Tools → Connect: over the selection, or the whole build.
+    fn connect(&mut self) {
+        let Some(world) = &self.project.world else {
+            return;
+        };
+        let Some(region) = world_ops::tool_region(self.selection, world) else {
+            return;
+        };
+        match connect_edit(world, region) {
+            Ok((edit, n)) => {
+                self.apply_edit(edit);
+                self.status_note = Some(format!("{n} {}", self.locale.strings().blocks_changed));
+            }
+            Err(e) => self.project.error = error_message(&e),
+        }
+    }
+
+    fn weather_window(&mut self, ctx: &egui::Context) {
+        if !self.weather.open {
+            return;
+        }
+        let s = self.locale.strings();
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new(s.weather.trim_end_matches('…'))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let d = &mut self.weather;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.snow_on, s.weather_snow);
+                    ui.add_enabled(d.snow_on, egui::DragValue::new(&mut d.snow_above));
+                });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.moss_on, s.weather_moss);
+                    ui.add_enabled(
+                        d.moss_on,
+                        egui::DragValue::new(&mut d.moss_near_water).range(0..=MAX_MOSS_RADIUS),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label(s.weather_wear);
+                    ui.add(egui::Slider::new(&mut d.wear, 0.0..=1.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label(s.seed);
+                    ui.add(egui::DragValue::new(&mut d.seed));
+                });
+                ui.weak(s.tools_region_hint);
+                ui.separator();
+                apply = ui.button(s.apply).clicked();
+            });
+        self.weather.open = open && !apply;
+        if !apply {
+            return;
+        }
+        let Some(world) = &self.project.world else {
+            return;
+        };
+        let Some(region) = world_ops::tool_region(self.selection, world) else {
+            return;
+        };
+        match weather_edit(world, region, &self.weather.options()) {
+            Ok((edit, n)) => {
+                self.apply_edit(edit);
+                self.status_note = Some(format!("{n} {}", s.blocks_changed));
+            }
+            Err(e) => self.project.error = error_message(&e),
+        }
+    }
+
+    fn stats_window(&mut self, ctx: &egui::Context) {
+        let Some(st) = &self.stats else {
+            return;
+        };
+        let s = self.locale.strings();
+        let mut open = true;
+        let hex = format!("{:016x}", st.fingerprint);
+        egui::Window::new(s.stats)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("stats").num_columns(2).show(ui, |ui| {
+                    ui.label(s.stats_blocks);
+                    ui.label(format_count(st.blocks));
+                    ui.end_row();
+                    ui.label(s.stats_sections);
+                    ui.label(format_count(st.sections as u64));
+                    ui.end_row();
+                    ui.label(s.stats_memory);
+                    ui.label(format!(
+                        "{:.1} MiB",
+                        st.memory_bytes as f64 / (1024.0 * 1024.0)
+                    ));
+                    ui.end_row();
+                    ui.label(s.stats_fingerprint);
+                    ui.horizontal(|ui| {
+                        ui.monospace(&hex);
+                        if ui.small_button(s.copy).clicked() {
+                            ui.ctx().copy_text(hex.clone());
+                        }
+                    });
+                    ui.end_row();
+                });
+            });
+        if !open {
+            self.stats = None;
+        }
+    }
+
     fn apply_edit(&mut self, e: WorldEdit) {
         let cells = self.project.edit(e);
         self.remesh_cells(&cells);
@@ -3255,6 +3395,8 @@ impl eframe::App for CanteraApp {
         self.active_picker(&ctx);
         self.settings_window(&ctx);
         self.render_window(&ctx);
+        self.weather_window(&ctx);
+        self.stats_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);
