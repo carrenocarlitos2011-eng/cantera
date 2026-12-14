@@ -21,7 +21,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,6 +40,26 @@ struct Shared {
     edits: Mutex<Vec<(IVec3, BlockId)>>,
     wake: Wake,
     stop: AtomicBool,
+    /// Clients past hello and not yet gone.
+    clients: AtomicUsize,
+}
+
+/// Counts one client for as long as it lives, waking the window on both ends.
+struct Connected<'a>(&'a Shared);
+
+impl<'a> Connected<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.clients.fetch_add(1, Ordering::Relaxed);
+        (shared.wake)();
+        Connected(shared)
+    }
+}
+
+impl Drop for Connected<'_> {
+    fn drop(&mut self) {
+        self.0.clients.fetch_sub(1, Ordering::Relaxed);
+        (self.0.wake)();
+    }
 }
 
 pub struct Live {
@@ -115,6 +135,7 @@ fn serve(mut stream: TcpStream, shared: Arc<Shared>) -> io::Result<()> {
             return Ok(());
         }
     }
+    let _connected = Connected::new(&shared);
     // After hello the client may idle; poll so a closing window ends us.
     stream.set_read_timeout(Some(POLL))?;
     // What this client has already been told about the hand edits.
@@ -215,6 +236,7 @@ impl Live {
             edits: Mutex::new(Vec::new()),
             wake,
             stop: AtomicBool::new(false),
+            clients: AtomicUsize::new(0),
         });
         if let Some(path) = &info {
             if let Some(dir) = path.parent() {
@@ -264,6 +286,20 @@ impl Live {
     /// Tells the server what the hand edits are now, for clients asking.
     pub fn publish_edits(&self, edits: Vec<(IVec3, BlockId)>) {
         *self.shared.edits.lock().unwrap_or_else(|e| e.into_inner()) = edits;
+    }
+
+    /// Whether an agent has said hello and is still connected.
+    pub fn client_connected(&self) -> bool {
+        self.shared.clients.load(Ordering::Relaxed) > 0
+    }
+
+    /// How many hand edits a client asking would be told about.
+    pub fn pending_edits(&self) -> usize {
+        self.shared
+            .edits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 }
 
@@ -327,6 +363,26 @@ mod tests {
         assert_eq!(live.token().len(), 32);
         drop(live);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn client_connected_follows_hello_and_close() {
+        let (live, _dir) = start();
+        assert!(!live.client_connected());
+        let mut bad = connect(&live, "not-the-token");
+        assert_eq!(reply(&mut bad).0, b'E');
+        assert!(!live.client_connected());
+        let mut s = connect(&live, live.token());
+        assert_eq!(reply(&mut s).0, b'K');
+        assert!(live.client_connected());
+        drop(s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while live.client_connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!live.client_connected());
+        live.publish_edits(vec![(IVec3::ZERO, BlockId::parse("stone").unwrap())]);
+        assert_eq!(live.pending_edits(), 1);
     }
 
     #[test]

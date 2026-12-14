@@ -209,3 +209,46 @@ fn measure_reload_latency() {
         );
     }
 }
+
+#[test]
+fn console_run_shows_a_box() {
+    use cantera_gui::panels::agent::console_source;
+    use cantera_world::World;
+
+    let Some(interp) = test_python() else {
+        eprintln!("skipped: CANTERA_TEST_PYTHON not set");
+        return;
+    };
+    let tmp = tempfile::TempDir::new().unwrap();
+    let script = tmp.path().join("console.py");
+    std::fs::write(&script, console_source(r#"w.box((0,0,0),(1,1,1),"stone")"#)).unwrap();
+    let mut pool = Pool::new(Box::new(PythonSpawner {
+        interpreter: interp,
+    }));
+    let run = pool.run(RunRequest {
+        script,
+        args: Vec::new(),
+        mc_version: None,
+        known: Known::default(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        for ev in pool.poll() {
+            match ev {
+                PoolEvent::Result { run: r, delta, .. } if r == run => {
+                    let mut world = World::new();
+                    world.apply_delta(&delta).unwrap();
+                    assert_eq!(world.total_blocks(), 8);
+                    return;
+                }
+                PoolEvent::Failed { error, .. } => panic!("script failed: {error:?}"),
+                PoolEvent::Crashed {
+                    code, stderr_tail, ..
+                } => panic!("worker crashed ({code:?}): {stderr_tail}"),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for the console run");
+}

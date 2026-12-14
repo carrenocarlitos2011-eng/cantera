@@ -4,6 +4,9 @@
 use crate::frame_stats::FrameStats;
 use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
+use crate::panels::agent::{
+    console_path, console_source, link_state, link_text, AgentPanel, LinkState, GUIDE, MCP_CONFIG,
+};
 use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
@@ -228,6 +231,7 @@ pub struct CanteraApp {
     weather: WeatherDialog,
     stats: Option<Stats>,
     shape: Option<ShapeDialog>,
+    agent: AgentPanel,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -398,6 +402,7 @@ impl CanteraApp {
             weather: WeatherDialog::default(),
             stats: None,
             shape: None,
+            agent: AgentPanel::default(),
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -1598,6 +1603,10 @@ impl CanteraApp {
                 {
                     self.stats = self.project.world.as_ref().map(stats);
                 }
+                ui.separator();
+                if ui.button(ic(icon::ROBOT, s.agent)).clicked() {
+                    self.agent.open = true;
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The menu entry carries the shortcut; the button stays short.
@@ -2631,6 +2640,25 @@ impl CanteraApp {
             if self.jars.is_empty() && ui.link("Flat colors · Configure textures…").clicked() {
                 self.show_settings = true;
             }
+            let link = link_state(self.live.as_ref());
+            let color = match link {
+                LinkState::Connected => pal.accent,
+                LinkState::Waiting | LinkState::Off => pal.text_weak,
+            };
+            let text = format!(
+                "{} {}",
+                egui_phosphor::regular::ROBOT,
+                link_text(link, self.locale.strings())
+            );
+            if ui
+                .add(
+                    egui::Label::new(egui::RichText::new(text).small().color(color))
+                        .sense(egui::Sense::click()),
+                )
+                .clicked()
+            {
+                self.agent.open = !self.agent.open;
+            }
             let n = self.project.warnings.len() + self.project.notices.len();
             if n > 0 {
                 let chip = ui_kit::chip(
@@ -3155,6 +3183,121 @@ impl CanteraApp {
         }
     }
 
+    /// *Agent*: the link, the MCP config, the guide, the hand edits an
+    /// agent will be told about, and the console.
+    fn agent_window(&mut self, ctx: &egui::Context) {
+        if !self.agent.open {
+            return;
+        }
+        let s = self.locale.strings();
+        let link = link_state(self.live.as_ref());
+        let edits = self
+            .project
+            .world
+            .as_ref()
+            .map(EditedWorld::edits)
+            .unwrap_or_default();
+        let mut open = true;
+        let mut run = false;
+        let a = &mut self.agent;
+        egui::Window::new(s.agent)
+            .open(&mut open)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(link_text(link, s));
+                    if ui.button(s.agent_copy_mcp).clicked() {
+                        ui.ctx().copy_text(MCP_CONFIG.to_owned());
+                    }
+                    if ui.button(s.agent_guide).clicked() {
+                        a.guide_open = true;
+                    }
+                });
+                ui.separator();
+                ui.label(format!("{} ({})", s.agent_edits, edits.len()));
+                egui::ScrollArea::vertical()
+                    .id_salt("agent_edits")
+                    .max_height(120.0)
+                    .show(ui, |ui| {
+                        if edits.is_empty() {
+                            ui.weak(s.agent_no_edits);
+                        }
+                        for (p, b) in edits.iter().take(1000) {
+                            ui.monospace(format!("{} {} {} {}", p.x, p.y, p.z, b.name()));
+                        }
+                    });
+                ui.separator();
+                ui.label(s.console);
+                ui.add(
+                    egui::TextEdit::multiline(&mut a.code)
+                        .code_editor()
+                        .desired_rows(8)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("w.box((0, 0, 0), (4, 4, 4), \"stone\")"),
+                );
+                ui.horizontal(|ui| {
+                    run = ui.button(s.console_run).clicked();
+                    ui.checkbox(&mut a.reset, s.console_reset)
+                        .on_hover_text(s.console_reset_hint);
+                });
+            });
+        if !open {
+            self.agent.open = false;
+        }
+        if run {
+            self.run_console();
+        }
+    }
+
+    /// Writes the console's code as a script and runs it like an open one.
+    fn run_console(&mut self) {
+        let Some(path) = console_path() else {
+            self.project.error = Some("no home folder for the console script".into());
+            return;
+        };
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&path, console_source(&self.agent.code)));
+        if let Err(e) = written {
+            self.project.error = Some(format!("could not write {}: {e}", path.display()));
+            return;
+        }
+        let open = self
+            .script_session
+            .as_ref()
+            .is_some_and(|sess| sess.script == path);
+        if open && !self.agent.reset {
+            if let (Some(sess), Some(pool)) = (&mut self.script_session, &mut self.script_pool) {
+                sess.start_run(pool, None, Some(SystemTime::now()));
+                self.bottom_tab = BottomTab::Output;
+                self.bottom_open = true;
+                return;
+            }
+        }
+        if self.agent.reset {
+            let _ = std::fs::remove_file(ScriptSession::edits_path_for(&path));
+        }
+        self.open_script(path);
+    }
+
+    fn guide_window(&mut self, ctx: &egui::Context) {
+        if !self.agent.guide_open {
+            return;
+        }
+        let s = self.locale.strings();
+        let mut open = true;
+        egui::Window::new(s.agent_guide)
+            .open(&mut open)
+            .default_size([560.0, 480.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(egui::RichText::new(GUIDE).monospace());
+                });
+            });
+        self.agent.guide_open = open;
+    }
+
     fn stats_window(&mut self, ctx: &egui::Context) {
         let Some(st) = &self.stats else {
             return;
@@ -3573,6 +3716,8 @@ impl eframe::App for CanteraApp {
         self.weather_window(&ctx);
         self.stats_window(&ctx);
         self.shape_window(&ctx);
+        self.agent_window(&ctx);
+        self.guide_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);
