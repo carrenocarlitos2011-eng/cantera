@@ -704,6 +704,7 @@ version = "1.0.0"
 dependencies = [
  "bytemuck",
  "cantera-core",
+ "cantera-render",
  "cantera-world",
  "eframe",
  "egui-phosphor",

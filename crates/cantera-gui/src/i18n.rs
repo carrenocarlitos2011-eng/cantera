@@ -84,6 +84,15 @@ pub struct Strings {
     pub slice: &'static str,
     pub copy: &'static str,
     pub inspect_hint: &'static str,
+    pub save_picture: &'static str,
+    pub view_iso: &'static str,
+    pub view_top: &'static str,
+    pub view_side: &'static str,
+    pub view_camera: &'static str,
+    pub picture_size: &'static str,
+    pub picture_grid: &'static str,
+    pub picture_highlight: &'static str,
+    pub picture_saved: &'static str,
     pub tools: &'static str,
 }
 
@@ -144,6 +153,15 @@ pub static EN: Strings = Strings {
     slice: "Slice",
     copy: "Copy",
     inspect_hint: "Summary lists the blocks of the build (or the selection) by layer; Slice draws one plane as text.",
+    save_picture: "Save picture…",
+    view_iso: "Isometric",
+    view_top: "Top",
+    view_side: "Side",
+    view_camera: "Current view",
+    picture_size: "Size",
+    picture_grid: "Grid",
+    picture_highlight: "Circle check issues",
+    picture_saved: "Picture saved:",
     tools: "Tools",
 };
 
@@ -204,6 +222,15 @@ pub static ES: Strings = Strings {
     slice: "Corte",
     copy: "Copiar",
     inspect_hint: "Resumen lista los bloques de la construcción (o la selección) por capa; Corte dibuja un plano como texto.",
+    save_picture: "Guardar imagen…",
+    view_iso: "Isométrica",
+    view_top: "Planta",
+    view_side: "Lateral",
+    view_camera: "Vista actual",
+    picture_size: "Tamaño",
+    picture_grid: "Cuadrícula",
+    picture_highlight: "Marcar problemas de la revisión",
+    picture_saved: "Imagen guardada:",
     tools: "Herramientas",
 };
 
@@ -244,6 +271,15 @@ mod tests {
                 s.slice,
                 s.copy,
                 s.inspect_hint,
+                s.save_picture,
+                s.view_iso,
+                s.view_top,
+                s.view_side,
+                s.view_camera,
+                s.picture_size,
+                s.picture_grid,
+                s.picture_highlight,
+                s.picture_saved,
             ] {
                 assert!(!v.is_empty());
             }

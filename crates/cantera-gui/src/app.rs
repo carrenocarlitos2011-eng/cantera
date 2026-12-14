@@ -6,6 +6,7 @@ use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
+use crate::panels::render_dialog::{RenderDialog, ViewPick};
 use crate::project_file::{self, Source};
 use crate::script::{
     pool::{Pool, PythonSpawner},
@@ -37,6 +38,7 @@ use cantera_core::{
     format_count, python::find_python, version, BlockFaces, BlockTable, FillMode, ModelParams,
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
+use cantera_render::Side;
 use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
@@ -213,6 +215,11 @@ pub struct CanteraApp {
     check: CheckPanel,
     check_gen: u64,
     checking: bool,
+    picture: RenderDialog,
+    render_gen: u64,
+    rendering: bool,
+    /// One line in the status bar about the last finished action.
+    status_note: Option<String>,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -376,6 +383,10 @@ impl CanteraApp {
             check: CheckPanel::default(),
             check_gen: 0,
             checking: false,
+            picture: RenderDialog::default(),
+            render_gen: 0,
+            rendering: false,
+            status_note: None,
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -688,6 +699,11 @@ impl CanteraApp {
                     Ok(Output::TemplateSaved(_)) => {
                         self.exporting = false;
                     }
+                    Ok(Output::Rendered(path)) => {
+                        self.rendering = false;
+                        let s = self.locale.strings();
+                        self.status_note = Some(format!("{} {}", s.picture_saved, path.display()));
+                    }
                     Ok(Output::Checked(report)) => {
                         self.checking = false;
                         self.check.report = Some(report);
@@ -709,6 +725,9 @@ impl CanteraApp {
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
                             self.assets_failed(ctx, &e);
+                        } else if gen == self.render_gen {
+                            self.rendering = false;
+                            self.project.error = error_message(&e);
                         } else if gen == self.check_gen {
                             self.checking = false;
                             self.project.error = error_message(&e);
@@ -1510,6 +1529,15 @@ impl CanteraApp {
                 {
                     self.export_materials_dialog();
                 }
+                if ui
+                    .add_enabled(
+                        self.project.world.is_some() && !self.rendering,
+                        egui::Button::new(ic(icon::CAMERA, s.save_picture)),
+                    )
+                    .clicked()
+                {
+                    self.picture.open = true;
+                }
                 ui.separator();
                 if ui.button(ic(icon::GEAR, s.settings)).clicked() {
                     self.show_settings = true;
@@ -1719,6 +1747,116 @@ impl CanteraApp {
                 Err(e) => self.project.error = error_message(&e),
             }
         }
+    }
+
+    /// *Save picture…*: the views of the agents' `render` tool.
+    fn render_window(&mut self, ctx: &egui::Context) {
+        if !self.picture.open {
+            return;
+        }
+        let s = self.locale.strings();
+        let mut open = true;
+        let mut save = false;
+        let has_selection = self.selection.is_some();
+        let has_report = self.check.report.is_some();
+        egui::Window::new(s.save_picture.trim_end_matches('…'))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let d = &mut self.picture;
+                ui.horizontal_wrapped(|ui| {
+                    for (v, name) in [
+                        (ViewPick::Iso, s.view_iso),
+                        (ViewPick::Top, s.view_top),
+                        (ViewPick::Side, s.view_side),
+                        (ViewPick::Slice, s.slice),
+                        (ViewPick::Camera, s.view_camera),
+                    ] {
+                        ui.selectable_value(&mut d.view, v, name);
+                    }
+                });
+                match d.view {
+                    ViewPick::Iso => {
+                        ui.horizontal(|ui| {
+                            for (c, name) in ["NE", "SE", "SW", "NW"].into_iter().enumerate() {
+                                ui.selectable_value(&mut d.corner, c as u8, name);
+                            }
+                        });
+                    }
+                    ViewPick::Side => {
+                        ui.horizontal(|ui| {
+                            for (side, name) in [
+                                (Side::North, "N"),
+                                (Side::South, "S"),
+                                (Side::East, "E"),
+                                (Side::West, "W"),
+                            ] {
+                                ui.selectable_value(&mut d.side, side, name);
+                            }
+                        });
+                    }
+                    ViewPick::Slice => {
+                        ui.horizontal(|ui| {
+                            ui.label("y");
+                            ui.add(egui::DragValue::new(&mut d.slice_y));
+                        });
+                    }
+                    ViewPick::Top | ViewPick::Camera => {}
+                }
+                ui.horizontal(|ui| {
+                    ui.label(s.picture_size);
+                    ui.add(egui::DragValue::new(&mut d.size[0]).range(16..=8192));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut d.size[1]).range(16..=8192));
+                });
+                ui.checkbox(&mut d.grid, s.picture_grid);
+                ui.add_enabled(
+                    has_report,
+                    egui::Checkbox::new(&mut d.highlight, s.picture_highlight),
+                );
+                ui.add_enabled(
+                    has_selection,
+                    egui::Checkbox::new(&mut d.use_selection, s.only_selection),
+                );
+                ui.separator();
+                save = ui.button(s.save_picture).clicked();
+            });
+        self.picture.open = open && !save;
+        if save {
+            self.save_picture();
+        }
+    }
+
+    fn save_picture(&mut self) {
+        let Some(world) = self.project.world.clone() else {
+            return;
+        };
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name(format!("{}.png", self.project_stem()));
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        self.remember_dir(&path);
+        let region = self
+            .selection
+            .filter(|_| self.picture.use_selection)
+            .map(|sel| IBox::new(sel.min(), sel.max()));
+        let (opts, slice_y) =
+            self.picture
+                .options(&self.camera, region, self.check.report.as_ref());
+        self.render_gen = self.worker.submit(Job::Render {
+            world,
+            opts,
+            slice_y,
+            path,
+        });
+        self.rendering = true;
+        self.status_note = None;
     }
 
     fn project_stem(&self) -> String {
@@ -2453,6 +2591,11 @@ impl CanteraApp {
                         .text(text),
                 );
             }
+            if self.rendering {
+                ui.spinner();
+            } else if let Some(note) = &self.status_note {
+                ui.label(egui::RichText::new(note).small().color(pal.text_weak));
+            }
             if self.jars.is_empty() && ui.link("Flat colors · Configure textures…").clicked() {
                 self.show_settings = true;
             }
@@ -3111,6 +3254,7 @@ impl eframe::App for CanteraApp {
         self.replace_window(&ctx);
         self.active_picker(&ctx);
         self.settings_window(&ctx);
+        self.render_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);

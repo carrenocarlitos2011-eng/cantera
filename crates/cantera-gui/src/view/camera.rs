@@ -2,7 +2,7 @@
 
 use glam::{Mat4, UVec3, Vec2, Vec3};
 
-const FOV_Y: f32 = std::f32::consts::FRAC_PI_4;
+pub const FOV_Y: f32 = std::f32::consts::FRAC_PI_4;
 const ORBIT_SPEED: f32 = 0.01;
 const PAN_SPEED: f32 = 0.0015;
 const MIN_DISTANCE: f32 = 1.0;

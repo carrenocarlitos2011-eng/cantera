@@ -16,6 +16,7 @@ path = "src/lib.rs"
 [dependencies]
 cantera-core = { path = "../cantera-core" }
 cantera-world = { path = "../cantera-world" }
+cantera-render = { path = "../cantera-render" }
 eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",

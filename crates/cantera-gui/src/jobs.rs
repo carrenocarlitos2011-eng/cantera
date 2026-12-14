@@ -17,7 +17,7 @@ use cantera_world::{
 };
 use glam::Vec3;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -97,6 +97,14 @@ pub enum Job {
         mc: &'static McVersion,
         path: PathBuf,
     },
+    /// Draws what `world` shows to a PNG like the agents' `render` tool;
+    /// `slice_y` draws one layer from above instead.
+    Render {
+        world: EditedWorld,
+        opts: cantera_render::Options,
+        slice_y: Option<i32>,
+        path: PathBuf,
+    },
     /// Runs `World::check` over `region` of what `world` shows.
     Check {
         world: EditedWorld,
@@ -125,6 +133,7 @@ impl Job {
             | Job::SaveTemplate { .. } => 3,
             Job::SaveProject { .. } => 4,
             Job::Check { .. } => 5,
+            Job::Render { .. } => 6,
         }
     }
 }
@@ -159,6 +168,7 @@ pub enum Output {
     /// A selection was saved as a template; the project is untouched.
     TemplateSaved(PathBuf),
     Checked(CheckReport),
+    Rendered(PathBuf),
 }
 
 pub enum Event {
@@ -182,7 +192,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 6;
+const LANES: usize = 7;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -432,6 +442,15 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             region,
             opts,
         } => Ok(Output::Checked(world.materialize().check(region, &opts))),
+        Job::Render {
+            world,
+            opts,
+            slice_y,
+            path,
+        } => {
+            render_png(world.materialize(), &opts, slice_y, &path)?;
+            Ok(Output::Rendered(path))
+        }
     }
 }
 
@@ -603,6 +622,39 @@ impl<T> Debouncer<T> {
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
     }
+}
+
+fn render_png(
+    mut world: World,
+    opts: &cantera_render::Options,
+    slice_y: Option<i32>,
+    path: &Path,
+) -> Result<(), CanteraError> {
+    let bad = |e: cantera_render::RenderError| CanteraError::InvalidArgument(e.to_string());
+    let image = match slice_y {
+        Some(y) => {
+            let area = opts.region.or_else(|| world.bounds());
+            if let Some(a) = area.filter(|a| y < a.min.y || y > a.max.y) {
+                return Err(CanteraError::InvalidArgument(format!(
+                    "layer y={y} is outside the build (y {}..{})",
+                    a.min.y, a.max.y
+                )));
+            }
+            cantera_render::slice_image(
+                &world,
+                y,
+                opts.region,
+                opts.width,
+                opts.height,
+                opts.background,
+                opts.grid,
+                &opts.markers,
+            )
+            .map_err(bad)?
+        }
+        None => cantera_render::render(&mut world, opts).map_err(bad)?.image,
+    };
+    cantera_render::save_png(&image, path).map_err(bad)
 }
 
 #[cfg(test)]
@@ -1008,5 +1060,59 @@ mod tests {
         assert_ne!(got, first);
         assert!(matches!(result.unwrap(), Output::Checked(_)));
         assert!(w.wait(Duration::from_millis(200)).is_none());
+    }
+
+    fn render_job(world: &World, slice_y: Option<i32>, path: PathBuf) -> Job {
+        Job::Render {
+            world: EditedWorld::new(Arc::new(world.clone())),
+            opts: cantera_render::Options {
+                width: 64,
+                height: 48,
+                backend: cantera_render::Backend::Cpu,
+                ..Default::default()
+            },
+            slice_y,
+            path,
+        }
+    }
+
+    fn cube() -> World {
+        let mut w = World::new();
+        let stone = cantera_world::BlockId::parse("stone").unwrap();
+        for x in 0..4 {
+            for y in 0..4 {
+                for z in 0..4 {
+                    w.set(cantera_world::IVec3::new(x, y, z), stone);
+                }
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn render_job_writes_png() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cube.png");
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let gen = w.submit(render_job(&cube(), None, path.clone()));
+        let (got, result) = done(&mut w);
+        assert_eq!(got, gen);
+        assert!(matches!(result.unwrap(), Output::Rendered(p) if p == path));
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn render_slice_needs_layer_in_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        w.submit(render_job(&cube(), Some(2), dir.path().join("ok.png")));
+        assert!(done(&mut w).1.is_ok());
+        w.submit(render_job(&cube(), Some(40), dir.path().join("no.png")));
+        let Err(e) = done(&mut w).1 else {
+            panic!("a layer outside the build is an error");
+        };
+        let err = e.to_string();
+        assert!(err.contains("y=40"), "{err}");
     }
 }
