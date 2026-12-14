@@ -6,4 +6,5 @@ pub mod inspect;
 pub mod pattern;
 pub mod render_dialog;
 pub mod shapes;
+pub mod terrain;
 pub mod world_tools;

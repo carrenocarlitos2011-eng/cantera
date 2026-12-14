@@ -11,6 +11,7 @@ use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
 use crate::panels::shapes::{preview_box, shape_edit, ShapeDialog, ShapeKind};
+use crate::panels::terrain::{TerrainDialog, TerrainOp, TerrainTab};
 use crate::panels::world_tools::{
     connect_edit, stats, tools_enabled, weather_edit, Stats, WeatherDialog,
 };
@@ -232,6 +233,9 @@ pub struct CanteraApp {
     stats: Option<Stats>,
     shape: Option<ShapeDialog>,
     agent: AgentPanel,
+    terrain: Option<TerrainDialog>,
+    terrain_gen: u64,
+    shaping: bool,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -403,6 +407,9 @@ impl CanteraApp {
             stats: None,
             shape: None,
             agent: AgentPanel::default(),
+            terrain: None,
+            terrain_gen: 0,
+            shaping: false,
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -720,6 +727,10 @@ impl CanteraApp {
                         let s = self.locale.strings();
                         self.status_note = Some(format!("{} {}", s.picture_saved, path.display()));
                     }
+                    Ok(Output::Terrain { edit, revision }) => {
+                        self.shaping = false;
+                        self.terrain_done(ctx, edit, revision);
+                    }
                     Ok(Output::Checked(report)) => {
                         self.checking = false;
                         self.check.report = Some(report);
@@ -747,6 +758,11 @@ impl CanteraApp {
                         } else if gen == self.check_gen {
                             self.checking = false;
                             self.project.error = error_message(&e);
+                        } else if gen == self.terrain_gen {
+                            self.shaping = false;
+                            if let Some(d) = self.terrain.as_mut() {
+                                d.error = error_message(&e);
+                            }
                         } else if gen == self.colors_gen {
                             self.building_colors = false;
                             self.settings_error = error_message(&e);
@@ -1602,6 +1618,9 @@ impl CanteraApp {
                     .clicked()
                 {
                     self.stats = self.project.world.as_ref().map(stats);
+                }
+                if ui.button(ic(icon::MOUNTAINS, s.terrain)).clicked() {
+                    self.terrain.get_or_insert_with(TerrainDialog::default);
                 }
                 ui.separator();
                 if ui.button(ic(icon::ROBOT, s.agent)).clicked() {
@@ -3183,6 +3202,193 @@ impl CanteraApp {
         }
     }
 
+    /// *Terrain…*: generation runs on its own lane; the other tabs act on
+    /// the selection, or on the whole build without one.
+    fn terrain_window(&mut self, ctx: &egui::Context) {
+        let s = self.locale.strings();
+        let (danger, shaping, sel) = (self.pal().danger, self.shaping, self.selection);
+        let Some(d) = self.terrain.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new(s.terrain.trim_end_matches('…'))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (t, name) in [
+                        (TerrainTab::Generate, s.terrain_generate),
+                        (TerrainTab::Smooth, s.terrain_smooth),
+                        (TerrainTab::Erode, s.terrain_erode),
+                        (TerrainTab::Overlay, s.terrain_overlay),
+                    ] {
+                        ui.selectable_value(&mut d.tab, t, name);
+                    }
+                });
+                ui.separator();
+                let p = &mut d.params;
+                egui::Grid::new("terrain_params")
+                    .num_columns(2)
+                    .show(ui, |ui| match d.tab {
+                        TerrainTab::Generate => {
+                            ui.label(s.terrain_size);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut p.size[0]).range(1..=2048));
+                                ui.add(egui::DragValue::new(&mut p.size[1]).range(1..=2048));
+                            });
+                            ui.end_row();
+                            ui.label(s.terrain_origin);
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut p.origin.x).prefix("x "));
+                                ui.add(egui::DragValue::new(&mut p.origin.y).prefix("y "));
+                                ui.add(egui::DragValue::new(&mut p.origin.z).prefix("z "));
+                                if let Some(sel) = sel {
+                                    if ui.button(s.terrain_from_selection).clicked() {
+                                        let (lo, hi) = (sel.min(), sel.max());
+                                        p.origin = lo;
+                                        p.size =
+                                            [(hi.x - lo.x + 1) as u32, (hi.z - lo.z + 1) as u32];
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                            ui.label(s.seed);
+                            ui.add(egui::DragValue::new(&mut p.noise.seed));
+                            ui.end_row();
+                            ui.label(s.terrain_scale);
+                            ui.add(egui::DragValue::new(&mut p.noise.scale).range(1.0..=4096.0));
+                            ui.end_row();
+                            ui.label(s.terrain_octaves);
+                            ui.add(egui::DragValue::new(&mut p.noise.octaves).range(1..=10));
+                            ui.end_row();
+                            ui.label(s.terrain_base);
+                            ui.add(egui::DragValue::new(&mut p.base));
+                            ui.end_row();
+                            ui.label(s.terrain_amplitude);
+                            ui.add(egui::DragValue::new(&mut p.amplitude).range(0.0..=256.0));
+                            ui.end_row();
+                            for (label, name) in [
+                                (s.terrain_top, &mut p.top),
+                                (s.terrain_fill, &mut p.fill),
+                                (s.terrain_deep, &mut p.deep),
+                            ] {
+                                ui.label(label);
+                                ui.text_edit_singleline(name);
+                                ui.end_row();
+                            }
+                            ui.checkbox(&mut d.water, s.terrain_water);
+                            ui.add_enabled(d.water, egui::DragValue::new(&mut d.water_level));
+                            ui.end_row();
+                        }
+                        TerrainTab::Smooth => {
+                            ui.label(s.terrain_iterations);
+                            ui.add(egui::DragValue::new(&mut d.iterations).range(1..=50));
+                            ui.end_row();
+                        }
+                        TerrainTab::Erode => {
+                            ui.label(s.terrain_iterations);
+                            ui.add(egui::DragValue::new(&mut d.iterations).range(1..=50));
+                            ui.end_row();
+                            ui.label(s.terrain_talus);
+                            ui.add(
+                                egui::DragValue::new(&mut d.talus)
+                                    .range(0.1..=8.0)
+                                    .speed(0.05),
+                            );
+                            ui.end_row();
+                        }
+                        TerrainTab::Overlay => {
+                            ui.label(s.terrain_block);
+                            ui.text_edit_singleline(&mut d.block);
+                            ui.end_row();
+                            ui.label(s.terrain_depth);
+                            ui.add(egui::DragValue::new(&mut d.depth).range(1..=16));
+                            ui.end_row();
+                        }
+                    });
+                if d.tab != TerrainTab::Generate {
+                    ui.weak(s.terrain_region_hint);
+                }
+                if let Some(e) = &d.error {
+                    ui.colored_label(danger, e);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    apply = ui
+                        .add_enabled(!shaping, egui::Button::new(s.terrain_apply))
+                        .clicked();
+                    if shaping {
+                        ui.spinner();
+                        ui.weak(s.terrain_working);
+                    }
+                });
+            });
+        if !open {
+            self.terrain = None;
+            return;
+        }
+        if apply {
+            self.start_terrain();
+        }
+    }
+
+    fn start_terrain(&mut self) {
+        let Some(d) = self.terrain.as_mut() else {
+            return;
+        };
+        let op = d.op();
+        let world = self
+            .project
+            .world
+            .clone()
+            .unwrap_or_else(|| EditedWorld::new(Arc::new(World::new())));
+        let region = match &op {
+            TerrainOp::Generate(_) => Some(IBox::new(IVec3::ZERO, IVec3::ZERO)),
+            _ => world_ops::tool_region(self.selection, &world),
+        };
+        let Some(region) = region else {
+            d.error = Some(self.locale.strings().terrain_empty.into());
+            return;
+        };
+        d.error = None;
+        self.terrain_gen = self.worker.submit(Job::Terrain {
+            world,
+            region,
+            op,
+            revision: self.project.revision,
+        });
+        self.shaping = true;
+    }
+
+    /// Applies a finished terrain edit unless the build changed meanwhile;
+    /// generating into an empty window starts a world like the live link.
+    fn terrain_done(&mut self, ctx: &egui::Context, edit: WorldEdit, revision: u64) {
+        if revision != self.project.revision {
+            self.status_note = Some(self.locale.strings().terrain_stale.into());
+            return;
+        }
+        let first = self.project.world.is_none();
+        if first {
+            self.project.world = Some(EditedWorld::new(Arc::new(World::new())));
+            if self.project.mc.is_none() {
+                self.project.mc = Some(cantera_core::version::latest());
+            }
+            if self.project.table.is_none() {
+                if let Ok(t) = BlockTable::bundled() {
+                    self.project.table = Some(Arc::new(t));
+                }
+            }
+        }
+        self.apply_edit(edit);
+        self.request_textures();
+        self.rebuild_atlas(ctx);
+        if first {
+            self.camera = framing(self.project.world.as_ref());
+        }
+    }
+
     /// *Agent*: the link, the MCP config, the guide, the hand edits an
     /// agent will be told about, and the console.
     fn agent_window(&mut self, ctx: &egui::Context) {
@@ -3717,6 +3923,7 @@ impl eframe::App for CanteraApp {
         self.stats_window(&ctx);
         self.shape_window(&ctx);
         self.agent_window(&ctx);
+        self.terrain_window(&ctx);
         self.guide_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);

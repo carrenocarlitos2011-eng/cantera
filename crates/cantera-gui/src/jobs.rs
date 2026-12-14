@@ -111,6 +111,13 @@ pub enum Job {
         region: IBox,
         opts: CheckOptions,
     },
+    /// Shapes the land of what `world` shows; `revision` says which state.
+    Terrain {
+        world: EditedWorld,
+        region: IBox,
+        op: crate::panels::terrain::TerrainOp,
+        revision: u64,
+    },
     /// Writes a `.cantera` project.
     SaveProject {
         file: Box<ProjectFile>,
@@ -134,6 +141,7 @@ impl Job {
             Job::SaveProject { .. } => 4,
             Job::Check { .. } => 5,
             Job::Render { .. } => 6,
+            Job::Terrain { .. } => 7,
         }
     }
 }
@@ -169,6 +177,10 @@ pub enum Output {
     TemplateSaved(PathBuf),
     Checked(CheckReport),
     Rendered(PathBuf),
+    Terrain {
+        edit: cantera_world::WorldEdit,
+        revision: u64,
+    },
 }
 
 pub enum Event {
@@ -192,7 +204,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 7;
+const LANES: usize = 8;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -442,6 +454,15 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             region,
             opts,
         } => Ok(Output::Checked(world.materialize().check(region, &opts))),
+        Job::Terrain {
+            world,
+            region,
+            op,
+            revision,
+        } => Ok(Output::Terrain {
+            edit: crate::panels::terrain::terrain_edit(&world, region, &op)?,
+            revision,
+        }),
         Job::Render {
             world,
             opts,
