@@ -45,6 +45,20 @@ def test_example_fingerprint_is_the_same_in_another_process(name):
     assert other.stdout.strip() == build(name).fingerprint()
 
 
+@pytest.mark.parametrize("name", NAMES)
+def test_example_leaves_no_fence_wall_pane_or_bars_unconnected(name):
+    """In game a pane or fence keeps the connections its state names: an example
+    that never called connect() shows every glass pane as a lone post."""
+    assert build(name).connect() == 0
+
+
+def test_example_house_windows_join_their_wall():
+    pytest.importorskip("numpy")
+    house = __import__("casa").build()
+    assert "east=true" in str(house.get((2, 3, 0)))
+    assert "north=true" in str(house.get((0, 3, 3)))
+
+
 def test_castle_reuses_the_tower():
     castle, tower = build("castillo"), build("torre")
     assert castle.count("lightning_rod") >= 4 * tower.count("lightning_rod")

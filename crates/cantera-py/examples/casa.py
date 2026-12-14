@@ -60,6 +60,7 @@ def build(w=None, at=(0, 0, 0)):
     w.set((x0 + 1, y0 + 2, z0 + 1), "red_bed[facing=south,part=foot]")
     w.set((x0 + 1, y0 + 2, z0 + 2), "red_bed[facing=south,part=head]")
     w.set((x0 + 4, y0 + 3, z0 + 1), "wall_torch[facing=south]")
+    w.connect()  # panes, fences and bars show their neighbours
     return w
 
 

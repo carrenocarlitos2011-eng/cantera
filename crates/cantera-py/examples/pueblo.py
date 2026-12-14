@@ -56,6 +56,7 @@ def build(size=160, seed=3):
     spots = w.scatter(6, ((0, 0, 0), (size - 1, 255, size - 1)), seed=seed)
     spots = spots[free[spots[:, 0], spots[:, 2]]]
     w.paste_many(tree.copy(((-1, 0, -1), (5, 9, 5)), anchor=(2, 0, 2)), spots, rotate="random", seed=seed)
+    w.connect()  # panes, fences and bars show their neighbours
     return w
 
 

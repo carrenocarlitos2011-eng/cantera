@@ -81,6 +81,7 @@ def build(size=SIZE, seed=7):
     lamp.set((0, 4, 0), "lantern")
     lamps = np.array([[p.min[0] - 1, ground[p.min[0] - 1, p.min[1] - 1] + 1, p.min[1] - 1] for p in parcels])
     w.paste_many(lamp.copy(((0, 0, 0), (0, 4, 0))), lamps)
+    w.connect()  # panes, fences and bars show their neighbours
     return w
 
 

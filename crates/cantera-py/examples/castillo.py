@@ -59,6 +59,7 @@ def build():
 
     # A gravel path from the gate to the keep's door.
     w.box((-1, -1, kd - 6), (1, -1, HALF + 6), "gravel")
+    w.connect()  # panes, fences and bars show their neighbours
     return w
 
 
