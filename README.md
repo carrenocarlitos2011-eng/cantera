@@ -26,6 +26,13 @@ Convert **glTF/GLB**, **OBJ** (with `.mtl` & textures), and **STL** meshes — o
 2. **Desktop 3D App (`cantera-gui`)** — Interactive 3D preview & voxel editor with live palette/size controls, brush/mirror/selection tools, and real Minecraft texture rendering from your local client jar.
 3. **Python & AI-Agent SDK (`cantera-py`)** — High-performance Rust-backed Python API (`import cantera`) for generating massive worlds, terrain, templates, and letting AI agents **build → render → check → fix** structures autonomously via `cantera.guide()`, an MCP server (`python -m cantera.mcp`), and the `cantera-build` skill.
 
+The desktop app can check builds and mark issues, inspect summaries and text
+slices, and save PNG views. Its tools also include shapes and mixed block
+patterns and sweeps, connecting and weathering blocks, terrain generation and editing,
+roads, template paste and scatter, and signs, containers and banners. The Agent panel shows the live link,
+the agent guide and pending hand edits, and offers a Python console. World
+edits made with these tools can be undone and redone.
+
 ```sh
 cantera convert house.glb -o house.litematic --height 120
 ```

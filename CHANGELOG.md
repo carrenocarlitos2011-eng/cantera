@@ -6,6 +6,22 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## GUI agent tools (2026-12-13)
+
+- Added build checks with issue markers, inspection and text slices, and PNG
+  rendering from preset views or the current camera.
+- Added connect, weather, statistics, shapes and mixed patterns, terrain
+  tools, roads, and template paste and scatter to the desktop app.
+- Added an Agent panel with live-link status, guide, pending hand edits and a
+  Python console. World-changing tools use the undo/redo history.
+- Added sign, chest, barrel and banner editors, with undo/redo and block-entity
+  persistence in projects and script edit sidecars. Projects in formats 1 and 2
+  remain readable.
+- Block entities now survive schematic import and script/live-link updates;
+  update the GUI and Python package together for the extended delta protocol.
+- Added curve sweeps, memory compaction, and paste at explicit positions with
+  per-position or seeded random turns and seeded random mirrors.
+
 ## Pending items and improvements (2026-12-13)
 
 Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.

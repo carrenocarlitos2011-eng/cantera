@@ -1,7 +1,7 @@
 # Funciones de los agentes en la GUI: lo hecho y lo que falta
 
 Estado a 2026-12-13. Plan: `docs/superpowers/plans/2026-12-13-gui-funciones-agentes.md`.
-Todo está en `main`, con un commit por tarea y sin push.
+Los commits están en `main` y no se han enviado con push. El cierre de la validación manual queda a cargo de ian.
 
 ## Resumen
 
@@ -17,9 +17,9 @@ Todo está en `main`, con un commit por tarea y sin push.
 | — | Arreglo: el agente cuenta como conectado antes de que se responda a su saludo | `1b388bb` | Hecha |
 | T7 | Terreno: generar, suavizar, erosionar, capa superior y agua | `a10a8ff` | Hecha |
 | T8 | Caminos (A*), pegar plantillas y dispersar copias | `e040c45` | Hecha |
-| T10 | Entidades de bloque: cartel, cofre, barril y estandarte | — | **Falta** |
-| T11 | Documentación (README, CHANGELOG, AGENTS.md) y cierre | — | **Falta** |
-| Final | Revisión de toda la rama | — | **Falta** |
+| T10 | Entidades de bloque: cartel, cofre, barril y estandarte | `a79b158` | Implementada; pendiente de validación manual |
+| T11 | Documentación (README, CHANGELOG, AGENTS.md) y cierre | — | Hecha; falta la validación manual |
+| Final | Revisión y validación | — | Pruebas automáticas terminadas; falta validación manual |
 
 Comprobaciones tras T8:
 - `cargo fmt --all --check` y `cargo clippy --workspace --all-targets -- -D warnings` pasan sin avisos.
@@ -140,45 +140,32 @@ Comprobaciones tras T8:
 
 Los caminos y el pegado corren en segundo plano, en el mismo carril que el terreno.
 
-## Lo que falta
+## Cierre y validación pendiente
 
 ### 1. T10 — Entidades de bloque (la tarea más grande)
 
-- `EditedWorld` todavía no guarda entidades de bloque. Hay que hacer esto:
-  - añadir una capa de entidades y `WorldChange::Entity { pos, before, after }`, incluida en `materialize`;
-  - añadir `EditedWorld::plan_entity(pos, block, nbt)` para poner el bloque y su entidad en un solo edit;
-  - guardar y cargar las entidades en `.cantera` con una versión de formato nueva, sin romper la lectura de `testdata/v1.cantera`;
-  - crear las ventanas de la GUI con una selección de 1 celda:
-    - *Cartel…*: 4 líneas, brillo y color;
-    - *Cofre…* y *Barril…*: objeto, cantidad y ranura;
-    - *Estandarte…*: color y patrones.
-- Tests previstos:
-  - `entity_edit_undo_removes_entity`;
-  - `materialize_keeps_entities`;
-  - `sign_line_too_long_is_error`;
-  - `v1_project_still_opens`.
+- La capa de entidades participa en deshacer, rehacer, materialización, pegado y reemplazo de bloques.
+- Los diálogos para una celda editan carteles, cofres, barriles y estandartes. El formato `.cantera` 3 y el formato 2 de las ediciones de scripts conservan NBT; se siguen leyendo proyectos 1 y 2 y ediciones 1.
+- Los schematics abiertos y los deltas de scripts y del enlace en vivo conservan entidades. El intercambio nuevo necesita versiones actualizadas tanto de la GUI como de Python.
+- Hay pruebas de ida y vuelta, exportación, deshacer, validación de carteles y transmisión por el proceso Python real.
 
 ### 2. T11 — Documentación y cierre
 
-- Añadir al `README.md` una sección con las herramientas nuevas de la GUI.
-- Añadir las entradas al `CHANGELOG.md`.
-- Añadir una línea a `crates/cantera-py/python/cantera/AGENTS.md`: lo que hace el agente también lo puede hacer la persona en la GUI, y `user_edits` se lo reporta.
-- Marcar como hecha cada fila de la tabla de inventario del plan.
+- Hecho: describir en `README.md` y `CHANGELOG.md` las herramientas de la GUI ya implementadas.
+- Hecho: indicar en `crates/cantera-py/python/cantera/AGENTS.md` que la GUI ofrece herramientas del agente y que `user_edits` muestra las ediciones pendientes.
+- Hecho: actualizar el inventario del plan y dejar explícita la validación manual pendiente.
 
 ### 3. Revisión final de toda la rama
 
-- Una revisión del código desde `3d8eef5` hasta el final, con el modelo más capaz.
-- Después, una sola tanda de arreglos (cada uno con un test que falle primero) y la lista de detalles menores aplazados.
+- Revisión desde `3d8eef5`: se encontraron y corrigieron la pérdida de entidades al abrir schematics, la omisión de entidades en deltas de scripts y enlace, y la pérdida de NBT al cambiar el bloque propietario en una operación.
+- Se añadieron pruebas para esos recorridos. Pasaron `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, las pruebas del proceso Python real y las 349 pruebas de Python con la extensión optimizada.
+- Queda la validación manual de la GUI por ian; el benchmark de latencia y `big_world` siguen ignorados por sus propias pruebas.
 
-### 4. Funciones de agente que aún no tienen botón
+### 4. Funciones añadidas después de T1–T9
 
-Están en el inventario del plan pero no se hicieron en T1–T9:
-
-| Función | Nota |
-|---|---|
-| `sweep` | Las formas de T6 no incluyen el barrido a lo largo de una curva. |
-| `compact` | T5 añadió conectar, envejecer y estadísticas, pero no compactar. |
-| `paste_many` igual al de Python | La GUI dispersa con su propio generador. La misma semilla da otros giros que en Python. |
+- `sweep`: puntos, radio, tipo de curva y separación en *Forma*.
+- `compact`: compactación de memoria desde *Herramientas*.
+- `paste_many`: posiciones explícitas, giros fijos, por posición o aleatorios, y espejos X, Z, XZ o aleatorios con la secuencia de Python.
 
 ### 5. Pruebas a mano pendientes (las hace ian)
 
@@ -206,6 +193,8 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
 - **Dispersar:**
   - la misma semilla repite el resultado;
   - el número de copias respeta el máximo.
+- **Entidades:** crear un cartel, cofre, barril y estandarte; deshacer y rehacer; guardar y reabrir el proyecto, exportar y comprobar los datos en el juego. Abrir también un schematic con un cartel existente.
+- **Barrido y pegado múltiple:** construir una curva, probar los tipos y deshacer; pegar una plantilla en varias posiciones con giros y espejos.
 - **T2–T6** (de los puntos de control anteriores): revisar con marcas, inspeccionar, guardar imagen, herramientas y formas.
 
 ### 6. Limitaciones conocidas (decisiones tomadas, por si se quieren cambiar)
@@ -223,5 +212,5 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
   - El tejado no usa el editor de patrón; tiene sus propios campos de escalera, losa y extremos.
   - Los bloques del terreno son nombres sueltos, no mezclas `mix`.
 - **Pegar:**
-  - El espejo solo ofrece X y Z.
   - El punto de pegado es la celda pegada a la cara donde haces clic.
+- **Enlace:** `user_edits` informa de la posición y el bloque de una entidad editada, pero no incluye su NBT. El protocolo actualizado envía una instantánea completa de entidades en cada delta.

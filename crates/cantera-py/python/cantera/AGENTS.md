@@ -165,6 +165,11 @@ do not exist in that version are reported by `check()` and warned on save.
 
 ## Hand edits from the GUI
 
+The GUI also provides many of the agent's build and inspection tools; use
+`user_edits` to see the person's pending block edits before rebuilding.
+Entity-only edits are reported by position and block; their NBT contents are
+not included in `user_edits`.
+
 Blocks placed or removed by hand in `cantera-gui` are kept next to the script
 as `<script>.edits.json` and laid over every run. To build the same thing
 without the GUI, apply them after building:

@@ -12,22 +12,20 @@
 
 ## Inventario: qué tienen los agentes y qué falta en la GUI
 
-| Función de agente | En la GUI hoy | Tarea |
+| Función de agente | En la GUI | Tarea |
 |---|---|---|
-| `build` (MCP) / script Python | Solo abrir un `.py` con `build()` | T9 (consola) |
-| `check` (+`gameplay`, `floating`, `limit`, `region`) | Solo pestaña *Checks* de scripts, sin opciones | T2 |
-| `render(highlight_issues=True)` | No (no hay marcas en el visor) | T2 (visor), T4 (PNG) |
-| `render` a PNG (iso/top/side/slice, grid, size, region) | No | T4 |
-| `describe` | No | T3 |
-| `slice_text` | No | T3 |
-| `save` `.litematic/.schem/.mcstructure`, mundo, partes, `.nbt`, materiales | Sí | — |
-| `live_status`, `user_edits` | Implícito (no visible) | T9 |
-| `guide` | No | T9 |
-| `connect`, `weather`, `compact`, `fingerprint`/`stats` | No | T5 |
-| `box/sphere/cylinder/dome/torus/roof/arch/sweep`, `mix` | Solo fill/clear/hollow/replace de selección | T6 |
-| `terrain`, `smooth`, `erode`, `fill_air`, `overlay` | No | T7 |
-| `road` (A*), `scatter` + `paste_many`, `paste(rotate, mirror)` | Solo *Guardar plantilla* | T8 |
-| `sign`, `chest`, `barrel`, `banner` | No (EditedWorld no guarda entidades) | T10 |
+| `build` (MCP) / script Python | Hecho: consola y scripts | T9 |
+| `check` (+`gameplay`, `floating`, `limit`, `region`) | Hecho | T2 |
+| `render(highlight_issues=True)` | Hecho: marcas en visor y PNG | T2, T4 |
+| `render` a PNG (iso/top/side/slice, grid, size, region) | Hecho | T4 |
+| `describe`, `slice_text` | Hecho | T3 |
+| `save` `.litematic/.schem/.mcstructure`, mundo, partes, `.nbt`, materiales | Hecho | — |
+| `live_status`, `user_edits`, `guide` | Hecho; `user_edits` no incluye NBT | T9 |
+| `connect`, `weather`, `compact`, `fingerprint`/`stats` | Hecho | T5 |
+| `box/sphere/cylinder/dome/torus/roof/arch/sweep`, `mix` | Hecho | T6 |
+| `terrain`, `smooth`, `erode`, `fill_air`, `overlay` | Hecho | T7 |
+| `road` (A*), `scatter` + `paste_many`, `paste(rotate, mirror)` | Hecho | T8 |
+| `sign`, `chest`, `barrel`, `banner` | Implementado; pruebas manuales pendientes | T10 |
 
 ## Global Constraints
 
@@ -223,8 +221,8 @@
 
 **Files:**
 - Modify: `README.md` (sección del GUI: lista de nuevas herramientas), `CHANGELOG.md`, `crates/cantera-py/python/cantera/AGENTS.md` (una línea: lo que el agente hace también lo puede hacer la persona en el GUI, y `user_edits` lo reporta)
-- [ ] **Paso 1:** actualizar la tabla de inventario de este plan marcando cada fila hecha.
-- [ ] **Paso 2:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` → todo verde.
+- [x] **Paso 1:** actualizar la tabla de inventario de este plan marcando cada fila hecha.
+- [x] **Paso 2:** `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` → todo verde.
 - [ ] **Paso 3:** commit `docs: document the agent tools now available in the GUI`.
 
 ## Orden recomendado
