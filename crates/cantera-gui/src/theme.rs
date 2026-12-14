@@ -190,7 +190,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
         style.text_styles = [
             (
                 TextStyle::Heading,
-                FontId::new(15.0, FontFamily::Proportional),
+                FontId::new(16.0, FontFamily::Name(SEMIBOLD.into())),
             ),
             (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
             (

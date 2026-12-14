@@ -95,7 +95,8 @@ Cualquier color nuevo o cambiado tiene que seguir pasando ese test.
 ## Tipografía
 
 - **Inter** Regular para todo el texto e Inter SemiBold para títulos de
-  sección (familia `SEMIBOLD`). Van incrustadas desde `assets/fonts/`.
+  sección y para el estilo Heading (títulos de panel y de ventana, familia
+  `SEMIBOLD`). Van incrustadas desde `assets/fonts/`.
 - **Phosphor** (Regular) para los iconos, en la familia `ICONS`, que pone
   Phosphor antes que Inter. Hace falta porque Inter tiene glifos propios en
   el área de uso privado que tapan los de Phosphor (por ejemplo, la flecha de
@@ -104,7 +105,7 @@ Cualquier color nuevo o cambiado tiene que seguir pasando ese test.
 
 | Estilo | Tamaño |
 |---|---|
-| Heading | 15 |
+| Heading | 16 (SemiBold) |
 | Body | 13.5 |
 | Button | 13.5 |
 | Small | 11.5 |
@@ -120,7 +121,8 @@ Cualquier color nuevo o cambiado tiene que seguir pasando ese test.
 | `item_spacing` | 8 × 6 |
 | `button_padding` | 10 × 5 |
 | Botón de icono | 32 × 32 px |
-| Fila de Materials | muestra de 20 px |
+| Fila de Materials | 30 px de alto, muestra de 20 px con borde |
+| Margen de los paneles laterales | 12 × 10 (ancho mínimo 210) |
 | Sombra de tarjetas flotantes | desplazada 2 px, desenfoque 8, negro al 24 % |
 
 ## Componentes (`ui_kit.rs`)
@@ -143,10 +145,12 @@ Cualquier color nuevo o cambiado tiene que seguir pasando ese test.
 - **Panel izquierdo, Conversion:** secciones colapsables Model, Size &
   orientation, Fill, Blocks y Minecraft version.
 - **Panel derecho, Materials:** botón de copiar, buscador con icono, tarjeta
-  del material seleccionado y la lista. Cada fila es muestra + nombre, con el
-  contador debajo; los nombres largos bajan de línea y el nombre completo sale
-  al pasar el puntero. La lista ocupa el ancho del panel y se desplaza, así
-  que el panel se puede angostar todo lo que se quiera.
+  del material seleccionado y la lista. Cada fila, entera clicable, es
+  muestra + nombre + contador a la derecha, con una barra fina (riel tenue y
+  relleno naranja) que mide cuánto se usa el bloque frente al más usado. Los
+  nombres largos se cortan con "…" y el id completo sale al pasar el puntero.
+  Las filas tienen altura fija, así que la lista usa `show_rows` y solo
+  dibuja las visibles, por larga que sea la paleta.
 - **Visor:** degradado de fondo y, encima, tarjetas flotantes:
   - la barra de herramientas vertical arriba a la izquierda (Orbit, Place,
     Remove, Paint, Eyedropper, Select y la muestra del bloque activo);

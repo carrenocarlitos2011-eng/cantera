@@ -2309,16 +2309,20 @@ impl CanteraApp {
             ui.weak(format!("{} of {} blocks", rows.len(), counts.len()));
         }
         let mut clicked = None;
+        let most = counts.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
+        ui.spacing_mut().item_spacing.y = 2.0;
         // Fill the panel instead of sizing it, so the panel's edge sets the width.
+        // Rows have one height, so only the ones on screen are laid out.
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for (id, n) in rows {
+            .show_rows(ui, MATERIAL_ROW, rows.len(), |ui, range| {
+                for (id, n) in &rows[range] {
                     let selected = self.selected.as_deref() == Some(id.as_str());
-                    let name = material_row(ui, id, *n, selected, |ui, rect| {
+                    let share = *n as f32 / most as f32;
+                    let row = material_row(ui, &pal, id, *n, share, selected, |ui, rect| {
                         self.paint_swatch(ui, rect, id)
                     });
-                    if name.clicked() {
+                    if row.clicked() {
                         clicked = Some(id.clone());
                     }
                 }
@@ -2452,13 +2456,17 @@ impl CanteraApp {
 
         egui::Panel::bottom("bottom_panel")
             .resizable(self.bottom_open)
-            .default_size(if self.bottom_open { 180.0 } else { 28.0 })
+            .default_size(if self.bottom_open { 150.0 } else { 28.0 })
             .show(ui, |ui| {
                 let sess = self.script_session.as_ref();
                 let issues = sess.map(|s| s.all_issues()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    let toggle = if self.bottom_open { "▾" } else { "▸" };
-                    if ui.small_button(toggle).clicked() {
+                    let toggle = if self.bottom_open {
+                        egui_phosphor::regular::CARET_DOWN
+                    } else {
+                        egui_phosphor::regular::CARET_RIGHT
+                    };
+                    if ui.small_button(ui_kit::icon(toggle)).clicked() {
                         self.bottom_open = !self.bottom_open;
                     }
                     let mut tab = |ui: &mut egui::Ui, t: BottomTab, label: String| {
@@ -4495,14 +4503,21 @@ impl eframe::App for CanteraApp {
         if self.script_session.is_some() || self.project.world.is_some() {
             self.bottom_panel(ui);
         }
+        // Side panels get more air than egui's 8×2 default.
+        let side =
+            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(12, 10));
         egui::Panel::left("conversion")
+            .frame(side)
             .resizable(true)
+            .min_size(210.0)
             .default_size(260.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.conversion_panel(ui))
             });
         egui::Panel::right("materials")
+            .frame(side)
             .resizable(true)
+            .min_size(210.0)
             .default_size(260.0)
             .show(ui, |ui| self.materials_panel(ui));
         egui::CentralPanel::default()
@@ -4561,28 +4576,79 @@ fn pill_span(rect: Rect) -> Rect {
     Rect::from_min_max(min, max.max(min))
 }
 
-/// One Materials row: swatch, then the name (wrapping down, never widening
-/// the panel) with the count under it. Returns the name's response.
+/// Height of a Materials row, fixed so the list can skip off-screen rows.
+const MATERIAL_ROW: f32 = 30.0;
+
+/// One Materials row across the panel: swatch, the name (cut short with
+/// "…", never widening the panel), the count on the right and a thin bar
+/// with the block's `share` of the most used one. The whole row clicks.
 fn material_row(
     ui: &mut egui::Ui,
+    pal: &Palette,
     id: &str,
     count: u64,
+    share: f32,
     selected: bool,
     swatch: impl FnOnce(&mut egui::Ui, Rect),
 ) -> egui::Response {
-    ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-        swatch(ui, rect);
-        ui.vertical(|ui| {
-            let name = ui
-                .add(egui::Button::selectable(selected, short_id(id)).wrap())
-                .on_hover_text(id);
-            ui.weak(format_count(count));
-            name
-        })
-        .inner
-    })
-    .inner
+    let size = egui::vec2(ui.available_width(), MATERIAL_ROW);
+    let (rect, row) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return row;
+    }
+    let painter = ui.painter().clone();
+    let fill = if selected {
+        Some(pal.accent.gamma_multiply(0.22))
+    } else if row.hovered() {
+        Some(pal.widget)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, 6, fill);
+    }
+    let sw = Rect::from_center_size(
+        egui::pos2(rect.left() + 16.0, rect.center().y),
+        egui::vec2(20.0, 20.0),
+    );
+    swatch(ui, sw);
+    painter.rect_stroke(sw, 3, (1.0, pal.border), egui::StrokeKind::Outside);
+
+    let style = ui.style();
+    let small = egui::TextStyle::Small.resolve(style);
+    let body = egui::TextStyle::Body.resolve(style);
+    let right = rect.right() - 8.0;
+    let n = painter.text(
+        egui::pos2(right, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        format_count(count),
+        small,
+        pal.text_weak,
+    );
+    let left = sw.right() + 10.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(short_id(id).to_owned(), body, pal.text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((n.left() - 8.0 - left).max(0.0));
+    let name = painter.layout_job(job);
+    painter.galley(
+        egui::pos2(left, rect.center().y - name.size().y / 2.0),
+        name,
+        pal.text,
+    );
+    // A meter, not an underline: faint track, then the share in orange.
+    let track = Rect::from_min_max(
+        egui::pos2(left, rect.bottom() - 4.0),
+        egui::pos2(right, rect.bottom() - 2.0),
+    );
+    painter.rect_filled(track, 1, pal.widget);
+    let mut bar = track;
+    bar.set_width(track.width() * share.clamp(0.0, 1.0));
+    painter.rect_filled(
+        bar,
+        1,
+        pal.accent.gamma_multiply(if selected { 0.9 } else { 0.5 }),
+    );
+    row.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(id)
 }
 
 fn tool_icon(tool: Tool) -> &'static str {
@@ -4687,14 +4753,15 @@ fn paint_box_outline(
 mod tests {
     #[test]
     fn material_row_fits_a_narrow_panel() {
-        // Long names wrap down instead of widening the Materials panel.
+        // Long names are cut short instead of widening the Materials panel.
         let ctx = egui::Context::default();
         let id = "minecraft:polished_blackstone_brick_stairs[facing=north,half=top]";
         let mut width = 0.0;
+        let pal = crate::theme::ThemeMode::Dark.palette();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 400.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                super::material_row(ui, id, 123_456, false, |_, _| {});
+                super::material_row(ui, &pal, id, 123_456, 0.5, false, |_, _| {});
                 width = ui.min_rect().width();
             });
         });
