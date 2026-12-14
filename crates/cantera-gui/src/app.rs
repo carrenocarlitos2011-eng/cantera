@@ -5,6 +5,7 @@ use crate::frame_stats::FrameStats;
 use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::panels::check::CheckPanel;
+use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::project_file::{self, Source};
 use crate::script::{
     pool::{Pool, PythonSpawner},
@@ -36,7 +37,7 @@ use cantera_core::{
     format_count, python::find_python, version, BlockFaces, BlockTable, FillMode, ModelParams,
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
-use cantera_world::{BlockId, EditedWorld, Issue, World, WorldEdit};
+use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
@@ -72,6 +73,7 @@ enum BottomTab {
     Errors,
     Checks,
     Review,
+    Inspect,
 }
 
 impl BottomTab {
@@ -211,6 +213,9 @@ pub struct CanteraApp {
     check: CheckPanel,
     check_gen: u64,
     checking: bool,
+    inspect: InspectPanel,
+    /// Cell under the cursor the last time the pointer was on the build.
+    last_hover: Option<IVec3>,
     script_first_frame: bool,
     /// The local server `cantera.mcp` connects to; `None` when it could
     /// not start.
@@ -371,6 +376,8 @@ impl CanteraApp {
             check: CheckPanel::default(),
             check_gen: 0,
             checking: false,
+            inspect: InspectPanel::default(),
+            last_hover: None,
             script_first_frame: false,
             live: start_live(&cc.egui_ctx),
             live_edits_rev: None,
@@ -2157,6 +2164,7 @@ impl CanteraApp {
         let mut cancel_clicked = false;
         let mut reload_clicked = false;
         let mut run_check = false;
+        let mut inspect: Option<InspectPick> = None;
         let mut focus_pos: Option<IVec3> = None;
         let pal = self.pal();
         let s = self.locale.strings();
@@ -2165,6 +2173,12 @@ impl CanteraApp {
         }
         let has_selection = self.selection.is_some();
         let outdated = self.check.report.is_some() && self.check.revision != self.project.revision;
+        // The slice starts at the selection's center, else the cell last under
+        // the cursor.
+        let slice_default = self
+            .selection
+            .map(|sel| (sel.min() + sel.max()) / 2)
+            .or(self.last_hover);
 
         egui::Panel::bottom("bottom_panel")
             .resizable(self.bottom_open)
@@ -2197,6 +2211,7 @@ impl CanteraApp {
                         None => s.review.to_string(),
                     };
                     tab(ui, BottomTab::Review, review);
+                    tab(ui, BottomTab::Inspect, s.inspect.to_string());
                     if let Some(sess) = sess {
                         ui.separator();
                         if let Some(started) = sess.run_started {
@@ -2252,6 +2267,32 @@ impl CanteraApp {
                             }
                         });
                     }
+                }
+                if self.bottom_tab == BottomTab::Inspect {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(s.summary).clicked() {
+                            inspect = Some(InspectPick::Describe);
+                        }
+                        ui.separator();
+                        let p = &mut self.inspect;
+                        for (a, name) in [
+                            (SliceAxisPick::Y, "y"),
+                            (SliceAxisPick::X, "x"),
+                            (SliceAxisPick::Z, "z"),
+                        ] {
+                            if ui.selectable_label(p.axis == a, name).clicked() && p.axis != a {
+                                p.axis = a;
+                                p.value = slice_default.map_or(0, |c| a.of(c));
+                            }
+                        }
+                        ui.add(egui::DragValue::new(&mut p.value));
+                        if ui.button(s.slice).clicked() {
+                            inspect = Some(InspectPick::Slice(p.axis.at(p.value)));
+                        }
+                        if !p.text.is_empty() && ui.button(s.copy).clicked() {
+                            ui.ctx().copy_text(p.text.clone());
+                        }
+                    });
                 }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
@@ -2319,6 +2360,17 @@ impl CanteraApp {
                                 focus_pos = issue_list(ui, &r.issues, &pal);
                             }
                         },
+                        (BottomTab::Inspect, _) => {
+                            let p = &self.inspect;
+                            let text = egui::RichText::new(&p.text).monospace();
+                            if p.text.is_empty() {
+                                ui.weak(s.inspect_hint);
+                            } else if p.is_error {
+                                ui.colored_label(pal.warning, text);
+                            } else {
+                                ui.label(text);
+                            }
+                        }
                         _ => {}
                     });
             });
@@ -2335,6 +2387,15 @@ impl CanteraApp {
         }
         if run_check {
             self.start_check();
+        }
+        if let (Some(pick), Some(world)) = (inspect, &self.project.world) {
+            let region = self.selection.map(|sel| IBox::new(sel.min(), sel.max()));
+            let (text, is_error) = match inspect_text(&world.materialize(), pick, region) {
+                Ok(t) => (t, false),
+                Err(e) => (e, true),
+            };
+            self.inspect.text = text;
+            self.inspect.is_error = is_error;
         }
         if let Some(pos) = focus_pos {
             self.camera.target = pos.as_vec3() + Vec3::splat(0.5);
@@ -2733,6 +2794,9 @@ impl CanteraApp {
             let world = self.project.world.as_ref()?;
             pick(world, world.bounds()?, origin, dir)
         });
+        if let Some(hit) = hover {
+            self.last_hover = Some(hit.cell);
+        }
         if response.clicked() && self.tool != Tool::Orbit {
             if let Some(hit) = hover {
                 self.use_tool(hit);

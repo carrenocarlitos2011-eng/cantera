@@ -79,6 +79,11 @@ pub struct Strings {
     pub no_issues: &'static str,
     pub check_hint: &'static str,
     pub check_outdated: &'static str,
+    pub inspect: &'static str,
+    pub summary: &'static str,
+    pub slice: &'static str,
+    pub copy: &'static str,
+    pub inspect_hint: &'static str,
     pub tools: &'static str,
 }
 
@@ -134,6 +139,11 @@ pub static EN: Strings = Strings {
     no_issues: "Nothing found.",
     check_hint: "Run a check to find unsupported blocks, loose fluids, broken doors and more.",
     check_outdated: "(the build changed since)",
+    inspect: "Inspect",
+    summary: "Summary",
+    slice: "Slice",
+    copy: "Copy",
+    inspect_hint: "Summary lists the blocks of the build (or the selection) by layer; Slice draws one plane as text.",
     tools: "Tools",
 };
 
@@ -189,6 +199,11 @@ pub static ES: Strings = Strings {
     no_issues: "Sin problemas.",
     check_hint: "Revisa para encontrar bloques sin soporte, fluidos sueltos, puertas rotas y más.",
     check_outdated: "(la construcción cambió desde entonces)",
+    inspect: "Inspeccionar",
+    summary: "Resumen",
+    slice: "Corte",
+    copy: "Copiar",
+    inspect_hint: "Resumen lista los bloques de la construcción (o la selección) por capa; Corte dibuja un plano como texto.",
     tools: "Herramientas",
 };
 
@@ -224,6 +239,11 @@ mod tests {
                 s.no_issues,
                 s.check_hint,
                 s.check_outdated,
+                s.inspect,
+                s.summary,
+                s.slice,
+                s.copy,
+                s.inspect_hint,
             ] {
                 assert!(!v.is_empty());
             }
