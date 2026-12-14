@@ -22,6 +22,8 @@ behind each choice in
 - Added curve sweeps, memory compaction, and paste at explicit positions with
   per-position or seeded random turns and seeded random mirrors.
 - Terrain generation accepts weighted block mixes for each of its three layers.
+- Discard check results produced for a world that changed while the check ran;
+  stale issue markers are excluded from the viewer and saved images.
 
 ## Pending items and improvements (2026-12-13)
 

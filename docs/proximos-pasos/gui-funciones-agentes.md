@@ -158,6 +158,7 @@ Los caminos y el pegado corren en segundo plano, en el mismo carril que el terre
 ### 3. Revisión final de toda la rama
 
 - Revisión desde `3d8eef5`: se encontraron y corrigieron la pérdida de entidades al abrir schematics, la omisión de entidades en deltas de scripts y enlace, y la pérdida de NBT al cambiar el bloque propietario en una operación.
+- También se descartan las comprobaciones que terminan después de que cambia el proyecto; los informes antiguos no dibujan marcas en el visor ni en imágenes.
 - Se añadieron pruebas para esos recorridos. Pasaron `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, las pruebas del proceso Python real y las 349 pruebas de Python con la extensión optimizada.
 - Queda la validación manual de la GUI por ian; el benchmark de latencia y `big_world` siguen ignorados por sus propias pruebas.
 

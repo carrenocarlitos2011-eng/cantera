@@ -756,7 +756,7 @@ impl CanteraApp {
                     }
                     Ok(Output::Checked(report)) => {
                         self.checking = false;
-                        self.check.report = Some(report);
+                        self.check.complete(report, self.project.revision);
                     }
                     Ok(Output::Saved { path, revision }) => {
                         self.saving = false;
@@ -1878,7 +1878,10 @@ impl CanteraApp {
         let mut open = true;
         let mut save = false;
         let has_selection = self.selection.is_some();
-        let has_report = self.check.report.is_some();
+        let has_report = self.check.current_report(self.project.revision).is_some();
+        if !has_report {
+            self.picture.highlight = false;
+        }
         egui::Window::new(s.save_picture.trim_end_matches('…'))
             .open(&mut open)
             .collapsible(false)
@@ -1966,9 +1969,11 @@ impl CanteraApp {
             .selection
             .filter(|_| self.picture.use_selection)
             .map(|sel| IBox::new(sel.min(), sel.max()));
-        let (opts, slice_y) =
-            self.picture
-                .options(&self.camera, region, self.check.report.as_ref());
+        let (opts, slice_y) = self.picture.options(
+            &self.camera,
+            region,
+            self.check.current_report(self.project.revision),
+        );
         self.render_gen = self.worker.submit(Job::Render {
             world,
             opts,
@@ -2669,11 +2674,12 @@ impl CanteraApp {
         let sel = self.selection.filter(|_| self.check.only_selection);
         let Some(region) = world_ops::tool_region(sel, &world) else {
             self.check.report = Some(Default::default());
+            self.check.revision = self.project.revision;
             return;
         };
         let dv = self.project.mc.map_or(i32::MAX, |m| m.data_version);
         let opts = self.check.options(dv);
-        self.check.revision = self.project.revision;
+        self.check.begin(self.project.revision);
         self.check_gen = self.worker.submit(Job::Check {
             world,
             region,
@@ -4195,7 +4201,11 @@ impl CanteraApp {
                 paint_box_outline(ui.painter(), rect, view_proj, p, p, pal.accent);
             }
         }
-        if let Some(r) = self.check.report.as_ref().filter(|_| self.check.show_marks) {
+        if let Some(r) = self
+            .check
+            .current_report(self.project.revision)
+            .filter(|_| self.check.show_marks)
+        {
             for issue in &r.issues {
                 if let Some(p) = issue.pos {
                     let color = theme::issue_color(issue.kind, &pal);
