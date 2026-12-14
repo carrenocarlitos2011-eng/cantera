@@ -30,8 +30,9 @@ Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
   PATH entry. See `docs/proximos-pasos/validacion-ci.md`.
 - **In-game check:** `crates/cantera-py/examples/_generar_todos.py` writes the
   five examples as `.litematic` and `.schem`; a round trip of the 10 files
-  matches block for block and `w.check()` gives 0. Looking at them inside
-  Minecraft is still open (`docs/proximos-pasos/verificacion-minecraft.md`).
+  matches block for block and `w.check()` gives 0. Checked inside Minecraft 1.21.11
+  with Litematica and WorldEdit; two defects in `casa` (unconnected panes, door
+  against the floor) were found and fixed (`docs/proximos-pasos/verificacion-minecraft.md`).
 
 ## Survival utilities (2026-12-13)
 

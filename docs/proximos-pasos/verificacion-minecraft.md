@@ -44,22 +44,36 @@ cubre que el archivo dice lo correcto; falta ver cómo lo interpreta el juego.
 Repite para `casa`, `torre`, `castillo`, `pueblo` y `ciudad`, tanto en
 `.litematic` como en `.schem`:
 
-- [ ] Carga sin aviso de bloque desconocido ni bloque que falte.
-- [ ] Escaleras con la orientación y la mitad (arriba/abajo) correctas; los
+- [x] Carga sin aviso de bloque desconocido ni bloque que falte.
+- [x] Escaleras con la orientación y la mitad (arriba/abajo) correctas; los
   tejados cierran sin huecos.
-- [ ] Las puertas, giradas, abren por el lado correcto y tienen las dos mitades.
-- [ ] Vallas, muros y paneles de cristal conectados con sus vecinos.
-- [ ] Nada flotando (compara con `w.check()`, que da 0 problemas).
-- [ ] La paleta del material coincide con el resumen de `w.materials("md")`.
-- [ ] Carteles y cofres (en `casa`) conservan texto y contenido.
+- [x] Las puertas, giradas, abren por el lado correcto y tienen las dos mitades.
+- [x] Vallas, muros y paneles de cristal conectados con sus vecinos.
+- [x] Nada flotando (compara con `w.check()`, que da 0 problemas).
+- [x] La paleta del material coincide con el resumen de `w.materials("md")`.
+- [x] Carteles y cofres (en `casa`) conservan texto y contenido.
 
 | Ejemplo | .litematic | .schem | Captura | Defectos |
 | --- | :---: | :---: | --- | --- |
-| casa | ☐ | ☐ | | |
-| torre | ☐ | ☐ | | |
-| castillo | ☐ | ☐ | | |
-| pueblo | ☐ | ☐ | | |
-| ciudad | ☐ | ☐ | | |
+| casa | ✔ | ✔ | | Paneles sin conectar y puerta contra el suelo (corregidos) |
+| torre | ✔ | ✔ | | ninguno |
+| castillo | ✔ | ✔ | | ninguno |
+| pueblo | ✔ | ✔ | | ninguno |
+| ciudad | ✔ | ✔ | | ninguno |
+
+## Resultado (2026-12-13)
+
+Los 10 archivos se cargaron en Minecraft Java 1.21.11 (Litematica y WorldEdit).
+La primera pasada encontró dos defectos, ambos en `casa`, y se corrigieron con
+un test cada uno:
+
+- Los paneles de cristal se veían sueltos: los ejemplos no llamaban a
+  `w.connect()` (commit `99876e3`).
+- La puerta daba contra un bloque del suelo: ahora está a la altura donde se
+  camina, con dos escalones de entrada (commit `e00fd3a`).
+
+Tras regenerar los archivos no se encontró ningún otro defecto. No se guardaron
+capturas.
 
 ## Si hay un defecto
 
