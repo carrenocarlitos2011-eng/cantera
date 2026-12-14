@@ -2,9 +2,7 @@
 //! the user clicks or scattered over a region, turned and mirrored.
 
 use crate::world_ops::op_edit;
-use cantera_world::{
-    Axis, EditedWorld, IBox, IVec3, Orient, PasteMode, Result, Template, WorldEdit,
-};
+use cantera_world::{EditedWorld, IBox, IVec3, Orient, PasteMode, Result, Template, WorldEdit};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,14 +11,26 @@ pub enum RotatePick {
     Fixed(u16),
     /// A quarter turn chosen from the seed for each copy.
     Random,
+    /// One quarter turn per explicit point.
+    PerPoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorPick {
+    None,
+    X,
+    Z,
+    Xz,
+    Random,
 }
 
 #[derive(Clone)]
 pub struct PasteParams {
     pub template: Arc<Template>,
     pub rotate: RotatePick,
+    pub angles: Vec<u16>,
     /// `X` or `Z`; `Y` mirrors nothing.
-    pub mirror: Option<Axis>,
+    pub mirror: MirrorPick,
     pub mode: PasteMode,
     /// Most copies a scatter pastes.
     pub count: u32,
@@ -30,17 +40,20 @@ pub struct PasteParams {
 }
 
 /// Where a paste job puts the template.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum PasteTarget {
     At(IVec3),
     Scatter(IBox),
+    Points(Vec<IVec3>),
 }
 
 /// The *Paste* tool's settings; the template is loaded or copied apart.
 pub struct PasteDialog {
     pub template: Option<(String, Arc<Template>)>,
     pub rotate: RotatePick,
-    pub mirror: Option<Axis>,
+    pub mirror: MirrorPick,
+    pub points: Vec<IVec3>,
+    pub angles: Vec<u16>,
     pub mode: PasteMode,
     pub count: u32,
     pub min_dist: f64,
@@ -53,7 +66,9 @@ impl Default for PasteDialog {
         PasteDialog {
             template: None,
             rotate: RotatePick::Fixed(0),
-            mirror: None,
+            mirror: MirrorPick::None,
+            points: vec![IVec3::ZERO],
+            angles: vec![0],
             mode: PasteMode::IgnoreAir,
             count: 10,
             min_dist: 8.0,
@@ -69,6 +84,7 @@ impl PasteDialog {
         Some(PasteParams {
             template: t.clone(),
             rotate: self.rotate,
+            angles: self.angles.clone(),
             mirror: self.mirror,
             mode: self.mode,
             count: self.count,
@@ -91,21 +107,31 @@ impl Rng {
     }
 }
 
-fn orient(p: &PasteParams, rng: &mut Rng) -> Orient {
+fn orient(p: &PasteParams, rng: &mut Rng, mirror_rng: &mut Rng, index: usize) -> Orient {
     let degrees = match p.rotate {
         RotatePick::Fixed(d) => i32::from(d),
         RotatePick::Random => 90 * rng.below(4) as i32,
+        RotatePick::PerPoint => i32::from(p.angles.get(index).copied().unwrap_or(0)),
+    };
+    let mirror = match p.mirror {
+        MirrorPick::Random => [
+            MirrorPick::None,
+            MirrorPick::X,
+            MirrorPick::Z,
+            MirrorPick::Xz,
+        ][mirror_rng.below(4) as usize],
+        fixed => fixed,
     };
     Orient {
-        mirror_x: p.mirror == Some(Axis::X),
-        mirror_z: p.mirror == Some(Axis::Z),
+        mirror_x: matches!(mirror, MirrorPick::X | MirrorPick::Xz),
+        mirror_z: matches!(mirror, MirrorPick::Z | MirrorPick::Xz),
         ..Orient::turned(degrees).unwrap_or(Orient::IDENTITY)
     }
 }
 
 /// One copy with the template's anchor at `at`.
 pub fn paste_edit(world: &EditedWorld, at: IVec3, p: &PasteParams) -> Result<WorldEdit> {
-    let o = orient(p, &mut Rng(p.seed));
+    let o = orient(p, &mut Rng(p.seed), &mut Rng(p.seed ^ 0xA5A5_5A5A), 0);
     Ok(op_edit(world, |w| Ok(w.paste(&p.template, at, o, p.mode)))?.0)
 }
 
@@ -113,10 +139,11 @@ pub fn paste_edit(world: &EditedWorld, at: IVec3, p: &PasteParams) -> Result<Wor
 /// apart; the same seed picks the same spots and turns.
 pub fn scatter_edit(world: &EditedWorld, region: IBox, p: &PasteParams) -> Result<WorldEdit> {
     let mut rng = Rng(p.seed);
+    let mut mirror_rng = Rng(p.seed ^ 0xA5A5_5A5A);
     let edit = op_edit(world, |w| {
         let spots = w.scatter(region, p.min_dist.max(1.0), p.seed, &[]);
-        for at in spots.into_iter().take(p.count as usize) {
-            let o = orient(p, &mut rng);
+        for (i, at) in spots.into_iter().take(p.count as usize).enumerate() {
+            let o = orient(p, &mut rng, &mut mirror_rng, i);
             w.paste(&p.template, at, o, p.mode);
         }
         Ok(())
@@ -124,10 +151,33 @@ pub fn scatter_edit(world: &EditedWorld, region: IBox, p: &PasteParams) -> Resul
     Ok(edit.0)
 }
 
+/// Paste at explicit points using Python's seeded rotation and mirror sequences.
+pub fn paste_many_edit(
+    world: &EditedWorld,
+    points: &[IVec3],
+    p: &PasteParams,
+) -> Result<WorldEdit> {
+    let mut turns = Rng(p.seed);
+    let mut mirrors = Rng(p.seed ^ 0xA5A5_5A5A);
+    Ok(op_edit(world, |w| {
+        for (i, &point) in points.iter().enumerate() {
+            w.paste(
+                &p.template,
+                point,
+                orient(p, &mut turns, &mut mirrors, i),
+                p.mode,
+            );
+        }
+        Ok(())
+    })?
+    .0)
+}
+
 pub fn target_edit(world: &EditedWorld, target: PasteTarget, p: &PasteParams) -> Result<WorldEdit> {
     match target {
         PasteTarget::At(at) => paste_edit(world, at, p),
         PasteTarget::Scatter(region) => scatter_edit(world, region, p),
+        PasteTarget::Points(points) => paste_many_edit(world, &points, p),
     }
 }
 
@@ -146,11 +196,58 @@ mod tests {
         PasteParams {
             template: t,
             rotate: RotatePick::Fixed(0),
-            mirror: None,
+            angles: vec![],
+            mirror: MirrorPick::None,
             mode: PasteMode::Replace,
             count: 5,
             min_dist: 4.0,
             seed: 1,
+        }
+    }
+
+    #[test]
+    fn random_turns_match_python_paste_many_sequence() {
+        let mut rng = Rng(42);
+        assert_eq!(
+            (0..5).map(|_| rng.below(4)).collect::<Vec<_>>(),
+            vec![1, 3, 2, 0, 2]
+        );
+    }
+
+    #[test]
+    fn per_point_angles_and_both_mirrors_match_requested_orientations() {
+        let mut p = params(one_block("stone"));
+        p.rotate = RotatePick::PerPoint;
+        p.angles = vec![90, 270];
+        p.mirror = MirrorPick::Xz;
+        let mut turns = Rng(0);
+        let mut mirrors = Rng(0);
+        let first = orient(&p, &mut turns, &mut mirrors, 0);
+        let second = orient(&p, &mut turns, &mut mirrors, 1);
+        assert_eq!(first.quarter_turns, 1);
+        assert_eq!(second.quarter_turns, 3);
+        assert!(first.mirror_x && first.mirror_z && second.mirror_x && second.mirror_z);
+    }
+
+    #[test]
+    fn paste_many_keeps_block_entities_and_undoes_them() {
+        let mut source = World::new();
+        source.set(IVec3::ZERO, BlockId::parse("oak_sign").unwrap());
+        let nbt = cantera_world::sign(&["shop"], false, "black", false, 4000).unwrap();
+        source.set_entity(IVec3::ZERO, nbt.clone());
+        let template = Arc::new(Template::from_world(&source, IVec3::ZERO).unwrap());
+        let params = params(template);
+        let mut world = EditedWorld::new(Arc::new(World::new()));
+        let points = [IVec3::new(5, 0, 0), IVec3::new(10, 0, 0)];
+        let edit = paste_many_edit(&world, &points, &params).unwrap();
+        let mut history = cantera_world::WorldEditStack::new(1 << 20);
+        history.push(&mut world, edit);
+        for p in points {
+            assert_eq!(world.materialize().entity(p), Some(&nbt));
+        }
+        history.undo(&mut world);
+        for p in points {
+            assert!(world.materialize().entity(p).is_none());
         }
     }
 
@@ -160,7 +257,7 @@ mod tests {
             .iter()
             .filter_map(|c| match c {
                 WorldChange::Cell { pos, after, .. } => Some((*pos, *after)),
-                WorldChange::Box { .. } => None,
+                WorldChange::Box { .. } | WorldChange::Entity { .. } => None,
             })
             .collect();
         out.sort_by_key(|c| (c.0.x, c.0.y, c.0.z));
@@ -182,7 +279,7 @@ mod tests {
         p.rotate = RotatePick::Fixed(90);
         assert!(name(&p).contains("facing=east"), "{}", name(&p));
         p.rotate = RotatePick::Fixed(0);
-        p.mirror = Some(Axis::Z);
+        p.mirror = MirrorPick::Z;
         assert!(name(&p).contains("facing=south"), "{}", name(&p));
     }
 

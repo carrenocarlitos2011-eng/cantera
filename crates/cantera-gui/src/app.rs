@@ -8,8 +8,9 @@ use crate::panels::agent::{
     console_path, console_source, link_state, link_text, AgentPanel, LinkState, GUIDE, MCP_CONFIG,
 };
 use crate::panels::check::CheckPanel;
+use crate::panels::entity::{EntityDialog, EntityKind};
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
-use crate::panels::paste::{PasteDialog, PasteTarget, RotatePick};
+use crate::panels::paste::{MirrorPick, PasteDialog, PasteTarget, RotatePick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
 use crate::panels::road::RoadParams;
 use crate::panels::shapes::{preview_box, shape_edit, ShapeDialog, ShapeKind};
@@ -232,6 +233,7 @@ pub struct CanteraApp {
     /// One line in the status bar about the last finished action.
     status_note: Option<String>,
     weather: WeatherDialog,
+    entity_dialog: Option<EntityDialog>,
     stats: Option<Stats>,
     shape: Option<ShapeDialog>,
     agent: AgentPanel,
@@ -414,6 +416,7 @@ impl CanteraApp {
             rendering: false,
             status_note: None,
             weather: WeatherDialog::default(),
+            entity_dialog: None,
             stats: None,
             shape: None,
             agent: AgentPanel::default(),
@@ -630,10 +633,11 @@ impl CanteraApp {
         match project_file::read(&path) {
             Ok(file) => {
                 if let Source::Script { path: script_path } = &file.source {
-                    self.active = file.active;
+                    self.active = file.active.clone();
                     self.selected = None;
                     self.project_path = Some(path);
                     self.open_script(script_path.clone());
+                    self.project.restore_script_project(&file);
                     return;
                 }
                 if !self.project.load_project(&file) {
@@ -906,7 +910,7 @@ impl CanteraApp {
         if self.live_edits_rev != Some(self.project.revision) {
             self.live_edits_rev = Some(self.project.revision);
             if let (Some(live), Some(world)) = (&self.live, &self.project.world) {
-                live.publish_edits(world.edits());
+                live.publish_edits(world.reported_edits());
             }
         }
     }
@@ -1644,8 +1648,39 @@ impl CanteraApp {
                 {
                     self.stats = self.project.world.as_ref().map(stats);
                 }
+                if ui
+                    .add_enabled(on, egui::Button::new(s.compact_world))
+                    .clicked()
+                {
+                    if let Some(world) = self.project.world.as_mut() {
+                        world.compact();
+                        self.status_note = Some(s.compact_done.to_string());
+                    }
+                }
                 if ui.button(ic(icon::MOUNTAINS, s.terrain)).clicked() {
                     self.terrain.get_or_insert_with(TerrainDialog::default);
+                }
+                ui.separator();
+                let cell = self
+                    .selection
+                    .filter(|sel| sel.a == sel.b)
+                    .map(|sel| sel.a)
+                    .filter(|_| self.project.world.is_some());
+                for (kind, label) in [
+                    (EntityKind::Sign, s.entity_sign),
+                    (EntityKind::Chest, s.entity_chest),
+                    (EntityKind::Barrel, s.entity_barrel),
+                    (EntityKind::Banner, s.entity_banner),
+                ] {
+                    if ui
+                        .add_enabled(cell.is_some(), egui::Button::new(label))
+                        .on_disabled_hover_text(s.entity_selection)
+                        .clicked()
+                    {
+                        if let Some(pos) = cell {
+                            self.entity_dialog = Some(EntityDialog::new(kind, pos));
+                        }
+                    }
                 }
                 ui.separator();
                 if ui.button(ic(icon::ROBOT, s.agent)).clicked() {
@@ -3019,6 +3054,7 @@ impl CanteraApp {
                     s.shape_torus,
                     s.shape_roof,
                     s.shape_arch,
+                    s.shape_sweep,
                 ];
                 ui.horizontal_wrapped(|ui| {
                     for (k, name) in ShapeKind::all().into_iter().zip(names) {
@@ -3092,6 +3128,58 @@ impl CanteraApp {
                             ui.add(egui::DragValue::new(thickness).range(1..=16));
                         });
                         ui.weak(s.arch_hint);
+                    }
+                    ShapeKind::Sweep {
+                        points,
+                        radius,
+                        curve,
+                        spacing,
+                    } => {
+                        ui.horizontal(|ui| {
+                            ui.label(s.sweep_radius);
+                            ui.add(egui::DragValue::new(radius).range(0.0..=32.0).speed(0.1));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(s.sweep_curve);
+                            ui.selectable_value(
+                                curve,
+                                cantera_world::CurveKind::CatmullRom,
+                                "Catmull–Rom",
+                            );
+                            ui.selectable_value(curve, cantera_world::CurveKind::Bezier, "Bézier");
+                            ui.selectable_value(
+                                curve,
+                                cantera_world::CurveKind::Polyline,
+                                s.sweep_polyline,
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(s.sweep_spacing);
+                            ui.add(egui::DragValue::new(spacing).range(0.1..=100.0).speed(0.1));
+                        });
+                        let mut remove = None;
+                        for (i, point) in points.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{}", i + 1));
+                                ui.add(egui::DragValue::new(&mut point.x));
+                                ui.add(egui::DragValue::new(&mut point.y));
+                                ui.add(egui::DragValue::new(&mut point.z));
+                                if ui.button(s.entity_remove).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            points.remove(i);
+                        }
+                        if ui.button(s.entity_add).clicked() {
+                            points.push(points.last().copied().unwrap_or(IVec3::ZERO));
+                        }
+                        if ui.button(s.sweep_selection).clicked() {
+                            if let Some(sel) = self.selection {
+                                *points = vec![sel.a, sel.b];
+                            }
+                        }
                     }
                 }
                 if !matches!(d.kind, ShapeKind::Roof { .. }) {
@@ -3169,6 +3257,116 @@ impl CanteraApp {
                 self.status_note = Some(format!("{n} {}", self.locale.strings().blocks_changed));
             }
             Err(e) => self.project.error = error_message(&e),
+        }
+    }
+
+    fn entity_window(&mut self, ctx: &egui::Context) {
+        let s = self.locale.strings();
+        let Some(d) = self.entity_dialog.as_mut() else {
+            return;
+        };
+        let title = match d.kind {
+            EntityKind::Sign => s.entity_sign,
+            EntityKind::Chest => s.entity_chest,
+            EntityKind::Barrel => s.entity_barrel,
+            EntityKind::Banner => s.entity_banner,
+        };
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new(title.trim_end_matches('…'))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                match d.kind {
+                    EntityKind::Sign => {
+                        for line in &mut d.lines {
+                            ui.text_edit_singleline(line);
+                        }
+                        ui.checkbox(&mut d.glow, s.entity_glow);
+                    }
+                    EntityKind::Chest | EntityKind::Barrel => {
+                        ui.horizontal(|ui| {
+                            ui.label(s.entity_item);
+                            ui.label(s.entity_count);
+                            ui.label(s.entity_slot);
+                        });
+                        let mut remove = None;
+                        for (i, (item, count, slot)) in d.items.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.text_edit_singleline(item);
+                                ui.add(egui::DragValue::new(count).range(1..=64));
+                                ui.add(egui::DragValue::new(slot).range(0..=26));
+                                if ui.button(s.entity_remove).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            d.items.remove(i);
+                        }
+                        if ui.button(s.entity_add).clicked() {
+                            d.items.push(("minecraft:stone".into(), 1, 0));
+                        }
+                    }
+                    EntityKind::Banner => {
+                        let mut remove = None;
+                        for (i, (pattern, color)) in d.patterns.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(s.entity_pattern);
+                                ui.text_edit_singleline(pattern);
+                                egui::ComboBox::from_id_salt(("pattern_color", i))
+                                    .selected_text(color.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for dye in cantera_world::DYES {
+                                            ui.selectable_value(color, dye.to_string(), dye);
+                                        }
+                                    });
+                                if ui.button(s.entity_remove).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            d.patterns.remove(i);
+                        }
+                        if ui.button(s.entity_add).clicked() {
+                            d.patterns.push(("stripe_top".into(), "white".into()));
+                        }
+                    }
+                }
+                if matches!(d.kind, EntityKind::Sign | EntityKind::Banner) {
+                    ui.horizontal(|ui| {
+                        ui.label(s.entity_color);
+                        egui::ComboBox::from_id_salt("entity_color")
+                            .selected_text(d.color.as_str())
+                            .show_ui(ui, |ui| {
+                                for dye in cantera_world::DYES {
+                                    ui.selectable_value(&mut d.color, dye.to_string(), dye);
+                                }
+                            });
+                    });
+                }
+                if let Some(error) = &d.error {
+                    ui.colored_label(egui::Color32::RED, error);
+                }
+                apply = ui.button(s.apply).clicked();
+            });
+        if !open {
+            self.entity_dialog = None;
+            return;
+        }
+        if apply {
+            if let Some(world) = &self.project.world {
+                let version = self.project.mc.map_or(i32::MAX, |mc| mc.data_version);
+                match d.edit(world, version) {
+                    Ok(edit) => {
+                        self.entity_dialog = None;
+                        self.apply_edit(edit);
+                    }
+                    Err(e) => {
+                        d.error = Some(e.to_string());
+                    }
+                }
+            }
         }
     }
 
@@ -3516,7 +3714,7 @@ impl CanteraApp {
         }
         let s = self.locale.strings();
         let (danger, shaping, sel) = (self.pal().danger, self.shaping, self.selection);
-        let (mut load, mut copy, mut scatter) = (false, false, false);
+        let (mut load, mut copy, mut scatter, mut many) = (false, false, false, false);
         let d = &mut self.paste;
         egui::Window::new(s.paste)
             .collapsible(true)
@@ -3551,13 +3749,20 @@ impl CanteraApp {
                                 );
                             }
                             ui.selectable_value(&mut d.rotate, RotatePick::Random, s.paste_random);
+                            ui.selectable_value(
+                                &mut d.rotate,
+                                RotatePick::PerPoint,
+                                s.paste_per_point,
+                            );
                         });
                         ui.end_row();
                         ui.label(s.paste_mirror);
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut d.mirror, None, s.paste_no_mirror);
-                            ui.selectable_value(&mut d.mirror, Some(Axis::X), "X");
-                            ui.selectable_value(&mut d.mirror, Some(Axis::Z), "Z");
+                            ui.selectable_value(&mut d.mirror, MirrorPick::None, s.paste_no_mirror);
+                            ui.selectable_value(&mut d.mirror, MirrorPick::X, "X");
+                            ui.selectable_value(&mut d.mirror, MirrorPick::Z, "Z");
+                            ui.selectable_value(&mut d.mirror, MirrorPick::Xz, "XZ");
+                            ui.selectable_value(&mut d.mirror, MirrorPick::Random, s.paste_random);
                         });
                         ui.end_row();
                         ui.label(s.paste_mode);
@@ -3576,6 +3781,49 @@ impl CanteraApp {
                         ui.end_row();
                     });
                 ui.weak(s.paste_hint);
+                ui.separator();
+                ui.strong(s.paste_points);
+                let mut remove = None;
+                for (i, point) in d.points.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut point.x));
+                        ui.add(egui::DragValue::new(&mut point.y));
+                        ui.add(egui::DragValue::new(&mut point.z));
+                        if d.rotate == RotatePick::PerPoint {
+                            egui::ComboBox::from_id_salt(("paste_angle", i))
+                                .selected_text(format!("{}°", d.angles[i]))
+                                .show_ui(ui, |ui| {
+                                    for deg in [0, 90, 180, 270] {
+                                        ui.selectable_value(
+                                            &mut d.angles[i],
+                                            deg,
+                                            format!("{deg}°"),
+                                        );
+                                    }
+                                });
+                        }
+                        if ui.button(s.entity_remove).clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = remove {
+                    d.points.remove(i);
+                    d.angles.remove(i);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(s.entity_add).clicked() {
+                        d.points
+                            .push(d.points.last().copied().unwrap_or(IVec3::ZERO));
+                        d.angles.push(0);
+                    }
+                    many = ui
+                        .add_enabled(
+                            !shaping && d.template.is_some() && !d.points.is_empty(),
+                            egui::Button::new(s.paste_many),
+                        )
+                        .clicked();
+                });
                 ui.separator();
                 ui.strong(s.scatter);
                 egui::Grid::new("scatter_params")
@@ -3637,6 +3885,9 @@ impl CanteraApp {
                 self.start_paste(PasteTarget::Scatter(region));
             }
         }
+        if many {
+            self.start_paste(PasteTarget::Points(self.paste.points.clone()));
+        }
     }
 
     fn start_paste(&mut self, target: PasteTarget) {
@@ -3672,7 +3923,7 @@ impl CanteraApp {
             .project
             .world
             .as_ref()
-            .map(EditedWorld::edits)
+            .map(EditedWorld::reported_edits)
             .unwrap_or_default();
         let mut open = true;
         let mut run = false;
@@ -4216,6 +4467,7 @@ impl eframe::App for CanteraApp {
         self.settings_window(&ctx);
         self.render_window(&ctx);
         self.weather_window(&ctx);
+        self.entity_window(&ctx);
         self.stats_window(&ctx);
         self.shape_window(&ctx);
         self.agent_window(&ctx);

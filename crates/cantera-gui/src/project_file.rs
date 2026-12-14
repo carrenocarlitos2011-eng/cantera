@@ -10,7 +10,41 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const EXTENSION: &str = "cantera";
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+
+/// Entity overrides use binary NBT to retain numeric and array tag types.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntityEdit {
+    pub pos: [i32; 3],
+    pub data: Option<EntityData>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EntityData {
+    pub block: String,
+    #[serde(with = "nbt_bytes")]
+    pub nbt: fastnbt::Value,
+}
+
+mod nbt_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        value: &fastnbt::Value,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        fastnbt::to_bytes(value)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<fastnbt::Value, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        fastnbt::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
 
 /// What the edits were made on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +67,8 @@ pub struct ProjectFile {
     /// Block used by Place and Paint.
     pub active: Option<String>,
     pub edits: Vec<(i32, i32, i32, String)>,
+    #[serde(default)]
+    pub entities: Vec<EntityEdit>,
 }
 
 impl ProjectFile {
@@ -47,6 +83,17 @@ impl ProjectFile {
             source,
             active,
             edits,
+            entities: world
+                .entity_edits()
+                .into_iter()
+                .map(|(p, data)| EntityEdit {
+                    pos: [p.x, p.y, p.z],
+                    data: data.map(|(block, nbt)| EntityData {
+                        block: block.name().to_string(),
+                        nbt,
+                    }),
+                })
+                .collect(),
         }
     }
 }
@@ -84,6 +131,7 @@ impl From<FormatOne> for ProjectFile {
             },
             active: v1.active,
             edits,
+            entities: Vec::new(),
         }
     }
 }
@@ -120,7 +168,21 @@ pub fn read(path: &Path) -> Result<ProjectFile> {
             let v1: FormatOne = serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))?;
             Ok(v1.into())
         }
-        FORMAT => serde_json::from_slice(&json).map_err(|e| bad(e.to_string())),
+        2 | FORMAT => {
+            let mut file: ProjectFile =
+                serde_json::from_slice(&json).map_err(|e| bad(e.to_string()))?;
+            file.format = FORMAT;
+            // Older GUI versions saved script projects as model sources.
+            if let Source::Model { path, .. } = &file.source {
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                {
+                    file.source = Source::Script { path: path.clone() };
+                }
+            }
+            Ok(file)
+        }
         other => Err(bad(format!(
             "format {other} was made by another version of cantera"
         ))),
@@ -178,7 +240,7 @@ mod tests {
     #[test]
     fn edits_are_stored_with_signed_cells_and_names() {
         let f = file();
-        assert_eq!(f.format, 2);
+        assert_eq!(f.format, 3);
         assert_eq!(f.edits.len(), 4);
         assert!(f.edits.contains(&(1, 1, 1, "minecraft:air".into())));
         assert!(f
@@ -205,6 +267,69 @@ mod tests {
     }
 
     #[test]
+    fn entity_edits_roundtrip_preserves_nbt_types() {
+        let mut w = EditedWorld::new(Arc::new(World::new()));
+        let block = BlockId::parse("oak_sign").unwrap();
+        let nbt = cantera_world::sign(&["hello"], true, "red", false, 4000).unwrap();
+        let edit = w.plan_entity(IVec3::ZERO, block, Some(nbt.clone()));
+        w.apply(&edit);
+        let file = ProjectFile::new(model_source(), None, &w);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("entities.cantera");
+        write(&file, &path).unwrap();
+        let loaded = read(&path).unwrap();
+        assert_eq!(loaded, file);
+        assert_eq!(loaded.entities[0].data.as_ref().unwrap().nbt, nbt);
+        let mut project = crate::state::Project::new(ModelParams::default(), GridParams::default());
+        project.restore_script_project(&loaded);
+        let world = project.world.unwrap().materialize();
+        let schematic = dir.path().join("sign.schem");
+        world
+            .save(
+                &schematic,
+                cantera_core::version::latest(),
+                None,
+                &cantera_core::NoReport,
+            )
+            .unwrap();
+        let template = cantera_world::Template::load(&schematic, IVec3::ZERO).unwrap();
+        assert_eq!(template.cells().entity(IVec3::ZERO), Some(&nbt));
+    }
+
+    #[test]
+    fn reads_format_2_without_entities() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.cantera");
+        let mut old = file();
+        old.format = 2;
+        write(&old, &path).unwrap();
+        let loaded = read(&path).unwrap();
+        assert_eq!(loaded.format, 3);
+        assert!(loaded.entities.is_empty());
+        assert_eq!(loaded.edits, old.edits);
+    }
+
+    #[test]
+    fn legacy_script_source_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.cantera");
+        let mut old = file();
+        old.format = 2;
+        old.source = Source::Model {
+            path: "build.py".into(),
+            model: ModelParams::default(),
+            grid: GridParams::default(),
+        };
+        write(&old, &path).unwrap();
+        assert_eq!(
+            read(&path).unwrap().source,
+            Source::Script {
+                path: "build.py".into()
+            }
+        );
+    }
+
+    #[test]
     fn rejects_other_files_and_newer_formats() {
         let dir = tempfile::tempdir().unwrap();
         let junk = dir.path().join("junk.cantera");
@@ -223,7 +348,7 @@ mod tests {
     fn reads_format_1_project() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/v1.cantera");
         let f = read(&path).unwrap();
-        assert_eq!(f.format, 2);
+        assert_eq!(f.format, 3);
         assert_eq!(f.source, model_source());
         assert_eq!(f.active.as_deref(), Some("minecraft:dirt"));
         assert_eq!(

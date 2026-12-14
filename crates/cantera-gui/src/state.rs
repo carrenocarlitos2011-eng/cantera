@@ -2,7 +2,7 @@
 //! its edits and history, and the messages to show. No egui here.
 
 use crate::jobs::{Converted, Job};
-use crate::project_file::{ProjectFile, Source};
+use crate::project_file::{EntityEdit, ProjectFile, Source};
 use crate::tools::{self, selection_to_template, Anchor, Selection};
 use cantera_core::version::McVersion;
 use cantera_core::{format_count, BlockTable, CanteraError, GridParams, ModelParams, Warning};
@@ -65,6 +65,7 @@ pub struct Project {
     pub original: Option<Arc<Vec<[Vec3; 3]>>>,
     /// Edits of a loaded project, put back when its model arrives.
     pending_edits: Option<Vec<(IVec3, String)>>,
+    pending_entities: Vec<EntityEdit>,
 }
 
 impl Project {
@@ -90,15 +91,24 @@ impl Project {
             geometry: None,
             original: None,
             pending_edits: None,
+            pending_entities: Vec::new(),
         }
     }
 
     /// The project as a file; `None` until a model is shown.
     pub fn to_file(&self, active: Option<String>) -> Option<ProjectFile> {
-        let source = Source::Model {
-            path: self.path.clone()?,
-            model: self.model.clone(),
-            grid: self.grid.clone(),
+        let path = self.path.clone()?;
+        let source = if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+        {
+            Source::Script { path }
+        } else {
+            Source::Model {
+                path,
+                model: self.model.clone(),
+                grid: self.grid.clone(),
+            }
         };
         Some(ProjectFile::new(source, active, self.world.as_ref()?))
     }
@@ -120,10 +130,41 @@ impl Project {
                 .map(|(x, y, z, id)| (IVec3::new(*x, *y, *z), id.clone()))
                 .collect(),
         );
+        self.pending_entities = file.entities.clone();
         // Whatever is shown now is replaced, never rebased.
         self.geometry = None;
         self.history.clear();
         true
+    }
+
+    /// Restore a saved script project's layer before the script's first run.
+    pub fn restore_script_project(&mut self, file: &ProjectFile) {
+        let mut world = EditedWorld::new(Arc::new(World::new()));
+        let mut changes: Vec<_> = file
+            .edits
+            .iter()
+            .map(|(x, y, z, id)| WorldChange::Cell {
+                pos: IVec3::new(*x, *y, *z),
+                before: None,
+                after: BlockId::intern(id),
+            })
+            .collect();
+        changes.extend(file.entities.iter().map(|entity| {
+            WorldChange::Entity {
+                pos: IVec3::from_array(entity.pos),
+                before: None,
+                after: entity
+                    .data
+                    .as_ref()
+                    .map(|data| (BlockId::intern(&data.block), data.nbt.clone())),
+            }
+        }));
+        world.apply(&WorldEdit {
+            kind: EditKind::Paint,
+            changes,
+        });
+        self.world = Some(world);
+        self.unsaved = false;
     }
 
     /// Recounts the blocks when the world changed since the last call; a
@@ -179,7 +220,11 @@ impl Project {
             model: c.model,
             size: c.base.size,
         };
-        let base = Arc::new(World::from_grid(&c.base, IVec3::ZERO));
+        let mut base = World::from_grid(&c.base, IVec3::ZERO);
+        for (pos, nbt) in &c.entities {
+            base.set_entity(*pos, nbt.clone());
+        }
+        let base = Arc::new(base);
         if self.geometry.as_ref() == Some(&geometry) {
             if let Some(world) = self.world.as_mut() {
                 world.rebase(base);
@@ -213,6 +258,20 @@ impl Project {
             };
             world.apply(&e);
         }
+        let changes = std::mem::take(&mut self.pending_entities)
+            .into_iter()
+            .map(|entity| WorldChange::Entity {
+                pos: IVec3::from_array(entity.pos),
+                before: None,
+                after: entity
+                    .data
+                    .map(|data| (BlockId::intern(&data.block), data.nbt)),
+            })
+            .collect();
+        world.apply(&WorldEdit {
+            kind: EditKind::Paint,
+            changes,
+        });
         self.mirror_center = tools::mirror_center(world.bounds());
         self.world = Some(world);
         self.history.clear();
@@ -416,7 +475,7 @@ fn changed_cells(e: &WorldEdit) -> Vec<IVec3> {
     let mut cells = Vec::new();
     for c in &e.changes {
         match c {
-            WorldChange::Cell { pos, .. } => cells.push(*pos),
+            WorldChange::Cell { pos, .. } | WorldChange::Entity { pos, .. } => cells.push(*pos),
             WorldChange::Box { region, .. } => {
                 for y in region.min.y..=region.max.y {
                     for z in region.min.z..=region.max.z {
@@ -526,6 +585,7 @@ mod tests {
             model: model(size),
             grid: GridParams::default(),
             base,
+            entities: Vec::new(),
             mc: version::latest(),
             table: Arc::new(table()),
             palette_ids: palette.iter().map(|s| s.to_string()).collect(),

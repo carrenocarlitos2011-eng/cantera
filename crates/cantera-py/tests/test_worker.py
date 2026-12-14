@@ -43,7 +43,15 @@ def parse_delta(b):
     (nr,) = struct.unpack_from("<I", b, off)
     off += 4
     removed = [struct.unpack_from("<iii", b, off + 12 * i) for i in range(nr)]
-    assert off + 12 * nr == len(b)
+    off += 12 * nr
+    # New deltas carry a complete block-entity snapshot after the sections.
+    if off < len(b):
+        (ne,) = struct.unpack_from("<I", b, off)
+        off += 4
+        for _ in range(ne):
+            _, _, _, size = struct.unpack_from("<iiiI", b, off)
+            off += 16 + size
+    assert off == len(b)
     return changed, removed
 
 

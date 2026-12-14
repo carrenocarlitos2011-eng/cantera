@@ -25,7 +25,38 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 /// The format version this cantera writes and the newest it reads.
-pub const EDITS_FORMAT: u64 = 1;
+pub const EDITS_FORMAT: u64 = 2;
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EntityEntry {
+    pub pos: [i32; 3],
+    pub data: Option<EntityData>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EntityData {
+    pub block: String,
+    #[serde(with = "nbt_bytes")]
+    pub nbt: fastnbt::Value,
+}
+
+mod nbt_bytes {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    pub fn serialize<S: Serializer>(
+        v: &fastnbt::Value,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        fastnbt::to_bytes(v)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<fastnbt::Value, D::Error> {
+        let bytes = Vec::<u8>::deserialize(d)?;
+        fastnbt::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditEntry {
@@ -37,6 +68,7 @@ pub enum EditEntry {
 pub struct EditsFile {
     pub mc_version: String,
     pub edits: Vec<EditEntry>,
+    pub entities: Vec<EntityEntry>,
 }
 
 fn bad(msg: impl Into<String>) -> CanteraError {
@@ -103,7 +135,18 @@ impl EditsFile {
             .enumerate()
             .map(|(i, e)| parse_entry(i, e))
             .collect::<Result<_>>()?;
-        Ok(EditsFile { mc_version, edits })
+        let entities = v
+            .get("entities")
+            .map(|v| {
+                serde_json::from_value(v.clone()).map_err(|e| bad(format!("invalid entities: {e}")))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(EditsFile {
+            mc_version,
+            edits,
+            entities,
+        })
     }
 
     /// Writes `<path>.tmp` and renames it over `path`, so a crash never
@@ -134,11 +177,10 @@ impl EditsFile {
                 serde_json::to_writer(&mut w, name).map_err(json)?;
                 w.write_all(b"]")?;
             }
-            w.write_all(if self.edits.is_empty() {
-                b"]}\n"
-            } else {
-                b"\n]}\n"
-            })?;
+            w.write_all(if self.edits.is_empty() { b"]" } else { b"\n]" })?;
+            w.write_all(b", \"entities\": ")?;
+            serde_json::to_writer(&mut w, &self.entities).map_err(json)?;
+            w.write_all(b"}\n")?;
             w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
         std::fs::rename(&tmp, path)?;
@@ -179,6 +221,17 @@ impl EditsFile {
         EditsFile {
             mc_version: mc_version.to_string(),
             edits,
+            entities: w
+                .entity_edits()
+                .into_iter()
+                .map(|(p, data)| EntityEntry {
+                    pos: p.to_array(),
+                    data: data.map(|(block, nbt)| EntityData {
+                        block: block.name().to_string(),
+                        nbt,
+                    }),
+                })
+                .collect(),
         }
     }
 
@@ -219,7 +272,7 @@ impl EditsFile {
     /// an undoable edit.
     pub fn apply_to(&self, w: &mut EditedWorld) -> Result<Vec<String>> {
         let (ops, unknown) = self.ops();
-        let changes = ops
+        let mut changes: Vec<_> = ops
             .into_iter()
             .map(|(_, op, after)| match op {
                 Op::Cell(pos) => WorldChange::Cell {
@@ -234,6 +287,18 @@ impl EditsFile {
                 },
             })
             .collect();
+        for entry in &self.entities {
+            let data = entry
+                .data
+                .as_ref()
+                .map(|data| BlockId::parse(&data.block).map(|block| (block, data.nbt.clone())))
+                .transpose()?;
+            changes.push(WorldChange::Entity {
+                pos: IVec3::from_array(entry.pos),
+                before: None,
+                after: data,
+            });
+        }
         w.apply(&WorldEdit {
             kind: EditKind::Region,
             changes,
@@ -244,6 +309,18 @@ impl EditsFile {
     /// Like [`EditsFile::apply_to`] on a plain world: the blocks are set,
     /// in parallel over sections.
     pub fn apply_to_world(&self, w: &mut World) -> Result<Vec<String>> {
+        let entities = self
+            .entities
+            .iter()
+            .map(|entry| {
+                let data = entry
+                    .data
+                    .as_ref()
+                    .map(|data| BlockId::parse(&data.block).map(|block| (block, &data.nbt)))
+                    .transpose()?;
+                Ok((IVec3::from_array(entry.pos), data))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let (ops, unknown) = self.ops();
         let mut groups: FxHashMap<IVec3, Vec<(Op, BlockId)>> = FxHashMap::default();
         for (key, op, b) in ops {
@@ -267,6 +344,14 @@ impl EditsFile {
                 }
             }
         });
+        for (pos, data) in entities {
+            w.entities.remove(&pos);
+            if let Some((block, nbt)) = data {
+                if w.get(pos) == block {
+                    w.set_entity(pos, nbt.clone());
+                }
+            }
+        }
         Ok(unknown)
     }
 }

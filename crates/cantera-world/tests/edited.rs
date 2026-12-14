@@ -330,3 +330,77 @@ fn intern_keeps_modded_ids() {
     assert_eq!(&*b.name(), "foo:baz");
     assert_eq!(BlockId::intern("stone"), block("stone"));
 }
+#[test]
+fn entity_edit_undo_and_redo() {
+    use cantera_world::{sign, BlockId, EditedWorld, IVec3, World, WorldEditStack};
+    use std::sync::Arc;
+    let mut world = EditedWorld::new(Arc::new(World::new()));
+    let block = BlockId::parse("oak_sign").unwrap();
+    let nbt = sign(&["hello"], false, "black", false, 4000).unwrap();
+    let edit = world.plan_entity(IVec3::ZERO, block, Some(nbt.clone()));
+    let mut history = WorldEditStack::new(1_000_000);
+    history.push(&mut world, edit);
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+    assert!(history.undo(&mut world));
+    assert_eq!(world.materialize().entity(IVec3::ZERO), None);
+    assert!(history.redo(&mut world));
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+}
+
+#[test]
+fn undo_entity_change_restores_base_entity() {
+    use cantera_world::{sign, BlockId, EditedWorld, IVec3, World, WorldEditStack};
+    use std::sync::Arc;
+    let block = BlockId::parse("oak_sign").unwrap();
+    let old = sign(&["old"], false, "black", false, 4000).unwrap();
+    let new = sign(&["new"], false, "black", false, 4000).unwrap();
+    let mut base = World::new();
+    base.set(IVec3::ZERO, block);
+    base.set_entity(IVec3::ZERO, old.clone());
+    let mut world = EditedWorld::new(Arc::new(base));
+    let edit = world.plan_entity(IVec3::ZERO, block, Some(new.clone()));
+    let mut history = WorldEditStack::new(1_000_000);
+    history.push(&mut world, edit);
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&new));
+    history.undo(&mut world);
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&old));
+}
+
+#[test]
+fn replacing_and_restoring_a_block_does_not_resurrect_its_entity() {
+    use cantera_world::{sign, BlockId, EditKind, EditedWorld, IVec3, World, WorldEditStack};
+    use std::sync::Arc;
+    let sign_block = BlockId::parse("oak_sign").unwrap();
+    let stone = BlockId::parse("stone").unwrap();
+    let nbt = sign(&["old"], false, "black", false, 4000).unwrap();
+    let mut base = World::new();
+    base.set(IVec3::ZERO, sign_block);
+    base.set_entity(IVec3::ZERO, nbt.clone());
+    let mut world = EditedWorld::new(Arc::new(base));
+    let mut stack = WorldEditStack::new(1_000_000);
+    let edit = world.plan_set(EditKind::Paint, &[(IVec3::ZERO, stone)]);
+    stack.push(&mut world, edit);
+    let edit = world.plan_set(EditKind::Paint, &[(IVec3::ZERO, sign_block)]);
+    stack.push(&mut world, edit);
+    assert!(world.materialize().entity(IVec3::ZERO).is_none());
+    stack.undo(&mut world);
+    stack.undo(&mut world);
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+}
+
+#[test]
+fn compact_keeps_block_and_entity_overrides() {
+    use cantera_world::{sign, BlockId, EditedWorld, IVec3, World};
+    use std::sync::Arc;
+    let mut world = EditedWorld::new(Arc::new(World::new()));
+    let nbt = sign(&["compact"], false, "black", false, 4000).unwrap();
+    let edit = world.plan_entity(
+        IVec3::ZERO,
+        BlockId::parse("oak_sign").unwrap(),
+        Some(nbt.clone()),
+    );
+    world.apply(&edit);
+    world.compact();
+    assert_eq!(world.entity(IVec3::ZERO), Some(&nbt));
+    assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+}

@@ -256,7 +256,7 @@ mod tests {
         let mut dp = Vec::new();
         dp.extend_from_slice(&(meta.len() as u32).to_le_bytes());
         dp.extend_from_slice(meta);
-        encode_delta(&delta, &mut dp);
+        encode_delta(&delta, &mut dp).unwrap();
         stream.extend_from_slice(&frame_bytes(b'D', &dp));
         // Error
         let err = ScriptError {

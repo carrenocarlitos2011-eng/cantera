@@ -165,6 +165,7 @@ pub struct Converted {
     pub model: ModelParams,
     pub grid: GridParams,
     pub base: Arc<BlockGrid>,
+    pub entities: Vec<(cantera_world::IVec3, fastnbt::Value)>,
     pub mc: &'static McVersion,
     pub table: Arc<BlockTable>,
     /// Blocks the conversion was allowed to use (palette, forced, interior).
@@ -304,6 +305,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 model,
                 grid,
                 base: Arc::new(base),
+                entities: Vec::new(),
                 mc: resolved.mc,
                 table: Arc::new(resolved.table),
                 warnings,
@@ -327,7 +329,13 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             };
             let table = BlockTable::bundled()?;
             let palette_ids = imported.grid.palette.clone();
-            let warnings = match imported.block_entities {
+            let entities: Vec<_> = imported
+                .block_entities_data
+                .iter()
+                .filter_map(cantera_world::entity_from_file)
+                .collect();
+            let dropped = imported.block_entities.saturating_sub(entities.len());
+            let warnings = match dropped {
                 0 => Vec::new(),
                 count => vec![Warning::BlockEntitiesDropped { count }],
             };
@@ -336,6 +344,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 model,
                 grid: GridParams::default(),
                 base: Arc::new(imported.grid),
+                entities,
                 mc,
                 table: Arc::new(table),
                 palette_ids,
@@ -959,7 +968,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut w = Worker::spawn(Box::new(|| {}));
         let file = ProjectFile {
-            format: 2,
+            format: 3,
             source: project_file::Source::Model {
                 path: "a.stl".into(),
                 model: ModelParams::default(),
@@ -967,6 +976,7 @@ mod tests {
             },
             active: None,
             edits: vec![(0, -3, 0, "minecraft:stone".into())],
+            entities: vec![],
         };
         let path = dir.path().join("p.cantera");
         w.submit(Job::SaveProject {
@@ -1017,6 +1027,32 @@ mod tests {
             panic!("expected a grid");
         };
         assert_eq!(c.mc.name, "1.20.4", "an explicit choice wins");
+    }
+
+    #[test]
+    fn open_schematic_preserves_block_entities() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sign.schem");
+        let mut source = World::new();
+        let pos = cantera_world::IVec3::ZERO;
+        source.set(pos, cantera_world::BlockId::parse("oak_sign").unwrap());
+        let nbt = cantera_world::sign(&["Hello"], false, "black", false, 4000).unwrap();
+        source.set_entity(pos, nbt.clone());
+        source
+            .save(&path, version::latest(), None, &cantera_core::NoReport)
+            .unwrap();
+        let mut worker = Worker::spawn(Box::new(|| {}));
+        worker.submit(Job::OpenSchematic {
+            path,
+            model: ModelParams::default(),
+            chosen: None,
+            game: None,
+        });
+        let Output::Converted(converted) = done(&mut worker).1.unwrap() else {
+            panic!("expected a schematic");
+        };
+        assert_eq!(converted.entities, vec![(pos, nbt)]);
+        assert!(converted.warnings.is_empty());
     }
 
     #[test]

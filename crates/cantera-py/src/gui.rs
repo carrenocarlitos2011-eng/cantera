@@ -36,7 +36,7 @@ pub fn _delta<'py>(
         .detach(|| {
             let known = decode_known(known)?;
             let mut out = Vec::new();
-            encode_delta(&w.delta_since(&known), &mut out);
+            encode_delta(&w.delta_since(&known), &mut out)?;
             Ok(out)
         })
         .map_err(|e| from_core("_delta(known)", e))?;

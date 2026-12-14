@@ -347,7 +347,7 @@ mod tests {
         let mut w = World::new();
         w.set(IVec3::new(1, 2, 3), BlockId::parse("stone").unwrap());
         let mut out = Vec::new();
-        encode_delta(&w.delta_since(&Known::default()), &mut out);
+        encode_delta(&w.delta_since(&Known::default()), &mut out).unwrap();
         out
     }
 

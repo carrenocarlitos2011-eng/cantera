@@ -77,8 +77,47 @@ fn village(seed: u64) -> World {
 
 fn roundtrip(d: &Delta) -> Delta {
     let mut bytes = Vec::new();
-    encode_delta(d, &mut bytes);
+    encode_delta(d, &mut bytes).unwrap();
     decode_delta(&bytes).unwrap()
+}
+
+#[test]
+fn delta_updates_and_removes_entities_when_blocks_do_not_change() {
+    let pos = IVec3::ZERO;
+    let block = BlockId::parse("oak_sign").unwrap();
+    let first = cantera_world::sign(&["first"], false, "black", false, 4000).unwrap();
+    let second = cantera_world::sign(&["second"], true, "red", false, 4000).unwrap();
+    let mut source = World::new();
+    source.set(pos, block);
+    source.set_entity(pos, first);
+    let mut dest = World::new();
+    dest.apply_delta(&roundtrip(&source.delta_since(&Known::default())))
+        .unwrap();
+    source.set_entity(pos, second.clone());
+    let delta = roundtrip(&source.delta_since(&dest.section_hashes()));
+    assert!(delta.changed.is_empty());
+    dest.apply_delta(&delta).unwrap();
+    assert_eq!(dest.entity(pos), Some(&second));
+    source.set(pos, BlockId::AIR);
+    source.set(pos, block);
+    dest.apply_delta(&roundtrip(&source.delta_since(&dest.section_hashes())))
+        .unwrap();
+    assert!(dest.entity(pos).is_none());
+}
+
+#[test]
+fn legacy_delta_keeps_unchanged_entities() {
+    let pos = IVec3::ZERO;
+    let mut world = World::new();
+    world.set(pos, BlockId::parse("oak_sign").unwrap());
+    let nbt = cantera_world::sign(&["old"], false, "black", false, 4000).unwrap();
+    world.set_entity(pos, nbt.clone());
+    let mut legacy = world.delta_since(&world.section_hashes());
+    legacy.entities = None;
+    let decoded = roundtrip(&legacy);
+    assert!(decoded.entities.is_none());
+    world.apply_delta(&decoded).unwrap();
+    assert_eq!(world.entity(pos), Some(&nbt));
 }
 
 #[test]
@@ -180,7 +219,7 @@ fn bad_delta_leaves_world_untouched() {
     }
     let (_, d) = bad_setup();
     let mut bytes = Vec::new();
-    encode_delta(&d, &mut bytes);
+    encode_delta(&d, &mut bytes).unwrap();
     assert!(decode_delta(&bytes[..bytes.len() / 2]).is_err());
     bytes.push(0);
     assert!(decode_delta(&bytes).is_err(), "trailing bytes");

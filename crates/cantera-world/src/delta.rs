@@ -28,10 +28,12 @@ pub struct RawSection {
 }
 
 /// The sections that changed since a [`Known`], and the ones that are gone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Delta {
     pub changed: Vec<RawSection>,
     pub removed: Vec<IVec3>,
+    /// Complete entity snapshot; `None` is a legacy delta without entities.
+    pub entities: Option<Vec<(IVec3, fastnbt::Value)>>,
 }
 
 /// Section hashes one side holds, by section key.
@@ -155,7 +157,17 @@ impl World {
             .filter(|k| self.sections.get(k).is_none_or(|s| names.empty(s)))
             .collect();
         removed.sort_unstable_by_key(|k| k.to_array());
-        Delta { changed, removed }
+        let mut entities: Vec<_> = self
+            .entities(None)
+            .into_iter()
+            .map(|(p, v)| (p, v.clone()))
+            .collect();
+        entities.sort_unstable_by_key(|(p, _)| p.to_array());
+        Delta {
+            changed,
+            removed,
+            entities: Some(entities),
+        }
     }
 
     /// Applies `d`: checks and translates every section first (names
@@ -190,6 +202,21 @@ impl World {
             self.insert_raw_section(k, s);
             touched.push(k);
         }
+        if let Some(entities) = &d.entities {
+            touched.extend(
+                self.entities(None)
+                    .into_iter()
+                    .map(|(p, _)| crate::geom::section_key(p)),
+            );
+            self.entities.clear();
+            for (pos, nbt) in entities {
+                if self.set_entity(*pos, nbt.clone()) {
+                    touched.push(crate::geom::section_key(*pos));
+                }
+            }
+        } else {
+            self.prune_entities();
+        }
         touched.sort_unstable_by_key(|k| k.to_array());
         touched.dedup();
         Ok(touched)
@@ -211,8 +238,27 @@ fn put_key(out: &mut Vec<u8>, k: IVec3) {
 
 /// Writes `d` as: `u32 n; n × [i32 x, i32 y, i32 z, u64 hash, u8 bits,
 /// u16 npal, npal × (u16 len, utf8), u32 nwords, nwords × u64];
-/// u32 nremoved; nremoved × [i32 x, i32 y, i32 z]`, all little-endian.
-pub fn encode_delta(d: &Delta, out: &mut Vec<u8>) {
+/// u32 nremoved; nremoved × [i32 x, i32 y, i32 z]`, followed when present
+/// by `u32 nentities; nentities × [i32 x, i32 y, i32 z, u32 size, NBT]`.
+/// Integers are little-endian; NBT uses its standard big-endian encoding.
+pub fn encode_delta(d: &Delta, out: &mut Vec<u8>) -> Result<()> {
+    let entities = d
+        .entities
+        .as_ref()
+        .map(|entities| {
+            entities
+                .iter()
+                .map(|(pos, nbt)| {
+                    let bytes =
+                        fastnbt::to_bytes(nbt).map_err(|e| bad(format!("entity at {pos}: {e}")))?;
+                    if bytes.len() > u32::MAX as usize {
+                        return Err(bad("entity is too large".into()));
+                    }
+                    Ok((*pos, bytes))
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
     let size: usize = d
         .changed
         .iter()
@@ -238,6 +284,15 @@ pub fn encode_delta(d: &Delta, out: &mut Vec<u8>) {
     for &k in &d.removed {
         put_key(out, k);
     }
+    if let Some(entities) = entities {
+        out.extend((entities.len() as u32).to_le_bytes());
+        for (pos, bytes) in entities {
+            put_key(out, pos);
+            out.extend((bytes.len() as u32).to_le_bytes());
+            out.extend(bytes);
+        }
+    }
+    Ok(())
 }
 
 /// Writes `k` as `u32 n; n × [i32 x, i32 y, i32 z, u64 hash]` (LE).
@@ -352,8 +407,26 @@ pub fn decode_delta(b: &[u8]) -> Result<Delta> {
     }
     let n = r.count(12)?;
     let removed = (0..n).map(|_| r.key()).collect::<Result<_>>()?;
+    let entities = if r.0.is_empty() {
+        None
+    } else {
+        let count = r.count(16)?;
+        let mut entities = Vec::with_capacity(count);
+        for _ in 0..count {
+            let pos = r.key()?;
+            let size = r.u32()? as usize;
+            let nbt = fastnbt::from_bytes(r.take(size)?)
+                .map_err(|e| bad(format!("entity at {pos}: {e}")))?;
+            entities.push((pos, nbt));
+        }
+        Some(entities)
+    };
     r.finish()?;
-    Ok(Delta { changed, removed })
+    Ok(Delta {
+        changed,
+        removed,
+        entities,
+    })
 }
 
 /// Reads what [`encode_known`] wrote.

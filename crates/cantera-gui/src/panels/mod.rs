@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod check;
+pub mod entity;
 pub mod inspect;
 pub mod paste;
 pub mod pattern;

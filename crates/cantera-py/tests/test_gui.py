@@ -56,7 +56,7 @@ def test_apply_edits_unknown_block(tmp_path):
 def test_apply_edits_bad_file(tmp_path):
     w = c.World()
     with pytest.raises(c.CanteraError, match="newer cantera"):
-        w.apply_edits(write_edits(tmp_path / "x.edits.json", [], fmt=2))
+        w.apply_edits(write_edits(tmp_path / "x.edits.json", [], fmt=3))
     with pytest.raises(OSError):
         w.apply_edits(tmp_path / "missing.edits.json")
 
@@ -105,7 +105,8 @@ def test_delta_bytes_roundtrip():
     assert struct.unpack_from("<I", d)[0] == n
     # Knowing every section already: nothing changed, nothing removed.
     known = bytearray(struct.pack("<I", 0))
-    assert _cantera._delta(c.World(), bytes(known)) == b"\0" * 8
+    # The final zero count is the complete (empty) block-entity snapshot.
+    assert _cantera._delta(c.World(), bytes(known)) == b"\0" * 12
 
 
 def test_delta_rejects_bad_known():

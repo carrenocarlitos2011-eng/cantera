@@ -27,7 +27,26 @@ pub fn op_edit<T>(
                 .collect::<Vec<_>>()
         })
         .collect();
-    Ok((world.plan_set(EditKind::Region, &cells), out))
+    let mut edit = world.plan_set(EditKind::Region, &cells);
+    let mut positions: Vec<_> = before.entities(None).into_iter().map(|(p, _)| p).collect();
+    positions.extend(after.entities(None).into_iter().map(|(p, _)| p));
+    positions.sort_unstable_by_key(|p| (p.y, p.z, p.x));
+    positions.dedup();
+    for pos in positions {
+        if before.entity(pos) != after.entity(pos)
+            || (after.entity(pos).is_some() && before.get(pos) != after.get(pos))
+        {
+            let change = world
+                .plan_entity(pos, after.get(pos), after.entity(pos).cloned())
+                .changes
+                .into_iter()
+                .rev()
+                .find(|c| matches!(c, cantera_world::WorldChange::Entity { .. }))
+                .expect("plan_entity always includes an entity change");
+            edit.changes.push(change);
+        }
+    }
+    Ok((edit, out))
 }
 
 /// The 4096 cells of a section, `x + z*16 + y*256`.
@@ -125,6 +144,61 @@ mod tests {
         })
         .unwrap();
         assert_eq!(edit.changes.len(), 1);
+    }
+
+    #[test]
+    fn operation_preserves_entity_changes_and_undoes_them() {
+        let mut world = EditedWorld::new(Arc::new(World::new()));
+        let nbt = cantera_world::sign(&["copied"], false, "black", false, 4000).unwrap();
+        let (edit, ()) = op_edit(&world, |w| {
+            w.set(IVec3::ZERO, id("oak_sign"));
+            w.set_entity(IVec3::ZERO, nbt.clone());
+            Ok(())
+        })
+        .unwrap();
+        let mut history = WorldEditStack::new(1 << 20);
+        history.push(&mut world, edit);
+        assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+        history.undo(&mut world);
+        assert!(world.materialize().entity(IVec3::ZERO).is_none());
+    }
+
+    #[test]
+    fn operation_keeps_same_nbt_when_its_owner_changes() {
+        let nbt = cantera_world::container("chest", &[], 4000).unwrap();
+        let mut base = World::new();
+        base.set(IVec3::ZERO, id("chest"));
+        base.set_entity(IVec3::ZERO, nbt.clone());
+        let mut world = EditedWorld::new(Arc::new(base));
+        let (edit, ()) = op_edit(&world, |w| {
+            w.set(IVec3::ZERO, id("barrel"));
+            w.set_entity(IVec3::ZERO, nbt.clone());
+            Ok(())
+        })
+        .unwrap();
+        world.apply(&edit);
+        assert_eq!(world.materialize().entity(IVec3::ZERO), Some(&nbt));
+    }
+
+    #[test]
+    fn operation_captures_entity_only_changes() {
+        let pos = IVec3::ZERO;
+        let mut base = World::new();
+        base.set(pos, id("oak_sign"));
+        let old = cantera_world::sign(&["old"], false, "black", false, 4000).unwrap();
+        let new = cantera_world::sign(&["new"], false, "black", false, 4000).unwrap();
+        base.set_entity(pos, old.clone());
+        let mut world = EditedWorld::new(Arc::new(base));
+        let (edit, ()) = op_edit(&world, |w| {
+            w.set_entity(pos, new.clone());
+            Ok(())
+        })
+        .unwrap();
+        let mut history = WorldEditStack::new(1 << 20);
+        history.push(&mut world, edit);
+        assert_eq!(world.materialize().entity(pos), Some(&new));
+        history.undo(&mut world);
+        assert_eq!(world.materialize().entity(pos), Some(&old));
     }
 
     #[test]

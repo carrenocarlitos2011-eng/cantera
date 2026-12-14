@@ -175,16 +175,36 @@ fn unknown_block_reported() {
 }
 
 #[test]
-fn format_2_rejected() {
+fn newer_format_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("x.edits.json");
     std::fs::write(
         &path,
-        r#"{"format": 2, "mc_version": "1.21.4", "edits": []}"#,
+        r#"{"format": 3, "mc_version": "1.21.4", "edits": []}"#,
     )
     .unwrap();
     let err = EditsFile::read(&path).unwrap_err().to_string();
     assert!(err.contains("newer cantera"), "{err}");
+}
+
+#[test]
+fn entity_edits_survive_sidecar_and_apply_to_plain_world() {
+    let mut edited = EditedWorld::new(Arc::new(World::new()));
+    let nbt = cantera_world::sign(&["hello"], true, "red", false, 4000).unwrap();
+    let edit = edited.plan_entity(IVec3::ZERO, block("oak_sign"), Some(nbt.clone()));
+    edited.apply(&edit);
+    let file = EditsFile::from_world(&edited, "1.21.4");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entities.edits.json");
+    file.write_atomic(&path).unwrap();
+    let restored = EditsFile::read(&path).unwrap();
+    assert_eq!(restored, file);
+    let mut other = EditedWorld::new(Arc::new(World::new()));
+    restored.apply_to(&mut other).unwrap();
+    assert_eq!(other.materialize().entity(IVec3::ZERO), Some(&nbt));
+    let mut plain = World::new();
+    restored.apply_to_world(&mut plain).unwrap();
+    assert_eq!(plain.entity(IVec3::ZERO), Some(&nbt));
 }
 
 #[test]

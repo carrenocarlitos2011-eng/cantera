@@ -203,6 +203,7 @@ mod tests {
         let mut out = Vec::new();
         for c in &edit.changes {
             match c {
+                WorldChange::Entity { .. } => {}
                 WorldChange::Cell { pos, after, .. } => out.push((*pos, *after)),
                 WorldChange::Box { region, after, .. } => {
                     for x in region.min.x..=region.max.x {

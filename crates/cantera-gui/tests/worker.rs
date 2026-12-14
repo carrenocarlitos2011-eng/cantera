@@ -252,3 +252,47 @@ fn console_run_shows_a_box() {
     }
     panic!("timed out waiting for the console run");
 }
+
+#[test]
+fn worker_transfers_block_entity() {
+    let Some(interp) = test_python() else {
+        eprintln!("skipped: CANTERA_TEST_PYTHON not set");
+        return;
+    };
+    let tmp = tempfile::TempDir::new().unwrap();
+    let script = tmp.path().join("sign.py");
+    std::fs::write(
+        &script,
+        cantera_gui::panels::agent::console_source("w.sign((0, 0, 0), ['Hello'])"),
+    )
+    .unwrap();
+    let mut pool = Pool::new(Box::new(PythonSpawner {
+        interpreter: interp,
+    }));
+    let run = pool.run(RunRequest {
+        script,
+        args: Vec::new(),
+        mc_version: None,
+        known: Known::default(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        for event in pool.poll() {
+            match event {
+                PoolEvent::Result { run: r, delta, .. } if r == run => {
+                    let mut world = cantera_world::World::new();
+                    world.apply_delta(&delta).unwrap();
+                    assert!(world.entity(cantera_world::IVec3::ZERO).is_some());
+                    return;
+                }
+                PoolEvent::Failed { error, .. } => panic!("script failed: {error:?}"),
+                PoolEvent::Crashed {
+                    code, stderr_tail, ..
+                } => panic!("worker crashed ({code:?}): {stderr_tail}"),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for the sign");
+}

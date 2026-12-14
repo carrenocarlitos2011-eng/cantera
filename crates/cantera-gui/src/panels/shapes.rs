@@ -4,8 +4,8 @@ use crate::panels::pattern::PatternEditor;
 use crate::tools::Selection;
 use crate::world_ops::op_edit;
 use cantera_world::{
-    dome, Axis, Cuboid, Cylinder, DVec3, EditedWorld, Ellipsoid, IBox, IVec3, Pattern, Result,
-    RoofKind, Shape, Torus, WorldEdit,
+    dome, spline, Axis, Cuboid, CurveKind, Cylinder, DVec3, EditedWorld, Ellipsoid, IBox, IVec3,
+    Pattern, Result, RoofKind, Shape, Torus, WorldEdit,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,11 +34,17 @@ pub enum ShapeKind {
         rise: i32,
         thickness: i32,
     },
+    Sweep {
+        points: Vec<IVec3>,
+        radius: f64,
+        curve: CurveKind,
+        spacing: f64,
+    },
 }
 
 impl ShapeKind {
     /// One of each kind with its starting values, in menu order.
-    pub fn all() -> [ShapeKind; 7] {
+    pub fn all() -> [ShapeKind; 8] {
         [
             ShapeKind::Box { hollow: false },
             ShapeKind::Sphere,
@@ -57,6 +63,12 @@ impl ShapeKind {
             ShapeKind::Arch {
                 rise: 3,
                 thickness: 1,
+            },
+            ShapeKind::Sweep {
+                points: vec![IVec3::ZERO, IVec3::ONE],
+                radius: 1.0,
+                curve: CurveKind::CatmullRom,
+                spacing: 1.0,
             },
         ]
     }
@@ -87,6 +99,33 @@ impl ShapeDialog {
 /// The box the shape may touch, outlined while the window is open: the
 /// selection, plus the slopes over a roof and the curve over an arch.
 pub fn preview_box(sel: Selection, kind: &ShapeKind) -> (IVec3, IVec3) {
+    if let ShapeKind::Sweep {
+        points,
+        radius,
+        curve,
+        ..
+    } = kind
+    {
+        if let Some(first) = points.first() {
+            let (lo, hi) = points
+                .iter()
+                .copied()
+                .fold((*first, *first), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            let r = radius.floor().clamp(0.0, 32.0) as i32;
+            // Catmull–Rom can overshoot the control-point bounds. Half the
+            // span is a conservative bound for its cubic interpolation.
+            let extra = if *curve == CurveKind::CatmullRom {
+                let span = hi.as_i64vec3() - lo.as_i64vec3();
+                (span / 2)
+                    .min(glam::I64Vec3::splat(i32::MAX as i64))
+                    .as_ivec3()
+            } else {
+                IVec3::ZERO
+            };
+            let pad = extra.saturating_add(IVec3::splat(r));
+            return (lo.saturating_sub(pad), hi.saturating_add(pad));
+        }
+    }
     let (lo, mut hi) = (sel.min(), sel.max());
     match kind {
         ShapeKind::Roof { .. } => {
@@ -202,6 +241,21 @@ pub fn shape_edit(
                 w.roof(area, *kind, stairs, slab, full.as_deref())?;
             }
             ShapeKind::Arch { rise, thickness } => w.arch(sel.a, sel.b, *rise, *thickness, pat)?,
+            ShapeKind::Sweep {
+                points,
+                radius,
+                curve,
+                spacing,
+            } => {
+                let controls: Vec<_> = points.iter().map(|p| p.as_dvec3()).collect();
+                let path = spline(&controls, *curve, *spacing)?;
+                if path.len() > 5_000_000 {
+                    return Err(cantera_world::CanteraError::InvalidArgument(
+                        "the curve has more than 5000000 samples; increase spacing".into(),
+                    ));
+                }
+                w.sweep(&path, *radius, pat)?;
+            }
         }
         Ok(())
     })?;
@@ -218,11 +272,33 @@ mod tests {
         EditedWorld::new(Arc::new(World::new()))
     }
 
+    #[test]
+    fn sweep_uses_points_and_undoes_in_one_step() {
+        let mut world = empty();
+        let kind = ShapeKind::Sweep {
+            points: vec![IVec3::ZERO, IVec3::new(5, 0, 0)],
+            radius: 0.0,
+            curve: CurveKind::CatmullRom,
+            spacing: 1.0,
+        };
+        let pat = cantera_world::Pattern::Block(BlockId::parse("stone").unwrap());
+        let edit = shape_edit(&world, sel([0, 0, 0], [1, 1, 1]), &kind, &pat).unwrap();
+        let mut stack = cantera_world::WorldEditStack::new(1 << 20);
+        stack.push(&mut world, edit);
+        assert_eq!(
+            world.get(IVec3::new(5, 0, 0)),
+            BlockId::parse("stone").unwrap()
+        );
+        stack.undo(&mut world);
+        assert!(world.get(IVec3::new(5, 0, 0)).is_air());
+    }
+
     /// Every cell the edit sets, with its new block.
     fn placed(edit: &WorldEdit) -> Vec<(IVec3, BlockId)> {
         let mut out = Vec::new();
         for c in &edit.changes {
             match c {
+                WorldChange::Entity { .. } => {}
                 WorldChange::Cell { pos, after, .. } => out.push((*pos, *after)),
                 WorldChange::Box { region, after, .. } => {
                     for x in region.min.x..=region.max.x {

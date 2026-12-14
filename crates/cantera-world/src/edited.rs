@@ -16,6 +16,12 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldChange {
+    /// Entity layer value; outer `None` means use the base.
+    Entity {
+        pos: IVec3,
+        before: Option<Option<(BlockId, fastnbt::Value)>>,
+        after: Option<(BlockId, fastnbt::Value)>,
+    },
     /// One cell. `before` is the layer's state (`None`: no edit there).
     Cell {
         pos: IVec3,
@@ -44,9 +50,24 @@ impl WorldEdit {
             EditKind::Replace { from, to } => from.len() + to.len(),
             _ => 0,
         };
+        let nbt_bytes: usize = self
+            .changes
+            .iter()
+            .map(|change| match change {
+                WorldChange::Entity { before, after, .. } => before
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .into_iter()
+                    .chain(after.as_ref())
+                    .map(|(_, nbt)| fastnbt::to_bytes(nbt).map_or(0, |bytes| bytes.len()))
+                    .sum::<usize>(),
+                _ => 0,
+            })
+            .sum();
         std::mem::size_of::<WorldEdit>()
             + self.changes.len() * std::mem::size_of::<WorldChange>()
             + names
+            + nbt_bytes
     }
 }
 
@@ -93,6 +114,7 @@ pub struct EditedWorld {
     base: Arc<World>,
     /// Never holds a `Uniform(NO_EDIT)` section.
     edits: Arc<FxHashMap<IVec3, Arc<Section>>>,
+    entities: Arc<FxHashMap<IVec3, Option<(BlockId, fastnbt::Value)>>>,
 }
 
 impl EditedWorld {
@@ -100,6 +122,7 @@ impl EditedWorld {
         EditedWorld {
             base,
             edits: Arc::default(),
+            entities: Arc::default(),
         }
     }
 
@@ -138,6 +161,69 @@ impl EditedWorld {
         self.layer(p)
     }
 
+    /// Entity overrides, including removals, in deterministic order.
+    pub fn entity_edits(&self) -> Vec<(IVec3, Option<(BlockId, fastnbt::Value)>)> {
+        let mut entries: Vec<_> = self.entities.iter().map(|(&p, v)| (p, v.clone())).collect();
+        entries.sort_unstable_by_key(|(p, _)| (p.y, p.z, p.x));
+        entries
+    }
+
+    /// Reclaim unused section storage without changing visible blocks or edits.
+    pub fn compact(&mut self) {
+        Arc::make_mut(&mut self.base).compact();
+        let edits = Arc::make_mut(&mut self.edits);
+        edits
+            .par_iter_mut()
+            .for_each(|(_, section)| Arc::make_mut(section).compact());
+        edits.retain(|_, section| !matches!(**section, Section::Uniform(NO_EDIT)));
+        edits.shrink_to_fit();
+        Arc::make_mut(&mut self.entities).shrink_to_fit();
+    }
+
+    /// The entity currently visible at a position, if its owning block remains.
+    pub fn entity(&self, pos: IVec3) -> Option<&fastnbt::Value> {
+        match self.entities.get(&pos) {
+            Some(Some((owner, value))) if self.get(pos) == *owner => Some(value),
+            Some(_) => None,
+            None if self.get(pos) == self.base.get(pos) => self.base.entity(pos),
+            None => None,
+        }
+    }
+
+    fn entity_removals(&self, predicate: impl Fn(IVec3) -> bool) -> Vec<WorldChange> {
+        let mut positions: FxHashSet<_> = self
+            .base
+            .entities(None)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        positions.extend(self.entities.keys().copied());
+        positions
+            .into_iter()
+            .filter(|&pos| predicate(pos) && self.entity(pos).is_some())
+            .map(|pos| WorldChange::Entity {
+                pos,
+                before: self.entities.get(&pos).cloned(),
+                after: None,
+            })
+            .collect()
+    }
+
+    /// Plan a block and its entity as one undoable edit.
+    pub fn plan_entity(
+        &self,
+        pos: IVec3,
+        block: BlockId,
+        nbt: Option<fastnbt::Value>,
+    ) -> WorldEdit {
+        let mut edit = self.plan_set(EditKind::Region, &[(pos, block)]);
+        let before = self.entities.get(&pos).cloned();
+        let after = nbt.map(|v| (block, v));
+        edit.changes
+            .push(WorldChange::Entity { pos, before, after });
+        edit
+    }
+
     /// A box around every block shown: the base's bounds and the non-air
     /// edits. Larger than needed where edits cleared base blocks.
     pub fn bounds(&self) -> Option<IBox> {
@@ -154,14 +240,21 @@ impl EditedWorld {
         }
     }
 
-    /// Number of edited cells.
+    /// Number of positions with a block or entity override.
     pub fn edit_count(&self) -> u64 {
-        self.edits
+        let blocks: u64 = self
+            .edits
             .values()
             .flat_map(|s| s.counts())
             .filter(|(b, _)| *b != NO_EDIT)
             .map(|(_, n)| n as u64)
-            .sum()
+            .sum();
+        blocks
+            + self
+                .entities
+                .keys()
+                .filter(|&&pos| self.layer(pos).is_none())
+                .count() as u64
     }
 
     /// Keys of the sections the base or the layer holds, each once.
@@ -211,11 +304,19 @@ impl EditedWorld {
                 }
             }
         }
-        let changes = pending
+        let mut changes: Vec<_> = pending
             .into_iter()
             .filter(|c| c.2 != c.3)
             .map(|(pos, before, _, after)| WorldChange::Cell { pos, before, after })
             .collect();
+        let changed: FxHashSet<_> = changes
+            .iter()
+            .filter_map(|c| match c {
+                WorldChange::Cell { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect();
+        changes.extend(self.entity_removals(|pos| changed.contains(&pos)));
         WorldEdit { kind, changes }
     }
 
@@ -224,7 +325,7 @@ impl EditedWorld {
     /// [`WorldChange::Box`] per section where the layer is uniform.
     pub fn plan_fill(&self, kind: EditKind, region: IBox, block: BlockId) -> WorldEdit {
         let keys: Vec<IVec3> = region.sections().collect();
-        let changes = keys
+        let mut changes: Vec<_> = keys
             .par_iter()
             .flat_map_iter(|&key| {
                 let sub = region
@@ -254,6 +355,7 @@ impl EditedWorld {
                 }
             })
             .collect();
+        changes.extend(self.entity_removals(|pos| region.contains(pos) && self.get(pos) != block));
         WorldEdit { kind, changes }
     }
 
@@ -274,10 +376,13 @@ impl EditedWorld {
             Some(r) => r.sections().collect(),
             None => self.section_keys(),
         };
-        let changes = keys
+        let mut changes: Vec<_> = keys
             .par_iter()
             .flat_map_iter(|&key| self.replace_in_section(key, region, from, to))
             .collect();
+        changes.extend(self.entity_removals(|pos| {
+            region.is_none_or(|r| r.contains(pos)) && self.get(pos) == from
+        }));
         WorldEdit { kind, changes }
     }
 
@@ -329,29 +434,46 @@ impl EditedWorld {
     }
 
     pub fn apply(&mut self, e: &WorldEdit) {
-        self.write(e.changes.iter().map(|c| match *c {
+        self.write(e.changes.iter().filter_map(|c| match *c {
             WorldChange::Cell { pos, after, .. } => {
-                (section_key(pos), Target::Cell(local(pos)), after)
+                Some((section_key(pos), Target::Cell(local(pos)), after))
             }
             WorldChange::Box { region, after, .. } => {
-                (section_key(region.min), Target::Region(region), after)
+                Some((section_key(region.min), Target::Region(region), after))
             }
+            WorldChange::Entity { .. } => None,
         }));
+        for change in &e.changes {
+            if let WorldChange::Entity { pos, after, .. } = change {
+                Arc::make_mut(&mut self.entities).insert(*pos, after.clone());
+            }
+        }
     }
 
     pub fn revert(&mut self, e: &WorldEdit) {
-        self.write(e.changes.iter().rev().map(|c| match *c {
-            WorldChange::Cell { pos, before, .. } => (
+        self.write(e.changes.iter().rev().filter_map(|c| match *c {
+            WorldChange::Cell { pos, before, .. } => Some((
                 section_key(pos),
                 Target::Cell(local(pos)),
                 before.unwrap_or(NO_EDIT),
-            ),
-            WorldChange::Box { region, before, .. } => (
+            )),
+            WorldChange::Box { region, before, .. } => Some((
                 section_key(region.min),
                 Target::Region(region),
                 before.unwrap_or(NO_EDIT),
-            ),
+            )),
+            WorldChange::Entity { .. } => None,
         }));
+        for change in e.changes.iter().rev() {
+            if let WorldChange::Entity { pos, before, .. } = change {
+                let entities = Arc::make_mut(&mut self.entities);
+                if let Some(value) = before {
+                    entities.insert(*pos, value.clone());
+                } else {
+                    entities.remove(pos);
+                }
+            }
+        }
     }
 
     /// Writes layer values, grouped by section and in parallel over
@@ -410,6 +532,19 @@ impl EditedWorld {
         out
     }
 
+    /// Positions to report to an agent, including entity-only edits.
+    pub fn reported_edits(&self) -> Vec<(IVec3, BlockId)> {
+        let mut edits = self.edits();
+        edits.extend(
+            self.entities
+                .keys()
+                .filter(|&&p| self.layer(p).is_none())
+                .map(|&p| (p, self.get(p))),
+        );
+        edits.sort_unstable_by_key(|(p, _)| (p.y, p.z, p.x));
+        edits
+    }
+
     /// The base with the edits written in, as a plain world (sections the
     /// layer does not touch stay shared with the base).
     pub fn materialize(&self) -> World {
@@ -427,6 +562,14 @@ impl EditedWorld {
                 s.compact();
             }
         });
+        for (&pos, entity) in self.entities.iter() {
+            w.entities.remove(&pos);
+            if let Some((block, nbt)) = entity {
+                if w.get(pos) == *block {
+                    w.set_entity(pos, nbt.clone());
+                }
+            }
+        }
         w.take_dirty();
         w
     }
