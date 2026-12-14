@@ -1,6 +1,7 @@
 //! The brand look: palettes from the logo, egui style, fonts. Applied once at
 //! startup and again only when the mode changes.
 
+use cantera_world::IssueKind;
 use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +42,16 @@ pub struct Palette {
     pub selection: Color32,
     pub danger: Color32,
     pub warning: Color32,
+}
+
+/// Color of a check issue's mark, as `highlight_issues` in AGENTS.md: red for
+/// structure and physics, cyan for loose fluid, amber for the rest.
+pub fn issue_color(kind: IssueKind, pal: &Palette) -> Color32 {
+    match kind {
+        IssueKind::LooseFluid => Color32::from_rgb(0x3f, 0xb8, 0xc4),
+        IssueKind::Floating | IssueKind::TooNew | IssueKind::BlockedAccess => pal.warning,
+        _ => pal.danger,
+    }
 }
 
 impl Palette {
@@ -266,5 +277,21 @@ mod tests {
         let p = Palette::dark();
         assert_eq!(p.text, Color32::from_rgb(0xea, 0xe5, 0xdc));
         assert_eq!(p.accent, Color32::from_rgb(0xd9, 0x77, 0x42));
+    }
+
+    #[test]
+    fn issue_colors_follow_agents_md() {
+        use cantera_world::IssueKind;
+        for p in [Palette::dark(), Palette::light()] {
+            let red = issue_color(IssueKind::BrokenDoor, &p);
+            let cyan = issue_color(IssueKind::LooseFluid, &p);
+            let amber = issue_color(IssueKind::Floating, &p);
+            assert_eq!(red, p.danger);
+            assert_eq!(amber, p.warning);
+            assert!(red != cyan && cyan != amber && red != amber);
+            assert_eq!(issue_color(IssueKind::TooNew, &p), amber);
+            assert_eq!(issue_color(IssueKind::BlockedAccess, &p), amber);
+            assert_eq!(issue_color(IssueKind::Unsupported, &p), red);
+        }
     }
 }

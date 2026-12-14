@@ -4,6 +4,7 @@
 use crate::frame_stats::FrameStats;
 use crate::i18n::Locale;
 use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
+use crate::panels::check::CheckPanel;
 use crate::project_file::{self, Source};
 use crate::script::{
     pool::{Pool, PythonSpawner},
@@ -30,11 +31,12 @@ use crate::view::mesher::{
 use crate::view::pick::{pick, Hit};
 use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
 use crate::view::shape::texture_sources;
+use crate::world_ops;
 use cantera_core::{
     format_count, python::find_python, version, BlockFaces, BlockTable, FillMode, ModelParams,
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
-use cantera_world::{BlockId, EditedWorld, World, WorldEdit};
+use cantera_world::{BlockId, EditedWorld, Issue, World, WorldEdit};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, UVec3, Vec2, Vec3};
@@ -65,10 +67,20 @@ fn is_script(path: &Path) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScriptTab {
+enum BottomTab {
     Output,
     Errors,
     Checks,
+    Review,
+}
+
+impl BottomTab {
+    fn needs_script(self) -> bool {
+        matches!(
+            self,
+            BottomTab::Output | BottomTab::Errors | BottomTab::Checks
+        )
+    }
 }
 
 fn is_schematic(path: &Path) -> bool {
@@ -194,8 +206,11 @@ pub struct CanteraApp {
     script_session: Option<ScriptSession>,
     script_pool: Option<Pool>,
     script_watcher: Option<Watcher>,
-    script_panel_open: bool,
-    script_tab: ScriptTab,
+    bottom_open: bool,
+    bottom_tab: BottomTab,
+    check: CheckPanel,
+    check_gen: u64,
+    checking: bool,
     script_first_frame: bool,
     /// The local server `cantera.mcp` connects to; `None` when it could
     /// not start.
@@ -351,8 +366,11 @@ impl CanteraApp {
             script_session: None,
             script_pool: None,
             script_watcher: None,
-            script_panel_open: true,
-            script_tab: ScriptTab::Output,
+            bottom_open: true,
+            bottom_tab: BottomTab::Output,
+            check: CheckPanel::default(),
+            check_gen: 0,
+            checking: false,
             script_first_frame: false,
             live: start_live(&cc.egui_ctx),
             live_edits_rev: None,
@@ -506,7 +524,7 @@ impl CanteraApp {
         }
         self.project.revision += 1;
         self.script_first_frame = true;
-        self.script_panel_open = true;
+        self.bottom_open = true;
 
         let ctx_wake = self.ctx.clone();
         let wakeup: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx_wake.request_repaint());
@@ -530,12 +548,12 @@ impl CanteraApp {
                 );
                 sess.start_run(&mut pool, None, Some(SystemTime::now()));
                 self.script_pool = Some(pool);
-                self.script_tab = ScriptTab::Output;
+                self.bottom_tab = BottomTab::Output;
             }
             Err(msg) => {
                 sess.status_error = Some(msg.clone());
                 sess.push_log(msg, true);
-                self.script_tab = ScriptTab::Errors;
+                self.bottom_tab = BottomTab::Errors;
             }
         }
         self.script_session = Some(sess);
@@ -663,6 +681,10 @@ impl CanteraApp {
                     Ok(Output::TemplateSaved(_)) => {
                         self.exporting = false;
                     }
+                    Ok(Output::Checked(report)) => {
+                        self.checking = false;
+                        self.check.report = Some(report);
+                    }
                     Ok(Output::Saved { path, revision }) => {
                         self.saving = false;
                         self.project.exported(revision);
@@ -680,6 +702,9 @@ impl CanteraApp {
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
                             self.assets_failed(ctx, &e);
+                        } else if gen == self.check_gen {
+                            self.checking = false;
+                            self.project.error = error_message(&e);
                         } else if gen == self.colors_gen {
                             self.building_colors = false;
                             self.settings_error = error_message(&e);
@@ -889,8 +914,8 @@ impl CanteraApp {
             p.set_preload(mods);
         }
         if got_error {
-            self.script_panel_open = true;
-            self.script_tab = ScriptTab::Errors;
+            self.bottom_open = true;
+            self.bottom_tab = BottomTab::Errors;
         }
         if got_result {
             self.project.revision += 1;
@@ -2126,84 +2151,120 @@ impl CanteraApp {
         ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
     }
 
-    fn script_panel(&mut self, ui: &mut egui::Ui) {
+    /// The bottom panel: the script's output, errors and checks (with a
+    /// script) and the *Check* tab for any build.
+    fn bottom_panel(&mut self, ui: &mut egui::Ui) {
         let mut cancel_clicked = false;
         let mut reload_clicked = false;
+        let mut run_check = false;
         let mut focus_pos: Option<IVec3> = None;
+        let pal = self.pal();
+        let s = self.locale.strings();
+        if self.script_session.is_none() && self.bottom_tab.needs_script() {
+            self.bottom_tab = BottomTab::Review;
+        }
+        let has_selection = self.selection.is_some();
+        let outdated = self.check.report.is_some() && self.check.revision != self.project.revision;
 
-        egui::Panel::bottom("script_panel")
-            .resizable(self.script_panel_open)
-            .default_size(if self.script_panel_open { 180.0 } else { 28.0 })
+        egui::Panel::bottom("bottom_panel")
+            .resizable(self.bottom_open)
+            .default_size(if self.bottom_open { 180.0 } else { 28.0 })
             .show(ui, |ui| {
-                let Some(sess) = &self.script_session else {
-                    return;
-                };
-                let issues = sess.all_issues();
+                let sess = self.script_session.as_ref();
+                let issues = sess.map(|s| s.all_issues()).unwrap_or_default();
                 ui.horizontal(|ui| {
-                    let toggle = if self.script_panel_open { "▾" } else { "▸" };
+                    let toggle = if self.bottom_open { "▾" } else { "▸" };
                     if ui.small_button(toggle).clicked() {
-                        self.script_panel_open = !self.script_panel_open;
+                        self.bottom_open = !self.bottom_open;
                     }
-                    ui.strong(file_name(&sess.script));
-                    ui.separator();
-                    if ui
-                        .selectable_label(self.script_tab == ScriptTab::Output, "Output")
-                        .clicked()
-                    {
-                        self.script_tab = ScriptTab::Output;
-                        self.script_panel_open = true;
-                    }
-                    let has_err = sess.last_error.is_some() || sess.status_error.is_some();
-                    let err_label = if has_err { "Errors (!)" } else { "Errors" };
-                    if ui
-                        .selectable_label(self.script_tab == ScriptTab::Errors, err_label)
-                        .clicked()
-                    {
-                        self.script_tab = ScriptTab::Errors;
-                        self.script_panel_open = true;
-                    }
-                    let chk_label = format!("Checks ({})", issues.len());
-                    if ui
-                        .selectable_label(self.script_tab == ScriptTab::Checks, chk_label)
-                        .clicked()
-                    {
-                        self.script_tab = ScriptTab::Checks;
-                        self.script_panel_open = true;
-                    }
-                    ui.separator();
-                    if let Some(started) = sess.run_started {
-                        let secs = started.elapsed().as_secs();
-                        ui.label(format!("Running… {secs} s"));
-                        if ui.small_button("Cancel").clicked() {
-                            cancel_clicked = true;
+                    let mut tab = |ui: &mut egui::Ui, t: BottomTab, label: String| {
+                        if ui.selectable_label(self.bottom_tab == t, label).clicked() {
+                            self.bottom_tab = t;
+                            self.bottom_open = true;
                         }
-                    } else if ui.small_button("Reload").clicked() {
-                        reload_clicked = true;
+                    };
+                    if let Some(sess) = sess {
+                        ui.strong(file_name(&sess.script));
+                        ui.separator();
+                        tab(ui, BottomTab::Output, "Output".into());
+                        let has_err = sess.last_error.is_some() || sess.status_error.is_some();
+                        let err_label = if has_err { "Errors (!)" } else { "Errors" };
+                        tab(ui, BottomTab::Errors, err_label.into());
+                        tab(ui, BottomTab::Checks, format!("Checks ({})", issues.len()));
                     }
-                    if sess.stale {
-                        ui.colored_label(self.theme.palette().warning, "Stale (last good shown)");
-                    }
-                    if let Some(notice) = &sess.air_edits_notice {
-                        ui.colored_label(self.theme.palette().warning, notice);
+                    let review = match self.check.report.as_ref().map(|r| r.issues.len()) {
+                        Some(n) => format!("{} ({n})", s.review),
+                        None => s.review.to_string(),
+                    };
+                    tab(ui, BottomTab::Review, review);
+                    if let Some(sess) = sess {
+                        ui.separator();
+                        if let Some(started) = sess.run_started {
+                            let secs = started.elapsed().as_secs();
+                            ui.label(format!("Running… {secs} s"));
+                            if ui.small_button("Cancel").clicked() {
+                                cancel_clicked = true;
+                            }
+                        } else if ui.small_button("Reload").clicked() {
+                            reload_clicked = true;
+                        }
+                        if sess.stale {
+                            ui.colored_label(pal.warning, "Stale (last good shown)");
+                        }
+                        if let Some(notice) = &sess.air_edits_notice {
+                            ui.colored_label(pal.warning, notice);
+                        }
                     }
                 });
 
-                if !self.script_panel_open {
+                if !self.bottom_open {
                     return;
                 }
                 ui.separator();
+                if self.bottom_tab == BottomTab::Review {
+                    ui.horizontal_wrapped(|ui| {
+                        let c = &mut self.check;
+                        ui.checkbox(&mut c.floating, s.check_floating);
+                        ui.checkbox(&mut c.gameplay, s.check_gameplay);
+                        ui.label(s.check_limit);
+                        ui.add(egui::DragValue::new(&mut c.limit).range(1..=1000));
+                        ui.add_enabled(
+                            has_selection,
+                            egui::Checkbox::new(&mut c.only_selection, s.only_selection),
+                        );
+                        ui.checkbox(&mut c.show_marks, s.show_marks);
+                        if self.checking {
+                            ui.spinner();
+                        } else if ui.button(s.run_check).clicked() {
+                            run_check = true;
+                        }
+                    });
+                    if let Some(r) = &self.check.report {
+                        ui.horizontal_wrapped(|ui| {
+                            for (kind, n) in &r.totals {
+                                ui.colored_label(
+                                    theme::issue_color(*kind, &pal),
+                                    format!("{} {n}", kind.name()),
+                                );
+                            }
+                            if outdated {
+                                ui.weak(s.check_outdated);
+                            }
+                        });
+                    }
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
-                    .stick_to_bottom(self.script_tab == ScriptTab::Output)
-                    .show(ui, |ui| match self.script_tab {
-                        ScriptTab::Output => {
+                    .stick_to_bottom(self.bottom_tab == BottomTab::Output)
+                    .show(ui, |ui| match (self.bottom_tab, sess) {
+                        (BottomTab::Output, Some(sess)) => {
                             if sess.log.is_empty() {
                                 ui.weak("No output yet.");
                             }
                             for line in &sess.log {
                                 if line.is_error {
                                     ui.colored_label(
-                                        self.theme.palette().danger,
+                                        pal.danger,
                                         egui::RichText::new(&line.text).monospace(),
                                     );
                                 } else {
@@ -2211,12 +2272,9 @@ impl CanteraApp {
                                 }
                             }
                         }
-                        ScriptTab::Errors => {
+                        (BottomTab::Errors, Some(sess)) => {
                             if let Some(err) = &sess.status_error {
-                                ui.colored_label(
-                                    self.theme.palette().danger,
-                                    egui::RichText::new(err).monospace(),
-                                );
+                                ui.colored_label(pal.danger, egui::RichText::new(err).monospace());
                             }
                             if let Some(err) = &sess.last_error {
                                 if let Some(file) = &err.file {
@@ -2227,7 +2285,7 @@ impl CanteraApp {
                                     ui.strong(loc);
                                 }
                                 ui.colored_label(
-                                    self.theme.palette().danger,
+                                    pal.danger,
                                     egui::RichText::new(&err.message).monospace(),
                                 );
                                 if !err.traceback.is_empty() {
@@ -2238,29 +2296,30 @@ impl CanteraApp {
                                 ui.weak("No errors.");
                             }
                         }
-                        ScriptTab::Checks => {
+                        (BottomTab::Checks, Some(sess)) => {
                             if let Some(note) = &sess.floating_note {
                                 ui.weak(note);
                             }
                             if issues.is_empty() {
                                 ui.weak("No check issues.");
                             }
-                            for issue in &issues {
-                                let pos_txt = match issue.pos {
-                                    Some(p) => format!("({}, {}, {})", p.x, p.y, p.z),
-                                    None => "—".to_string(),
-                                };
-                                let label = format!(
-                                    "[{}] {} — {}",
-                                    issue.kind.name(),
-                                    pos_txt,
-                                    issue.message
-                                );
-                                if ui.selectable_label(false, label).clicked() {
-                                    focus_pos = issue.pos;
-                                }
-                            }
+                            focus_pos = issue_list(ui, &issues, &pal);
                         }
+                        (BottomTab::Review, _) => match &self.check.report {
+                            None => {
+                                ui.weak(s.check_hint);
+                            }
+                            Some(r) => {
+                                for note in &r.notes {
+                                    ui.weak(note);
+                                }
+                                if r.issues.is_empty() {
+                                    ui.weak(s.no_issues);
+                                }
+                                focus_pos = issue_list(ui, &r.issues, &pal);
+                            }
+                        },
+                        _ => {}
                     });
             });
 
@@ -2274,9 +2333,34 @@ impl CanteraApp {
                 sess.start_run(pool, None, Some(SystemTime::now()));
             }
         }
+        if run_check {
+            self.start_check();
+        }
         if let Some(pos) = focus_pos {
             self.camera.target = pos.as_vec3() + Vec3::splat(0.5);
         }
+    }
+
+    /// Runs `World::check` in the background over the selection (when asked)
+    /// or the whole build.
+    fn start_check(&mut self) {
+        let Some(world) = self.project.world.clone() else {
+            return;
+        };
+        let sel = self.selection.filter(|_| self.check.only_selection);
+        let Some(region) = world_ops::tool_region(sel, &world) else {
+            self.check.report = Some(Default::default());
+            return;
+        };
+        let dv = self.project.mc.map_or(i32::MAX, |m| m.data_version);
+        let opts = self.check.options(dv);
+        self.check.revision = self.project.revision;
+        self.check_gen = self.worker.submit(Job::Check {
+            world,
+            region,
+            opts,
+        });
+        self.checking = true;
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2686,6 +2770,14 @@ impl CanteraApp {
                 self.pal().selection,
             );
         }
+        if let Some(r) = self.check.report.as_ref().filter(|_| self.check.show_marks) {
+            for issue in &r.issues {
+                if let Some(p) = issue.pos {
+                    let color = theme::issue_color(issue.kind, &pal);
+                    paint_box_outline(ui.painter(), rect, view_proj, p, p, color);
+                }
+            }
+        }
         self.tool_rail(&ctx, rect, &pal);
         self.options_pill(&ctx, rect, &pal);
     }
@@ -2934,8 +3026,8 @@ impl eframe::App for CanteraApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.script_session.is_some() {
-            self.script_panel(ui);
+        if self.script_session.is_some() || self.project.world.is_some() {
+            self.bottom_panel(ui);
         }
         egui::Panel::left("conversion")
             .resizable(true)
@@ -3050,6 +3142,29 @@ fn framing(world: Option<&EditedWorld>) -> OrbitCamera {
 fn brush_label(radius: u32) -> String {
     let n = radius * 2 + 1;
     format!("{n}×{n}×{n}")
+}
+
+/// Lists check issues as `[kind] (x, y, z) — message` in their color;
+/// returns the position of the one clicked.
+fn issue_list(ui: &mut egui::Ui, issues: &[Issue], pal: &Palette) -> Option<IVec3> {
+    let mut clicked = None;
+    for issue in issues {
+        let pos_txt = match issue.pos {
+            Some(p) => format!("({}, {}, {})", p.x, p.y, p.z),
+            None => "—".to_string(),
+        };
+        let text = egui::RichText::new(format!(
+            "[{}] {} — {}",
+            issue.kind.name(),
+            pos_txt,
+            issue.message
+        ))
+        .color(theme::issue_color(issue.kind, pal));
+        if ui.selectable_label(false, text).clicked() {
+            clicked = issue.pos.or(clicked);
+        }
+    }
+    clicked
 }
 
 /// Draws the 12 edges of the box of cells from `lo` to `hi` (both

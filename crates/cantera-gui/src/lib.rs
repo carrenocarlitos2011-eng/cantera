@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod jobs;
 pub mod live;
 pub mod logo;
+pub mod panels;
 pub mod project_file;
 pub mod script;
 pub mod settings;

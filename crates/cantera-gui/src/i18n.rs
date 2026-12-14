@@ -69,6 +69,16 @@ pub struct Strings {
     pub section_version: &'static str,
     pub conversion: &'static str,
     pub materials: &'static str,
+    pub review: &'static str,
+    pub run_check: &'static str,
+    pub check_floating: &'static str,
+    pub check_gameplay: &'static str,
+    pub check_limit: &'static str,
+    pub only_selection: &'static str,
+    pub show_marks: &'static str,
+    pub no_issues: &'static str,
+    pub check_hint: &'static str,
+    pub check_outdated: &'static str,
     pub tools: &'static str,
 }
 
@@ -114,6 +124,16 @@ pub static EN: Strings = Strings {
     section_version: "Minecraft version",
     conversion: "Conversion",
     materials: "Materials",
+    review: "Check",
+    run_check: "Run check",
+    check_floating: "Floating",
+    check_gameplay: "Gameplay",
+    check_limit: "Limit per kind",
+    only_selection: "Only selection",
+    show_marks: "Marks in the view",
+    no_issues: "Nothing found.",
+    check_hint: "Run a check to find unsupported blocks, loose fluids, broken doors and more.",
+    check_outdated: "(the build changed since)",
     tools: "Tools",
 };
 
@@ -159,6 +179,16 @@ pub static ES: Strings = Strings {
     section_version: "Versión de Minecraft",
     conversion: "Conversión",
     materials: "Materiales",
+    review: "Revisar",
+    run_check: "Revisar ahora",
+    check_floating: "Flotantes",
+    check_gameplay: "Jugabilidad",
+    check_limit: "Límite por tipo",
+    only_selection: "Solo selección",
+    show_marks: "Marcas en el visor",
+    no_issues: "Sin problemas.",
+    check_hint: "Revisa para encontrar bloques sin soporte, fluidos sueltos, puertas rotas y más.",
+    check_outdated: "(la construcción cambió desde entonces)",
     tools: "Herramientas",
 };
 
@@ -184,6 +214,16 @@ mod tests {
                 s.conversion,
                 s.materials,
                 s.tools,
+                s.review,
+                s.run_check,
+                s.check_floating,
+                s.check_gameplay,
+                s.check_limit,
+                s.only_selection,
+                s.show_marks,
+                s.no_issues,
+                s.check_hint,
+                s.check_outdated,
             ] {
                 assert!(!v.is_empty());
             }

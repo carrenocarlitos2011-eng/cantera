@@ -12,7 +12,9 @@ use cantera_core::{
     match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
     Report, Stage, TextureLibrary, Warning,
 };
-use cantera_world::{Template, UVec3, World, WorldOptions};
+use cantera_world::{
+    CheckOptions, CheckReport, EditedWorld, IBox, Template, UVec3, World, WorldOptions,
+};
 use glam::Vec3;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -95,6 +97,12 @@ pub enum Job {
         mc: &'static McVersion,
         path: PathBuf,
     },
+    /// Runs `World::check` over `region` of what `world` shows.
+    Check {
+        world: EditedWorld,
+        region: IBox,
+        opts: CheckOptions,
+    },
     /// Writes a `.cantera` project.
     SaveProject {
         file: Box<ProjectFile>,
@@ -116,6 +124,7 @@ impl Job {
             | Job::ExportMaterials { .. }
             | Job::SaveTemplate { .. } => 3,
             Job::SaveProject { .. } => 4,
+            Job::Check { .. } => 5,
         }
     }
 }
@@ -149,6 +158,7 @@ pub enum Output {
     },
     /// A selection was saved as a template; the project is untouched.
     TemplateSaved(PathBuf),
+    Checked(CheckReport),
 }
 
 pub enum Event {
@@ -172,7 +182,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 5;
+const LANES: usize = 6;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -417,6 +427,11 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             project_file::write(&file, &path)?;
             Ok(Output::Saved { path, revision })
         }
+        Job::Check {
+            world,
+            region,
+            opts,
+        } => Ok(Output::Checked(world.materialize().check(region, &opts))),
     }
 }
 
@@ -595,6 +610,7 @@ mod tests {
     use super::*;
     use crate::test_support::{fake_jar, write_cube_stl, write_wool_table};
     use cantera_core::{PaletteSource, SizeSpec};
+    use cantera_world::{IVec3, IssueKind};
 
     const WAIT: Duration = Duration::from_secs(30);
 
@@ -945,5 +961,52 @@ mod tests {
         assert_eq!(d.poll(t0 + ms(250)), None);
         assert_eq!(d.poll(t0 + ms(300)), Some(2));
         assert_eq!(d.poll(t0 + ms(400)), None);
+    }
+
+    fn check_job(world: &World) -> Job {
+        Job::Check {
+            world: EditedWorld::new(Arc::new(world.clone())),
+            region: IBox::new(IVec3::splat(-4), IVec3::splat(4)),
+            opts: CheckOptions {
+                floating: false,
+                ground: None,
+                gameplay: false,
+                limit: 50,
+                data_version: i32::MAX,
+            },
+        }
+    }
+
+    #[test]
+    fn check_job_reports_loose_water() {
+        let mut world = World::new();
+        world.set(
+            IVec3::new(0, 2, 0),
+            cantera_world::BlockId::parse("water").unwrap(),
+        );
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let gen = w.submit(check_job(&world));
+        let (got, result) = done(&mut w);
+        assert_eq!(got, gen);
+        let Output::Checked(report) = result.unwrap() else {
+            panic!("a check answers with its report");
+        };
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| i.kind == IssueKind::LooseFluid));
+    }
+
+    #[test]
+    fn stale_check_is_dropped() {
+        let world = World::new();
+        let mut w = Worker::spawn(Box::new(|| {}));
+        let first = w.submit(check_job(&world));
+        let second = w.submit(check_job(&world));
+        let (got, result) = done(&mut w);
+        assert_eq!(got, second);
+        assert_ne!(got, first);
+        assert!(matches!(result.unwrap(), Output::Checked(_)));
+        assert!(w.wait(Duration::from_millis(200)).is_none());
     }
 }
