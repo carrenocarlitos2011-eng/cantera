@@ -18,7 +18,8 @@ use crate::state::{error_message, filter_counts, materials_text, search_blocks, 
 use crate::theme::{self, Palette, ThemeMode};
 use crate::tools::{
     apply_tool, fill_selection, hollow_selection, outline_cells, replace_in_selection,
-    viewport_accepts_pointer, BrushShape, Selection, Tool, ToolAction, ToolOptions, MAX_RADIUS,
+    viewport_accepts_pointer, Anchor, BrushShape, Selection, Tool, ToolAction, ToolOptions,
+    MAX_RADIUS,
 };
 use crate::ui_kit;
 use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
@@ -117,6 +118,7 @@ pub struct CanteraApp {
     colors_gen: u64,
     export_gen: u64,
     exporting: bool,
+    template_anchor: Anchor,
     save_gen: u64,
     saving: bool,
     /// Where the project was last saved or opened from.
@@ -195,6 +197,11 @@ pub struct CanteraApp {
     script_panel_open: bool,
     script_tab: ScriptTab,
     script_first_frame: bool,
+    /// The local server `cantera.mcp` connects to; `None` when it could
+    /// not start.
+    live: Option<crate::live::Live>,
+    /// The project revision whose hand edits `live` was last told about.
+    live_edits_rev: Option<u64>,
     /// Pending `(reload_at, script_ms)` for `CANTERA_GUI_TIMING=1` logging on
     /// the frame right after GPU upload completes.
     pending_timing: Option<(SystemTime, f64)>,
@@ -238,6 +245,20 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// Starts the live link unless `CANTERA_NO_LIVE` is set; a failure is
+/// only a missing feature, so it is not an error.
+fn start_live(ctx: &egui::Context) -> Option<crate::live::Live> {
+    if std::env::var_os("CANTERA_NO_LIVE").is_some() {
+        return None;
+    }
+    let ctx = ctx.clone();
+    crate::live::Live::start(
+        Arc::new(move || ctx.request_repaint()),
+        crate::live::info_path(),
+    )
+    .ok()
+}
+
 impl CanteraApp {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         theme::install_fonts(&cc.egui_ctx);
@@ -259,6 +280,7 @@ impl CanteraApp {
             ctx: cc.egui_ctx.clone(),
             export_gen: 0,
             exporting: false,
+            template_anchor: Anchor::BottomCenter,
             save_gen: 0,
             saving: false,
             project_path: None,
@@ -332,6 +354,8 @@ impl CanteraApp {
             script_panel_open: true,
             script_tab: ScriptTab::Output,
             script_first_frame: false,
+            live: start_live(&cc.egui_ctx),
+            live_edits_rev: None,
             pending_timing: None,
         };
         app.sync_size_widgets();
@@ -636,6 +660,9 @@ impl CanteraApp {
                         self.exporting = false;
                         self.project.exported(revision);
                     }
+                    Ok(Output::TemplateSaved(_)) => {
+                        self.exporting = false;
+                    }
                     Ok(Output::Saved { path, revision }) => {
                         self.saving = false;
                         self.project.exported(revision);
@@ -691,11 +718,88 @@ impl CanteraApp {
         }
         self.update_lod();
         self.poll_script(ctx);
+        self.poll_live(ctx);
         if self.debounce.poll(Instant::now()).is_some() {
             self.request_convert(false);
         }
         if self.debounce.is_pending() {
             ctx.request_repaint_after(DEBOUNCE);
+        }
+    }
+
+    /// Re-meshes the chunks around `dirty` sections and uploads them.
+    fn remesh_sections(&mut self, dirty: &HashSet<IVec3>) {
+        if dirty.is_empty() {
+            return;
+        }
+        let Some(world) = &self.project.world else {
+            return;
+        };
+        let shaped = Shaped::new(world);
+        for (chunk, quads) in mesh_keys(&shaped, dirty) {
+            self.lod_cache.remove(&(chunk, 2));
+            self.lod_cache.remove(&(chunk, 4));
+            self.lod_pending.remove(&(chunk, 2));
+            self.lod_pending.remove(&(chunk, 4));
+            self.chunk_lod.remove(&chunk);
+            if quads.is_empty() {
+                self.chunks.remove(&chunk);
+            } else {
+                self.chunks.insert(chunk, quads);
+            }
+        }
+        self.upload_chunks(dirty.iter().copied());
+    }
+
+    /// What an agent builds through the live link lands in the window, and
+    /// the hand edits are published for it to ask about.
+    fn poll_live(&mut self, ctx: &egui::Context) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let deltas = live.take_deltas();
+        if !deltas.is_empty() {
+            let world = self.project.world.get_or_insert_with(|| {
+                cantera_world::EditedWorld::new(Arc::new(cantera_world::World::new()))
+            });
+            let mut dirty: HashSet<IVec3> = HashSet::new();
+            let mut applied = false;
+            for d in &deltas {
+                match world.apply_base_delta(d) {
+                    Ok(touched) => {
+                        dirty.extend(crate::view::mesher::with_neighbors(touched));
+                        applied = true;
+                    }
+                    Err(e) => self.project.error = Some(format!("live link: bad delta: {e}")),
+                }
+            }
+            if applied {
+                if self.project.mc.is_none() {
+                    self.project.mc = Some(cantera_core::version::latest());
+                }
+                if self.project.table.is_none() {
+                    if let Ok(t) = BlockTable::bundled() {
+                        self.project.table = Some(Arc::new(t));
+                    }
+                }
+                self.project.revision += 1;
+                if let Some(world) = &self.project.world {
+                    self.project.mirror_center = crate::tools::mirror_center(world.bounds());
+                }
+                self.request_textures();
+                self.rebuild_atlas(ctx);
+                let first = self.chunks.is_empty();
+                self.remesh_sections(&dirty);
+                if first {
+                    self.camera = framing(self.project.world.as_ref());
+                }
+            }
+        }
+        if self.live_edits_rev != Some(self.project.revision) {
+            self.live_edits_rev = Some(self.project.revision);
+            if let (Some(live), Some(world)) = (&self.live, &self.project.world) {
+                live.publish_edits(world.edits());
+            }
         }
     }
 
@@ -795,24 +899,7 @@ impl CanteraApp {
             }
             self.request_textures();
             self.rebuild_atlas(ctx);
-            if !dirty_sections.is_empty() {
-                if let Some(world) = &self.project.world {
-                    let shaped = Shaped::new(world);
-                    for (chunk, quads) in mesh_keys(&shaped, &dirty_sections) {
-                        self.lod_cache.remove(&(chunk, 2));
-                        self.lod_cache.remove(&(chunk, 4));
-                        self.lod_pending.remove(&(chunk, 2));
-                        self.lod_pending.remove(&(chunk, 4));
-                        self.chunk_lod.remove(&chunk);
-                        if quads.is_empty() {
-                            self.chunks.remove(&chunk);
-                        } else {
-                            self.chunks.insert(chunk, quads);
-                        }
-                    }
-                    self.upload_chunks(dirty_sections.iter().copied());
-                }
-            }
+            self.remesh_sections(&dirty_sections);
             if self.script_first_frame {
                 self.camera = framing(self.project.world.as_ref());
                 self.script_first_frame = false;
@@ -1373,6 +1460,24 @@ impl CanteraApp {
                 {
                     self.export_parts_dialog();
                 }
+                if ui
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::CUBE, s.export_nbt_parts)),
+                    )
+                    .clicked()
+                {
+                    self.export_nbt_parts_dialog();
+                }
+                if ui
+                    .add_enabled(
+                        can_export,
+                        egui::Button::new(ic(icon::FLOPPY_DISK, s.export_materials)),
+                    )
+                    .clicked()
+                {
+                    self.export_materials_dialog();
+                }
                 ui.separator();
                 if ui.button(ic(icon::GEAR, s.settings)).clicked() {
                     self.show_settings = true;
@@ -1446,6 +1551,7 @@ impl CanteraApp {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Sponge schematic (WorldEdit)", &["schem"])
             .add_filter("Litematica", &["litematic"])
+            .add_filter("Minecraft Bedrock structure", &["mcstructure"])
             .set_file_name(format!("{stem}.schem"));
         if let Some(dir) = &self.last_dir {
             dialog = dialog.set_directory(dir);
@@ -1460,6 +1566,28 @@ impl CanteraApp {
                 }
                 Err(e) => self.project.error = error_message(&e),
             }
+        }
+    }
+
+    fn save_template_dialog(&mut self, sel: Selection) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Litematica", &["litematic"])
+            .add_filter("Sponge schematic (WorldEdit)", &["schem"])
+            .set_file_name("piece.litematic");
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        self.remember_dir(&path);
+        match self.project.template_job(sel, self.template_anchor, path) {
+            Some(job) => {
+                self.export_gen = self.worker.submit(job);
+                self.exporting = true;
+                self.progress = None;
+            }
+            None => self.project.error = Some(self.locale.strings().template_empty.into()),
         }
     }
 
@@ -1518,6 +1646,56 @@ impl CanteraApp {
                 Err(e) => self.project.error = error_message(&e),
             }
         }
+    }
+
+    fn export_nbt_parts_dialog(&mut self) {
+        let stem = self.project_stem();
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.last_dir = Some(folder.clone());
+            match self.project.export_nbt_parts_job(folder, stem) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn export_materials_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .add_filter("Markdown", &["md"])
+            .add_filter("Text", &["txt"])
+            .set_file_name(format!("{}-materials.csv", self.project_stem()));
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            self.remember_dir(&path);
+            match self.project.export_materials_job(path) {
+                Ok(job) => {
+                    self.export_gen = self.worker.submit(job);
+                    self.exporting = true;
+                    self.progress = None;
+                }
+                Err(e) => self.project.error = error_message(&e),
+            }
+        }
+    }
+
+    fn project_stem(&self) -> String {
+        self.project
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "cantera".into())
     }
 
     fn undo(&mut self) {
@@ -2324,6 +2502,7 @@ impl CanteraApp {
         };
         let mut edit = None;
         let mut clear = false;
+        let mut save_template = false;
         ui.horizontal_wrapped(|ui| {
             for (label, corner) in [("From", &mut sel.a), ("To", &mut sel.b)] {
                 ui.label(label);
@@ -2382,7 +2561,32 @@ impl CanteraApp {
                 clear = true;
             }
         });
+        let strings = self.locale.strings();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(strings.anchor);
+            let name = |a: Anchor| match a {
+                Anchor::MinCorner => strings.anchor_min,
+                _ => strings.anchor_bottom_center,
+            };
+            egui::ComboBox::from_id_salt("template_anchor")
+                .selected_text(name(self.template_anchor))
+                .show_ui(ui, |ui| {
+                    for a in [Anchor::BottomCenter, Anchor::MinCorner] {
+                        ui.selectable_value(&mut self.template_anchor, a, name(a));
+                    }
+                });
+            if ui
+                .add_enabled(!self.exporting, egui::Button::new(strings.save_template))
+                .on_hover_text(".litematic / .schem")
+                .clicked()
+            {
+                save_template = true;
+            }
+        });
         self.selection = Some(sel);
+        if save_template {
+            self.save_template_dialog(sel);
+        }
         if clear {
             self.selection = None;
             self.selecting = false;

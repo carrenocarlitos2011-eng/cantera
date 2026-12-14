@@ -65,6 +65,28 @@ blocks changed (a second call returns 0). The result is the same before or after
 `"oak_stairs[facing=south]"`) and let `connect()` set the arms and corners; never loop
 over blocks to set them.
 
+## Roofs, arches, domes and curves
+
+`w.roof(footprint, "gable"|"hip"|"cone", stairs=..., slab=..., full=None)` covers a box
+with correctly oriented stairs and slabs (corners already joined; `full=` closes the
+gable ends). `w.arch(a, b, rise, thickness, pattern)` spans two pillars at the same
+height (`rise=0` is a lintel). `w.dome(center, radius, pattern, hollow=False)`,
+`w.torus(center, major, minor, pattern, axis="y")` and
+`w.sweep(points, radius, pattern, curve="catmull_rom")` (a tube along a curve: curved
+bridges, walls, roots) do the work in Rust; never loop over blocks to build them.
+See `examples/mirador.py`.
+
+## Weathering
+
+`w.sign(pos, lines, block="oak_sign[rotation=0]", glow=False, color="black")` (at most 4 lines of 15 chars; `block` must be a sign), `w.chest(pos, items, facing="north")`, `w.barrel(pos, items)` (`items` = `(item, count)` or `(item, count, slot)`), `w.banner(pos, color, patterns, rotation=0)`: block entities; they follow `copy`/`paste`, are saved in `.schem`/`.litematic`/world folders, and vanish when another block replaces theirs. `w.entity_count()`.
+`w.materials()` lists blocks and counts; `w.materials("md" | "csv" | "text")` is the Survival shopping list with stacks and shulker boxes (`cantera run script.py --materials list.csv` writes it for you).
+`w.save("x.mcstructure")` writes a Bedrock structure: blocks with no Bedrock twin come out as air and a `CanteraWarning` names them (stairs, slabs and logs of wood, plus plain blocks, are mapped). `w.save_nbt_parts(folder, tile=48)` writes vanilla `.nbt` structure tiles (at most 48 per side) for structure blocks and datapacks.
+`w.weather(region=None, snow_above=None, moss_near_water=None, wear=0.0, seed=0)`
+ages a finished build in one parallel pass: snow on sky-facing tops from a height up,
+mossy bricks near water, cracked bricks on exposed edges. It returns how many blocks it
+changed; the same seed gives the same result. Do it last (after `connect()`), never with
+a loop over blocks.
+
 ## Rules that make builds good the first time
 
 - **No loops over blocks.** One `box`, `sphere`, `cylinder`, `polygon`, `fill`,
@@ -107,6 +129,10 @@ lots, streets = c.layout.lots((0, 0), (399, 399), lot=(24, 24), street=10)
 w.road([(0, 5), (300, 40)], width=3, block="gravel")
 ```
 
+- A road that must avoid steep ground: `w.road(points, 3, "gravel", max_slope=1, slab="stone_slab", max_cut=2, bridge=True)`
+  finds its own way (A*) between consecutive points, puts slabs before one-block rises,
+  digs into hills and decks over water; with no way it raises `ValueError` (never a
+  straight line). Without `max_slope` the old straight road is unchanged.
 - A biome map is a 2D array of block ids shaped like the heightmap:
   `top = np.where(h < 62, c.block_id("sand"), c.block_id("grass_block"))`.
 - `w.heightmap()`, `w.surface(x, z)`, `w.highest(x, z)`, `w.where(block)`,
@@ -151,10 +177,27 @@ w.save("casa.litematic")
 
 Under the GUI a bare `w.save()` writes nothing: it shows `w` in the viewer.
 
+### Live with the GUI, over MCP
+
+With `cantera-gui` open, `python -m cantera.mcp` links to it by itself (the GUI
+listens on 127.0.0.1 only and writes its port and a token to `~/.cantera/live.json`;
+set `CANTERA_LIVE_FILE` to move that file). The loop is the same, with a window:
+
+1. **Build** (`build` tool): each successful call ends with `GUI: synced` and the
+   changed sections appear in the window as they happen.
+2. **Look**: the person sees it too; `render` gives you the picture.
+3. **Check** with `check`; **correct** and build again.
+4. Before rebuilding something the person may have touched, call `user_edits`: it lists
+   the blocks painted by hand since you last asked (`x y z block`, `removed` for one they
+   undid). A rebuild of those cells overwrites them, so keep or re-apply what they chose.
+
+`live_status` says whether the link is up. If the window closes mid-session, the
+next `build` says so and keeps working locally; nothing fails.
+
 ## Examples to copy from
 
 `examples/casa.py` (house), `torre.py` (tower), `castillo.py` (castle),
-`pueblo.py` (village), `ciudad.py` (city). Each has `build()` returning a
+`pueblo.py` (village), `ciudad.py` (city), `mirador.py` (pavilion with roof, arch and dome). Each has `build()` returning a
 `World` and passes `check()`.
 
 ## When something goes wrong

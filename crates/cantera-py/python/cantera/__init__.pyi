@@ -469,6 +469,80 @@ class World:
         included). See ``Polygon``."""
     def line(self, a: Coord, b: Coord, pattern: PatternLike) -> None:
         """A straight line of blocks from ``a`` to ``b``, both included."""
+    def weather(
+        self,
+        region: Optional[RegionLike] = None,
+        snow_above: Optional[int] = None,
+        moss_near_water: Optional[int] = None,
+        wear: float = 0.0,
+        seed: int = 0,
+    ) -> int:
+        """Weathers ``region`` (default: the whole build) by exposure and returns
+        how many blocks changed or were added. ``snow_above=y`` lays snow on the
+        tops the sky sees at ``y`` or higher (never under an overhang);
+        ``moss_near_water=n`` turns stone bricks and cobblestone (and their
+        stairs, slabs and walls) within ``n`` blocks (at most 32) of water mossy;
+        ``wear`` (0 to 1) is the chance that an exposed edge of stone, deepslate,
+        nether or blackstone bricks cracks. The same ``seed`` gives the same
+        result. Each block changes at most once.
+
+        >>> w.weather(snow_above=80, moss_near_water=6, wear=0.15, seed=3)
+        """
+    def sign(self, pos: Coord, lines: Sequence[str], block: str = "oak_sign[rotation=0]",
+             glow: bool = False, color: str = "black") -> None:
+        """A sign with up to 4 ``lines`` of at most 15 characters. ``block`` is any
+        sign block (``"oak_wall_sign[facing=north]"``, ``"oak_hanging_sign"``...);
+        a block that is not a sign raises ``ValueError``. The text goes away if
+        another block replaces the sign.
+
+        >>> w.sign((3, 1, 0), ["Panadería", "Doña Rosa"], block="oak_wall_sign[facing=south]")
+        """
+    def chest(self, pos: Coord, items: Sequence[Sequence[Union[str, int]]] = (),
+              facing: str = "north") -> None:
+        """A chest holding ``items``: ``(item, count)`` pairs take the slots in
+        order, ``(item, count, slot)`` choose them (0 to 26, counts 1 to 64).
+
+        >>> w.chest((2, 1, 2), [("bread", 12), ("minecraft:diamond", 3, 13)], facing="west")
+        """
+    def barrel(self, pos: Coord, items: Sequence[Sequence[Union[str, int]]] = ()) -> None:
+        """A barrel holding ``items`` (same forms as :meth:`chest`)."""
+    def banner(self, pos: Coord, color: str, patterns: Sequence[Tuple[str, str]] = (),
+               rotation: int = 0) -> None:
+        """A standing banner of ``color`` with ``(pattern, color)`` layers, bottom
+        first, such as ``("stripe_top", "red")`` or ``("creeper", "black")``.
+        ``rotation`` is 0 to 15."""
+    def entity_count(self) -> int:
+        """How many blocks carry a block entity (sign text, chest contents...)."""
+    def dome(self, center: Coord, radius: float, pattern: PatternLike, hollow: bool = False) -> None:
+        """The upper half (``y >= center.y``) of a ball of ``radius`` blocks.
+        ``hollow=True`` keeps a one-block shell, open below.
+
+        >>> w.dome((10, 12, 10), 8, "glass", hollow=True)
+        """
+    def torus(self, center: Coord, major: float, minor: float, pattern: PatternLike, axis: str = "y") -> None:
+        """A ring: the blocks within ``minor`` of the circle of radius ``major``
+        around ``center``; it lies flat for ``axis="y"``."""
+    def roof(self, footprint: Any, kind: str = "gable", *, stairs: str, slab: str, full: Optional[str] = None) -> Box:
+        """A roof over ``footprint`` (a box; its lowest ``y`` is the eave level)
+        of oriented ``stairs`` and ``slab``, one block higher per step, with the
+        stair corners already joined. ``kind`` is ``"gable"`` (ridge along the
+        longer side; an odd width ends in a slab ridge), ``"hip"`` or ``"cone"``.
+        ``full`` closes the gable ends with that block. Returns the box it fills.
+
+        >>> w.roof(((0, 5, 0), (8, 5, 6)), stairs="oak_stairs", slab="oak_slab")
+        """
+    def arch(self, a: Coord, b: Coord, rise: int, thickness: int, pattern: PatternLike) -> None:
+        """An arch between the pillar blocks ``a`` and ``b`` (same ``y``): a half
+        ellipse ``rise`` blocks tall and ``thickness`` thick, one block deep.
+        ``rise=0`` is a flat lintel."""
+    def sweep(self, points: Iterable[Sequence[float]], radius: float, pattern: PatternLike,
+              curve: str = "catmull_rom", spacing: float = 1.0) -> None:
+        """A tube of ``radius`` blocks (at most 32) along a curve through
+        ``points``. ``curve`` is ``"catmull_rom"`` (passes through every point),
+        ``"bezier"`` (3n+1 points) or ``"polyline"``.
+
+        >>> w.sweep([(0, 5, 0), (10, 9, 4), (20, 5, 0)], 1.5, "stone_bricks")  # a curved bridge
+        """
     def replace(self, old: BlockLike, new: PatternLike, shape: Optional[ShapeLike] = None) -> None:
         """Inside ``shape`` (every block built so far when ``None``), every
         ``old`` block becomes ``new``, which can be a mix.
@@ -598,10 +672,32 @@ class World:
 
         >>> w.paste_many(tree, w.scatter(12, seed=1), rotate="random")
         """
-    def road(self, points: Any, width: int = 3, block: PatternLike = "stone_bricks", y: Optional[int] = None, ignore: Optional[Iterable[BlockLike]] = None) -> None:
+    def road(
+        self,
+        points: Any,
+        width: int = 3,
+        block: PatternLike = "stone_bricks",
+        y: Optional[int] = None,
+        ignore: Optional[Iterable[BlockLike]] = None,
+        *,
+        max_slope: Optional[float] = None,
+        bridge: bool = False,
+        slab: Optional[PatternLike] = None,
+        max_cut: int = 2,
+    ) -> None:
         """Lays a road along ``points`` (``(x, z)`` pairs), ``width`` blocks
         wide. It follows the ground and replaces its top block, or is flat at
-        ``y``."""
+        ``y``.
+
+        With ``max_slope`` the road finds its own way between consecutive
+        points (A*): it rises at most ``max_slope`` blocks per block (``1``
+        allows one-block steps), puts ``slab`` before one-block rises, digs up
+        to ``max_cut`` blocks (0 to 8) into hills and, with ``bridge=True``,
+        decks over water. When no way exists under those rules it raises a
+        ``ValueError`` instead of drawing a straight line.
+
+        >>> w.road([(2, 10), (80, 40)], 3, "gravel", max_slope=1, slab="stone_slab", bridge=True)
+        """
     def paste_many(
         self,
         template: Union[Template, World],
@@ -684,8 +780,18 @@ class World:
         over this world, so ``cantera run`` builds what the GUI shows. Later
         entries win. Returns the block names the file uses that are not blocks;
         those entries are skipped."""
-    def materials(self) -> List[Tuple[str, int]]:
-        """The bill of materials: ``[(name, count), ...]``, most used first."""
+    def materials(self, format: Optional[str] = None, stacks: bool = True) -> Union[List[Tuple[str, int]], str]:
+        """The bill of materials: ``[(name, count), ...]``, most used first.
+
+        With ``format`` (``"text"``, ``"md"`` or ``"csv"``) it is a string
+        instead: blocks fold into the items they cost (states dropped, door
+        halves and bed heads counted once, double slabs twice), and with
+        ``stacks=True`` each line also gives its stacks and shulker boxes
+        (27 stacks each; signs and banners stack to 16, beds to 1). Empty
+        builds give just the header.
+
+        >>> print(w.materials("md"))
+        """
     def stats(self) -> Stats:
         """Size and memory of the build."""
     def save(self, path: Union[str, PathLike[str], None] = None, version: Optional[str] = None, region: Optional[RegionLike] = None) -> SaveSummary:
@@ -737,6 +843,20 @@ class World:
         """Splits the build into tiles of at most ``max_size`` blocks (default
         ``(256, 384, 256)``; an int ``n`` means ``(n, 384, n)``) and writes each
         non-empty tile as a ``.litematic`` file inside ``folder``.
+        """
+    def save_nbt_parts(
+        self,
+        folder: Union[str, PathLike[str]],
+        *,
+        name: Optional[str] = None,
+        tile: int = 48,
+        version: Optional[str] = None,
+        region: Optional[RegionLike] = None,
+    ) -> PartsSummary:
+        """Splits the build into vanilla structure files (``.nbt``, loaded by
+        structure blocks and datapacks) of at most ``tile`` blocks per side
+        (48 is the structure block's limit) inside ``folder``, named
+        ``<name>_<x>_<y>_<z>.nbt``; empty tiles are skipped.
         """
     def render(
         self,
@@ -817,6 +937,8 @@ def from_model(
     interior: Optional[str] = None,
     exclude: Optional[Sequence[str]] = None,
     anchor: Optional[Coord] = None,
+    slopes: bool = False,
+    glass: bool = False,
 ) -> Template:
     """Converts a 3D model (``.obj``, ``.glb``, ``.gltf``, ``.stl``) into a
     ``Template``, picking blocks by color.
@@ -827,6 +949,9 @@ def from_model(
     ``"terracotta"`` or the path of a block list. ``solid=True`` fills the
     inside, ``block`` forces one block everywhere and ``exclude`` removes
     blocks from the palette. ``up`` is ``"y"`` or ``"z"`` (STL defaults to z).
+    ``slopes=True`` swaps in slabs and stairs of the matched material where the
+    surface is thin or sloped (never more blocks than without); ``glass=True``
+    makes stained glass of translucent texture pixels instead of dropping them.
 
     >>> statue = from_model("statue.glb", height=40)
     >>> w.paste(statue, (100, 0, 100))

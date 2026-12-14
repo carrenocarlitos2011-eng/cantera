@@ -27,6 +27,7 @@ const MAX_SECTIONS: u64 = 4_000_000;
 
 /// Environment variables set by `cantera run`.
 const ENV_OUTPUT: &str = "CANTERA_OUTPUT";
+const ENV_MATERIALS: &str = "CANTERA_MATERIALS";
 const ENV_OUTPUT_FORMAT: &str = "CANTERA_OUTPUT_FORMAT";
 const ENV_SPLIT_SIZE: &str = "CANTERA_SPLIT_SIZE";
 const ENV_Y_OFFSET: &str = "CANTERA_Y_OFFSET";
@@ -49,6 +50,32 @@ fn version_named(name: &str, call: &str) -> PyResult<&'static McVersion> {
 /// filled box of one block costs a few bytes per 16×16×16 section. Every
 /// operation that does real work runs in parallel and releases the GIL.
 ///
+/// A container item: `(item, count)` or `(item, count, slot)`.
+#[derive(FromPyObject)]
+enum Item {
+    Slotted(String, u8, u8),
+    Next(String, u8),
+}
+
+/// Items with their slots: unslotted ones take the first free slot in order.
+fn slotted(items: &[Item]) -> Vec<(String, u8, u8)> {
+    let taken: Vec<u8> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Slotted(_, _, s) => Some(*s),
+            Item::Next(..) => None,
+        })
+        .collect();
+    let mut free = (0..=u8::MAX).filter(|s| !taken.contains(s));
+    items
+        .iter()
+        .map(|i| match i {
+            Item::Slotted(n, c, s) => (n.clone(), *c, *s),
+            Item::Next(n, c) => (n.clone(), *c, free.next().unwrap_or(u8::MAX)),
+        })
+        .collect()
+}
+
 /// Coordinates are blocks: x east, y up, z south, any integer, negatives
 /// included. `World()` targets the newest Minecraft version unless you give
 /// one (or `cantera run --mc-version` did).
@@ -337,6 +364,309 @@ impl PyWorld {
         }
         py.detach(|| self.inner.line(a, b, &pattern));
         Ok(())
+    }
+
+    /// Weathers `region` (default: the whole build) by exposure and returns
+    /// how many blocks it changed or added. `snow_above=y` lays snow on the
+    /// tops the sky sees at `y` or higher; `moss_near_water=n` turns stone
+    /// bricks and cobblestone within `n` blocks (at most 32) of water mossy;
+    /// `wear` (0 to 1) is the chance that an exposed edge of stone, deepslate,
+    /// nether or blackstone bricks cracks. The same `seed` gives the same
+    /// result.
+    #[pyo3(signature = (region=None, snow_above=None, moss_near_water=None, wear=0.0, seed=0))]
+    fn weather(
+        &mut self,
+        py: Python<'_>,
+        region: Option<&Bound<'_, PyAny>>,
+        snow_above: Option<i32>,
+        moss_near_water: Option<i64>,
+        wear: f64,
+        seed: u64,
+    ) -> PyResult<u64> {
+        const CALL: &str = "World.weather";
+        if !(0.0..=1.0).contains(&wear) {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: wear must be between 0 and 1, got {wear}"
+            )));
+        }
+        let moss = match moss_near_water {
+            Some(n) if !(0..=i64::from(cantera_world::MAX_MOSS_RADIUS)).contains(&n) => {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: moss_near_water must be between 0 and {}, got {n}",
+                    cantera_world::MAX_MOSS_RADIUS
+                )))
+            }
+            other => other.map(|n| n as u32),
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?,
+            None => match self.inner.bounds() {
+                Some(b) => b,
+                None => return Ok(0),
+            },
+        };
+        too_big(&Cuboid(region), CALL)?;
+        let opts = cantera_world::WeatherOpts {
+            snow_above,
+            moss_near_water: moss,
+            wear,
+            seed,
+        };
+        let inner = &mut self.inner;
+        Ok(py.detach(|| inner.weather(region, &opts)))
+    }
+
+    /// A half ball: the upper half (`y >= center.y`) of a ball of `radius`
+    /// blocks. `hollow=True` keeps a shell one block thick, open below.
+    #[pyo3(signature = (center, radius, pattern, hollow=false))]
+    fn dome(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        radius: f64,
+        pattern: &Bound<'_, PyAny>,
+        hollow: bool,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.dome";
+        let c = ivec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        extent(radius, "radius").map_err(|e| with_call(py, CALL, "radius", e))?;
+        let shape = cantera_world::dome(c, radius, hollow);
+        let pattern = to_pattern(pattern, "World.dome(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A ring: the blocks within `minor` of the circle of radius `major`
+    /// around `center`, lying flat when `axis="y"` (the default).
+    #[pyo3(signature = (center, major, minor, pattern, axis="y"))]
+    fn torus(
+        &mut self,
+        py: Python<'_>,
+        center: &Bound<'_, PyAny>,
+        major: f64,
+        minor: f64,
+        pattern: &Bound<'_, PyAny>,
+        axis: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.torus";
+        let c = ivec3(center, "center").map_err(|e| with_call(py, CALL, "center", e))?;
+        extent(major, "major").map_err(|e| with_call(py, CALL, "major", e))?;
+        extent(minor, "minor").map_err(|e| with_call(py, CALL, "minor", e))?;
+        let axis = parse_axis(axis).map_err(|e| with_call(py, CALL, "axis", e))?;
+        let shape = cantera_world::Torus {
+            center: c,
+            major,
+            minor,
+            axis,
+        };
+        let pattern = to_pattern(pattern, "World.torus(pattern)")?;
+        too_big(&shape, CALL)?;
+        py.detach(|| self.inner.fill(&shape, &pattern));
+        Ok(())
+    }
+
+    /// A roof over `footprint` (a box; its lowest `y` is the eave level) made
+    /// of oriented `stairs` and `slab`, rising one block per step. `kind` is
+    /// `"gable"` (ridge along the longer side), `"hip"` or `"cone"`. With
+    /// `full` (a block), gable ends are closed. Returns the box it occupies.
+    #[pyo3(signature = (footprint, kind="gable", *, stairs, slab, full=None))]
+    fn roof(
+        &mut self,
+        py: Python<'_>,
+        footprint: &Bound<'_, PyAny>,
+        kind: &str,
+        stairs: &str,
+        slab: &str,
+        full: Option<&str>,
+    ) -> PyResult<PyBox> {
+        const CALL: &str = "World.roof";
+        let region =
+            to_box(footprint, "footprint").map_err(|e| with_call(py, CALL, "footprint", e))?;
+        let kind = match kind {
+            "gable" => cantera_world::RoofKind::Gable,
+            "hip" => cantera_world::RoofKind::Hip,
+            "cone" => cantera_world::RoofKind::Cone,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "{CALL}: kind must be \"gable\", \"hip\" or \"cone\", got {other:?}"
+                )))
+            }
+        };
+        too_big(&Cuboid(region), CALL)?;
+        let inner = &mut self.inner;
+        let b = py
+            .detach(|| inner.roof(region, kind, stairs, slab, full))
+            .map_err(|e| from_core(CALL, e))?;
+        Ok(PyBox(b))
+    }
+
+    /// An arch between the pillar blocks `a` and `b` (same height): a half
+    /// ellipse `rise` blocks tall and `thickness` thick. `rise=0` is a flat
+    /// lintel.
+    fn arch(
+        &mut self,
+        py: Python<'_>,
+        a: &Bound<'_, PyAny>,
+        b: &Bound<'_, PyAny>,
+        rise: i32,
+        thickness: i32,
+        pattern: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.arch";
+        let (a, b) = (
+            ivec3(a, "a").map_err(|e| with_call(py, CALL, "a", e))?,
+            ivec3(b, "b").map_err(|e| with_call(py, CALL, "b", e))?,
+        );
+        let span = (b - a).abs().max_element() as u64;
+        if span > 100_000 || rise > 100_000 || thickness > 100_000 {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: the arch is too big (span {span}, rise {rise}, thickness {thickness}); the limit is 100000"
+            )));
+        }
+        let pattern = to_pattern(pattern, "World.arch(pattern)")?;
+        let inner = &mut self.inner;
+        py.detach(|| inner.arch(a, b, rise, thickness, &pattern))
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A sign with up to 4 `lines` of at most 15 characters. `block` is any
+    /// sign block (`"oak_sign[rotation=4]"`, `"birch_wall_sign[facing=north]"`,
+    /// `"oak_hanging_sign"`).
+    #[pyo3(signature = (pos, lines, block="oak_sign[rotation=0]", glow=false, color="black"))]
+    fn sign(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        lines: Vec<String>,
+        block: &str,
+        glow: bool,
+        color: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.sign";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_sign(p, block, &lines, glow, color, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A chest holding `items`: `(item, count)` pairs fill the slots in
+    /// order, `(item, count, slot)` triples choose them.
+    #[pyo3(signature = (pos, items=Vec::new(), facing="north"))]
+    fn chest(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        items: Vec<Item>,
+        facing: &str,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.chest";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let items = slotted(&items);
+        let items: Vec<(&str, u8, u8)> =
+            items.iter().map(|(i, c, s)| (i.as_str(), *c, *s)).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_chest(p, facing, &items, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A barrel holding `items` (same forms as `chest`).
+    #[pyo3(signature = (pos, items=Vec::new()))]
+    fn barrel(&mut self, py: Python<'_>, pos: &Bound<'_, PyAny>, items: Vec<Item>) -> PyResult<()> {
+        const CALL: &str = "World.barrel";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let items = slotted(&items);
+        let items: Vec<(&str, u8, u8)> =
+            items.iter().map(|(i, c, s)| (i.as_str(), *c, *s)).collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_barrel(p, &items, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// A standing banner of `color` with `patterns` as `(pattern, color)`
+    /// pairs, bottom layer first. `rotation` is 0 to 15.
+    #[pyo3(signature = (pos, color, patterns=Vec::new(), rotation=0))]
+    fn banner(
+        &mut self,
+        py: Python<'_>,
+        pos: &Bound<'_, PyAny>,
+        color: &str,
+        patterns: Vec<(String, String)>,
+        rotation: u8,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.banner";
+        let p = ivec3(pos, "pos").map_err(|e| with_call(py, CALL, "pos", e))?;
+        let patterns: Vec<(&str, &str)> = patterns
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let dv = self.version.data_version;
+        self.inner
+            .place_banner(p, color, &patterns, rotation, dv)
+            .map_err(|e| from_core(CALL, e))
+    }
+
+    /// How many blocks carry a block entity (sign text, chest contents...).
+    fn entity_count(&self) -> usize {
+        self.inner.entity_count()
+    }
+
+    /// A tube of `radius` blocks along a curve through `points`. `curve` is
+    /// `"catmull_rom"` (through every point), `"bezier"` (3n+1 points) or
+    /// `"polyline"`; `spacing` is the arc length between samples.
+    #[pyo3(signature = (points, radius, pattern, curve="catmull_rom", spacing=1.0))]
+    fn sweep(
+        &mut self,
+        py: Python<'_>,
+        points: &Bound<'_, PyAny>,
+        radius: f64,
+        pattern: &Bound<'_, PyAny>,
+        curve: &str,
+        spacing: f64,
+    ) -> PyResult<()> {
+        const CALL: &str = "World.sweep";
+        let mut pts = Vec::new();
+        for (i, item) in points
+            .try_iter()
+            .map_err(|_| {
+                PyTypeError::new_err(format!(
+                    "{CALL}: points must be a list of (x, y, z), got {}",
+                    describe(points)
+                ))
+            })?
+            .enumerate()
+        {
+            let item = item?;
+            pts.push(
+                crate::geom::dvec3(&item, &format!("points[{i}]"))
+                    .map_err(|e| with_call(py, CALL, "points", e))?,
+            );
+        }
+        let kind = match curve {
+            "catmull_rom" => cantera_world::CurveKind::CatmullRom,
+            "bezier" => cantera_world::CurveKind::Bezier,
+            "polyline" => cantera_world::CurveKind::Polyline,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                "{CALL}: curve must be \"catmull_rom\", \"bezier\" or \"polyline\", got {other:?}"
+            )))
+            }
+        };
+        let pattern = to_pattern(pattern, "World.sweep(pattern)")?;
+        let path = cantera_world::spline(&pts, kind, spacing).map_err(|e| from_core(CALL, e))?;
+        if path.len() > 5_000_000 {
+            return Err(PyValueError::new_err(format!(
+                "{CALL}: the curve has {} samples; raise spacing (the limit is 5000000)",
+                path.len()
+            )));
+        }
+        let inner = &mut self.inner;
+        py.detach(|| inner.sweep(&path, radius, &pattern))
+            .map_err(|e| from_core(CALL, e))
     }
 
     /// Inside `shape` (every block built so far when it is `None`), every
@@ -690,7 +1020,13 @@ impl PyWorld {
 
     /// Lays a road along `points` (`(x, z)` pairs), `width` blocks wide. It
     /// follows the ground and replaces its top block, or is flat at `y`.
-    #[pyo3(signature = (points, width=3, block=None, y=None, ignore=None))]
+    ///
+    /// With `max_slope` the road finds its own way (A*) between consecutive
+    /// points: it rises at most `max_slope` blocks per block, puts `slab`
+    /// before one-block rises, digs up to `max_cut` blocks into hills and,
+    /// with `bridge=True`, decks over water; without a way it raises an error.
+    #[pyo3(signature = (points, width=3, block=None, y=None, ignore=None, *, max_slope=None, bridge=false, slab=None, max_cut=2))]
+    #[allow(clippy::too_many_arguments)]
     fn road(
         &mut self,
         py: Python<'_>,
@@ -699,8 +1035,23 @@ impl PyWorld {
         block: Option<&Bound<'_, PyAny>>,
         y: Option<i64>,
         ignore: Option<&Bound<'_, PyAny>>,
+        max_slope: Option<f64>,
+        bridge: bool,
+        slab: Option<&Bound<'_, PyAny>>,
+        max_cut: i64,
     ) -> PyResult<()> {
         let default = pyo3::types::PyString::new(py, "stone_bricks").into_any();
+        let smart = max_slope.map(|max_slope| terrain::SmartRoad {
+            max_slope,
+            bridge,
+            slab: slab.filter(|s| !s.is_none()),
+            max_cut,
+        });
+        if smart.is_none() && (bridge || slab.is_some_and(|s| !s.is_none())) {
+            return Err(PyValueError::new_err(
+                "World.road: bridge= and slab= need max_slope= (they belong to the smart road)",
+            ));
+        }
         terrain::road(
             py,
             &mut self.inner,
@@ -709,6 +1060,7 @@ impl PyWorld {
             block.unwrap_or(&default),
             y,
             ignore,
+            smart,
         )
     }
 
@@ -1046,12 +1398,30 @@ impl PyWorld {
         Ok(counts.iter().find(|(b, _)| *b == id).map_or(0, |(_, n)| *n))
     }
 
-    /// The bill of materials: `[(name, count), ...]`, most used first.
-    fn materials(&self, py: Python<'_>) -> Vec<(String, u64)> {
-        py.detach(|| self.inner.counts())
+    /// The bill of materials: `[(name, count), ...]`, most used first. With
+    /// `format` (`"text"`, `"md"` or `"csv"`) it is a string instead, with
+    /// stacks and shulker boxes when `stacks` is true (the default); blocks
+    /// fold into the items they cost, states dropped.
+    #[pyo3(signature = (format=None, stacks=true))]
+    fn materials(&self, py: Python<'_>, format: Option<&str>, stacks: bool) -> PyResult<Py<PyAny>> {
+        let counts: Vec<(String, u64)> = py
+            .detach(|| self.inner.counts())
             .into_iter()
             .map(|(b, n)| (b.name().to_string(), n))
-            .collect()
+            .collect();
+        match format {
+            None => Ok(counts.into_pyobject(py)?.into_any().unbind()),
+            Some(f) => {
+                let fmt = cantera_core::materials::MaterialsFormat::parse(f).ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "World.materials(format): expected \"text\", \"md\" or \"csv\", got {f:?}"
+                    ))
+                })?;
+                let lines = cantera_core::materials::shulker_summary(&counts);
+                let text = cantera_core::materials::render(&lines, fmt, stacks);
+                Ok(text.into_pyobject(py)?.into_any().unbind())
+            }
+        }
     }
 
     /// Size and memory of the build.
@@ -1122,14 +1492,17 @@ impl PyWorld {
                 .map(|(b, n)| (b.name().to_string(), n))
                 .collect();
             crate::gui::show(slf.clone().unbind());
-            return Ok(PySaveSummary {
-                path: GUI_PATH.into(),
-                region: PyBox(bounds),
-                blocks: counts.iter().map(|(_, n)| n).sum(),
-                counts,
-                warnings: Vec::new(),
-                version: mc.name,
-            });
+            return with_materials(
+                implicit_env,
+                PySaveSummary {
+                    path: GUI_PATH.into(),
+                    region: PyBox(bounds),
+                    blocks: counts.iter().map(|(_, n)| n).sum(),
+                    counts,
+                    warnings: Vec::new(),
+                    version: mc.name,
+                },
+            );
         }
         if implicit_env {
             let fmt = std::env::var(ENV_OUTPUT_FORMAT).unwrap_or_default();
@@ -1180,14 +1553,17 @@ impl PyWorld {
                         1,
                     )?;
                 }
-                return Ok(PySaveSummary {
-                    path: summary.folder.display().to_string(),
-                    region: PyBox(bounds),
-                    blocks: summary.blocks,
-                    counts,
-                    warnings,
-                    version: mc.name,
-                });
+                return with_materials(
+                    implicit_env,
+                    PySaveSummary {
+                        path: summary.folder.display().to_string(),
+                        region: PyBox(bounds),
+                        blocks: summary.blocks,
+                        counts,
+                        warnings,
+                        version: mc.name,
+                    },
+                );
             } else if fmt == "parts" {
                 let side: u32 = std::env::var(ENV_SPLIT_SIZE)
                     .ok()
@@ -1222,15 +1598,56 @@ impl PyWorld {
                     .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
                 let warnings: Vec<String> =
                     report.warnings().iter().map(|w| w.to_string()).collect();
-                return Ok(PySaveSummary {
-                    path: summary.dir.display().to_string(),
-                    region: PyBox(bounds),
-                    blocks: summary.total_blocks,
+                return with_materials(
+                    implicit_env,
+                    PySaveSummary {
+                        path: summary.dir.display().to_string(),
+                        region: PyBox(bounds),
+                        blocks: summary.total_blocks,
+                        counts,
+                        warnings,
+                        version: mc.name,
+                    },
+                );
+            }
+        }
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mcstructure"))
+        {
+            let report = CollectReport::default();
+            let (summary, counts) = py
+                .detach(|| -> cantera_core::Result<_> {
+                    let s = inner.save_mcstructure(&path, region, &report)?;
+                    let counts: Vec<(String, u64)> = inner
+                        .counts()
+                        .into_iter()
+                        .map(|(b, n)| (b.name().to_string(), n))
+                        .collect();
+                    Ok((s, counts))
+                })
+                .map_err(|e| from_core(&format!("{CALL}({})", path.display()), e))?;
+            let warnings: Vec<String> = report.warnings().iter().map(|w| w.to_string()).collect();
+            for w in &warnings {
+                PyErr::warn(
+                    py,
+                    &py.get_type::<CanteraWarning>(),
+                    &std::ffi::CString::new(w.as_str()).unwrap_or_default(),
+                    1,
+                )?;
+            }
+            return with_materials(
+                implicit_env,
+                PySaveSummary {
+                    path: path.display().to_string(),
+                    region: PyBox(summary.region),
+                    blocks: summary.blocks,
                     counts,
                     warnings,
                     version: mc.name,
-                });
-            }
+                },
+            );
         }
         let report = CollectReport::default();
         let summary = py
@@ -1245,14 +1662,17 @@ impl PyWorld {
                 1,
             )?;
         }
-        Ok(PySaveSummary {
-            path: path.display().to_string(),
-            region: PyBox(summary.region),
-            blocks: summary.total_blocks,
-            counts: summary.counts,
-            warnings,
-            version: mc.name,
-        })
+        with_materials(
+            implicit_env,
+            PySaveSummary {
+                path: path.display().to_string(),
+                region: PyBox(summary.region),
+                blocks: summary.total_blocks,
+                counts: summary.counts,
+                warnings,
+                version: mc.name,
+            },
+        )
     }
 
     /// Writes the build directly into a Minecraft Java 1.18+ world folder
@@ -1383,6 +1803,63 @@ impl PyWorld {
             .detach(|| {
                 self.inner
                     .save_parts(&folder, &name, mc, max_size, region, &report)
+            })
+            .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
+        let parts: Vec<PyPartInfo> = summary
+            .parts
+            .iter()
+            .map(|p| PyPartInfo {
+                path: p.path.display().to_string(),
+                region: PyBox(p.region),
+                blocks: p.blocks,
+            })
+            .collect();
+        let files: Vec<String> = parts.iter().map(|p| p.path.clone()).collect();
+        Ok(PyPartsSummary {
+            folder: summary.dir.display().to_string(),
+            parts,
+            files,
+            blocks: summary.total_blocks,
+            version: mc.name,
+        })
+    }
+
+    /// Splits the build into vanilla structure files (`.nbt`, for structure
+    /// blocks and datapacks) of at most `tile` blocks per side (48 at most)
+    /// inside `folder`; empty tiles are skipped. Files are named
+    /// `<name>_<x>_<y>_<z>.nbt`.
+    #[pyo3(signature = (folder, *, name=None, tile=48, version=None, region=None))]
+    fn save_nbt_parts(
+        &self,
+        py: Python<'_>,
+        folder: PathBuf,
+        name: Option<String>,
+        tile: u32,
+        version: Option<&str>,
+        region: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPartsSummary> {
+        const CALL: &str = "World.save_nbt_parts";
+        let mc = match version {
+            Some(v) => version_named(v, "World.save_nbt_parts(version)")?,
+            None => self.version,
+        };
+        let region = match region.filter(|r| !r.is_none()) {
+            Some(r) => Some(to_box(r, "region").map_err(|e| with_call(py, CALL, "region", e))?),
+            None => None,
+        };
+        let name = name.unwrap_or_else(|| {
+            folder
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("cantera")
+                .to_string()
+        });
+        let report = CollectReport::default();
+        let summary = py
+            .detach(|| {
+                self.inner
+                    .save_nbt_parts(&folder, &name, mc, tile, region, &report)
             })
             .map_err(|e| from_core(&format!("{CALL}({})", folder.display()), e))?;
         let parts: Vec<PyPartInfo> = summary
@@ -1608,4 +2085,16 @@ fn highlight_markers(
         markers.extend(issue.marker());
     }
     Ok(markers)
+}
+
+/// A bare `save()` under `cantera run --materials FILE` also writes the
+/// materials list of what it saved.
+fn with_materials(implicit: bool, summary: PySaveSummary) -> PyResult<PySaveSummary> {
+    if implicit {
+        if let Some(path) = std::env::var_os(ENV_MATERIALS).filter(|v| !v.is_empty()) {
+            cantera_core::materials::write_file(&summary.counts, std::path::Path::new(&path))
+                .map_err(|e| from_core("World.save(materials)", e))?;
+        }
+    }
+    Ok(summary)
 }

@@ -87,6 +87,7 @@ cantera never overwrites an existing output file unless you pass `--force`.
 | `--no-backup` | Do not back up modified region files for `--world` | off |
 | `--level-name <name>` | Level name when `--world` creates a world | output folder name |
 | `--split N` | Split the build into `.litematic` parts at most N×384×N blocks | |
+| `--materials <file>` | Also write the shopping list (items, stacks, shulker boxes) to a `.csv`, `.md` or `.txt` file | |
 | `--size N` | Length of the longest side, in blocks | `--size 64` |
 | `--height N` | Height of the model, in blocks | |
 | `--scale F` | Blocks per model unit | |
@@ -98,6 +99,8 @@ cantera never overwrites an existing output file unless you pass `--force`.
 | `--mc-version 1.21.4` | Target Minecraft version | newest known |
 | `--colors <file.json>` | Use another color table | the bundled one |
 | `--dither` | Apply 3D ordered dithering in OKLab space | off |
+| `--slopes` | Slabs and stairs of the matched block where the surface is thin or sloped (never more blocks) | off |
+| `--alpha cutout\|glass` | Translucent texture pixels: drop them, or make stained glass | `cutout` |
 | `--force` | Overwrite the output file if it exists | off |
 
 `--size`, `--height` and `--scale` are mutually exclusive.
