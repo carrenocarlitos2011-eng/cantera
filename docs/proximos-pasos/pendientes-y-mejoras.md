@@ -60,11 +60,11 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 ### B. Nuevas primitivas geométricas y procedurales en Rust
 
-- [ ] **Primitivas arquitectónicas compuestas (`roof`, `arch`, `dome`, `torus`, `spline`)**
+- [x] ~~**Primitivas arquitectónicas compuestas (`roof`, `arch`, `dome`, `torus`, `spline`)**~~ (hecho 2026-12-13: `w.roof`, `w.arch`, `w.dome`, `w.torus` y `w.sweep` a lo largo de una curva Catmull-Rom)
   Generadores nativos en Rust para tejados a dos/cuatro aguas o cónicos (colocando automáticamente `stairs` y `slabs` bien orientadas), arcos, cúpulas y barridos a lo largo de curvas Bézier / Catmull-Rom (puentes curvos, murallas orgánicas, cuevas, raíces).
-- [ ] **Caminos inteligentes con *pathfinding* A\* sobre el terreno**
+- [x] ~~**Caminos inteligentes con *pathfinding* A\* sobre el terreno**~~ (hecho 2026-12-13: `w.road(..., max_slope=, slab=, max_cut=, bridge=)` en `pathfind.rs`)
   Ampliar `w.road(...)` en `terrain.rs` para buscar trazados que respeten una pendiente máxima sobre el `heightmap`, coloquen losas/escaleras en subidas suaves, excaven pequeños desmontes o tiendan puentes simples al cruzar agua.
-- [ ] **Intemperie y máscaras ambientales paralelas (`w.weather()` / pintado por exposición)**
+- [x] ~~**Intemperie y máscaras ambientales paralelas (`w.weather()` / pintado por exposición)**~~ (hecho 2026-12-13: `weather.rs`, nieve, musgo cerca del agua y desgaste con semilla)
   Operaciones masivas en Rust basadas en vecindad y exposición: acumular nieve en caras superiores vistas desde el cielo por encima de cierta cota, musgo/bloques agrietados cerca del agua o desgaste determinista en aristas.
 
 ### C. Puente bidireccional Humano ↔ Agente (GUI + MCP)
@@ -76,7 +76,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 ### D. Evolución "v2" del conversor 3D y formatos de salida
 
-- [ ] **Voxelización con escaleras, losas, transparencias y huecos en `cantera convert`**
+- [x] ~~**Voxelización con escaleras, losas, transparencias y huecos en `cantera convert`**~~ (hecho 2026-12-13: `--slopes` y `--alpha glass`)
   Aprovechar el muestreo denso por subceldas (`2×2×2`) y normales de superficie previsto en el diseño `v1` (`D5`/`D9`) para colocar losas y escaleras orientadas en pendientes y bordes del modelo 3D; soportar **materiales/texturas con canal alfa** para emitir bloques transparentes/translúcidos (cristales, paneles, hojas, hielo) o **huecos reales** (*alpha cutout* / aberturas en el modelo) sin rellenarlos como cubos opacos.
 - [x] ~~***Dithering* espacial 3D opcional en OKLab (`--dither`)**~~ (hecho: `Options.dither` en `cantera-core/src/grid.rs` y `Matcher::nearest_dithered`)
   Suavizar degradados de color en estatuas, terrenos y texturas grandes evitando bandas planas cuando la paleta es reducida.

@@ -6,6 +6,33 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Pending items and improvements (2026-12-13)
+
+Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
+
+- **Compound shapes:** `w.roof(footprint, kind, stairs=, slab=)`, `w.arch`,
+  `w.dome`, `w.torus` and `w.sweep` along a Catmull-Rom curve.
+- **Smart roads:** `w.road(..., max_slope=, slab=, max_cut=, bridge=)` finds
+  its way with A* over the terrain and raises `ValueError` when no way exists.
+- **Weathering:** `w.weather(snow_above=, moss_near_water=, wear=, seed=)`
+  by exposure, deterministic for a given seed.
+- **Block entities:** `w.sign`, `w.chest`, `w.barrel` and `w.banner`, kept by
+  `Template` copy/paste and written to `.schem`, `.litematic` and world
+  folders.
+- **Desktop app:** "Save as template" for the current selection; the live
+  link with `cantera.mcp` (`live_status`, `user_edits`).
+- **`cantera convert --slopes` / `--alpha glass`:** stairs and slabs where the
+  surface is thin or sloped, and stained glass for translucent pixels.
+- **Data tables:** 1.21 to 1.21.11 regenerated from the game's jars
+  (`1.21.9` and `1.21.10` added).
+- **CI validated on GitHub:** `ci.yml` on three systems, `wheels.yml`, a test
+  release with the installer, and a fix so uninstalling also removes the
+  PATH entry. See `docs/proximos-pasos/validacion-ci.md`.
+- **In-game check:** `crates/cantera-py/examples/_generar_todos.py` writes the
+  five examples as `.litematic` and `.schem`; a round trip of the 10 files
+  matches block for block and `w.check()` gives 0. Looking at them inside
+  Minecraft is still open (`docs/proximos-pasos/verificacion-minecraft.md`).
+
 ## Survival utilities (2026-12-13)
 
 - `w.materials("md" | "csv" | "text", stacks=True)` and
