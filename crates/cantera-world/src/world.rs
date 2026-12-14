@@ -180,6 +180,24 @@ impl World {
         }
     }
 
+    /// Keys of the sections that may differ between `self` and `other`, a
+    /// clone of it that was edited since: sections still shared by both are
+    /// left out, so the cost follows what changed, not the world's size.
+    pub fn changed_sections(&self, other: &World) -> Vec<IVec3> {
+        let mut keys: Vec<IVec3> = other
+            .sections
+            .iter()
+            .filter(|(k, s)| self.sections.get(k).is_none_or(|t| !Arc::ptr_eq(s, t)))
+            .map(|(k, _)| *k)
+            .collect();
+        keys.extend(
+            self.sections
+                .keys()
+                .filter(|k| !other.sections.contains_key(k)),
+        );
+        keys
+    }
+
     /// The sections changed (or emptied) since the last call, for
     /// incremental re-meshing. Cloning a world clones its pending changes.
     pub fn take_dirty(&mut self) -> Vec<IVec3> {
@@ -437,5 +455,22 @@ mod tests {
         x.take_dirty();
         x.set(IVec3::ZERO, BlockId::AIR);
         assert_eq!(x.take_dirty(), vec![IVec3::ZERO]);
+    }
+
+    #[test]
+    fn changed_sections_skips_shared_ones() {
+        let s = BlockId::parse("stone").unwrap();
+        let mut a = World::new();
+        a.set(IVec3::new(1, 1, 1), s);
+        a.set(IVec3::new(40, 1, 1), s);
+        let mut b = a.clone();
+        assert!(a.changed_sections(&b).is_empty());
+        b.set(IVec3::new(2, 1, 1), s);
+        b.set(IVec3::new(-50, 0, 0), s);
+        let mut keys = a.changed_sections(&b);
+        keys.sort_by_key(|k| k.to_array());
+        assert_eq!(keys, vec![IVec3::new(-4, 0, 0), IVec3::ZERO]);
+        b.clear_all();
+        assert_eq!(a.changed_sections(&b).len(), 2);
     }
 }
