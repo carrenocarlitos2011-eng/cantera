@@ -127,15 +127,15 @@ fn serve(mut stream: TcpStream, shared: Arc<Shared>) -> io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(HELLO_WAIT))?;
     match read_frame(&mut stream)? {
-        Some((b'H', token)) if token == shared.token.as_bytes() => {
-            write_frame(&mut stream, b'K', b"")?
-        }
+        Some((b'H', token)) if token == shared.token.as_bytes() => {}
         _ => {
             let _ = write_frame(&mut stream, b'E', b"bad token");
             return Ok(());
         }
     }
+    // Counted before the reply, so a client that got `K` is seen connected.
     let _connected = Connected::new(&shared);
+    write_frame(&mut stream, b'K', b"")?;
     // After hello the client may idle; poll so a closing window ends us.
     stream.set_read_timeout(Some(POLL))?;
     // What this client has already been told about the hand edits.
