@@ -3,6 +3,15 @@
 Estado a 2026-12-13. Plan: `docs/superpowers/plans/2026-12-13-gui-funciones-agentes.md`.
 Los commits están en `main` y no se han enviado con push. El cierre de la validación manual queda a cargo de ian.
 
+## Pendiente para cerrar
+
+1. **Prueba manual por ian:** ejecutar la GUI actualizada y completar la lista de la sección 5, incluida la edición de entidades existentes y las mezclas de terreno. Anotar cualquier fallo y corregirlo antes de dar el plan por cerrado.
+2. **Revisión independiente:** el plan pedía una revisión de toda la rama desde `3d8eef5` con el modelo más capaz. Se hizo una revisión durante la implementación, pero no hay evidencia de una revisión independiente completa con otro modelo. Falta realizarla y resolver sus hallazgos.
+3. **Limitaciones que permanecen:** los datos NBT que el editor no puede representar con seguridad se rechazan; `user_edits` comunica la posición y el bloque, no el contenido NBT. Los trabajos de terreno, caminos y pegado comparten un carril. La lista completa está en la sección 6.
+4. **Comprobaciones opcionales pendientes:** los tests `big_world` y el benchmark de latencia están marcados como ignorados; las pruebas normales no los ejecutan.
+
+Los cambios están en commits locales, sin push. El archivo `docs/proximos-pasos/pendientes-y-mejoras.md` tenía modificaciones previas ajenas a este trabajo y se ha dejado intacto.
+
 ## Resumen
 
 | Tarea | Qué añade | Commit | Estado |
@@ -146,6 +155,7 @@ Los caminos y el pegado corren en segundo plano, en el mismo carril que el terre
 
 - La capa de entidades participa en deshacer, rehacer, materialización, pegado y reemplazo de bloques.
 - Los diálogos para una celda editan carteles, cofres, barriles y estandartes. El formato `.cantera` 3 y el formato 2 de las ediciones de scripts conservan NBT; se siguen leyendo proyectos 1 y 2 y ediciones 1.
+- Al reabrir una entidad compatible, el diálogo carga sus campos y conserva orientación y datos adicionales; rechaza datos que no puede editar sin pérdida y evita sobrescribir cambios posteriores a su apertura.
 - Los schematics abiertos y los deltas de scripts y del enlace en vivo conservan entidades. El intercambio nuevo necesita versiones actualizadas tanto de la GUI como de Python.
 - Hay pruebas de ida y vuelta, exportación, deshacer, validación de carteles y transmisión por el proceso Python real.
 
@@ -195,7 +205,7 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
 - **Dispersar:**
   - la misma semilla repite el resultado;
   - el número de copias respeta el máximo.
-- **Entidades:** crear un cartel, cofre, barril y estandarte; deshacer y rehacer; guardar y reabrir el proyecto, exportar y comprobar los datos en el juego. Abrir también un schematic con un cartel existente.
+- **Entidades:** crear y volver a editar un cartel, cofre, barril y estandarte; deshacer y rehacer; guardar y reabrir el proyecto, exportar y comprobar los datos en el juego. Abrir también un schematic con un cartel existente.
 - **Barrido y pegado múltiple:** construir una curva, probar los tipos y deshacer; pegar una plantilla en varias posiciones con giros y espejos.
 - **T2–T6** (de los puntos de control anteriores): revisar con marcas, inspeccionar, guardar imagen, herramientas y formas.
 

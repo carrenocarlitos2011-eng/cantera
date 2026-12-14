@@ -58,8 +58,8 @@ pub use delta::{decode_delta, decode_known, encode_delta, encode_known, Delta, K
 pub use edited::{EditedWorld, WorldChange, WorldEdit, WorldEditStack};
 pub use edits_file::{EditEntry, EditsFile, EDITS_FORMAT};
 pub use entities::{
-    banner, container, from_file as entity_from_file, sign, Nbt, CONTAINER_SLOTS, DYES,
-    MAX_SIGN_LINE,
+    banner, banner_pattern_name, container, from_file as entity_from_file, sign, Nbt,
+    CONTAINER_SLOTS, DYES, MAX_SIGN_LINE,
 };
 pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary, NBT_TILE_MAX};
 pub use geom::IBox;

@@ -19,6 +19,8 @@ behind each choice in
   remain readable.
 - Block entities now survive schematic import and script/live-link updates;
   update the GUI and Python package together for the extended delta protocol.
+- Reopening an existing sign, container or banner loads its fields and keeps
+  compatible extra data and block orientation; unsupported data is refused.
 - Added curve sweeps, memory compaction, and paste at explicit positions with
   per-position or seeded random turns and seeded random mirrors.
 - Terrain generation accepts weighted block mixes for each of its three layers.

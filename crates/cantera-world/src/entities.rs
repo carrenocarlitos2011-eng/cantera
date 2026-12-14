@@ -90,6 +90,13 @@ const BANNER_PATTERNS: [(&str, &str); 40] = [
     ("mojang", "moj"),
 ];
 
+/// Resolve a legacy banner pattern code to its modern name.
+pub fn banner_pattern_name(code: &str) -> Option<&'static str> {
+    BANNER_PATTERNS
+        .iter()
+        .find_map(|&(name, legacy)| (legacy == code).then_some(name))
+}
+
 fn fail(msg: impl Into<String>) -> CanteraError {
     CanteraError::InvalidArgument(msg.into())
 }

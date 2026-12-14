@@ -8,7 +8,7 @@ use crate::panels::agent::{
     console_path, console_source, link_state, link_text, AgentPanel, LinkState, GUIDE, MCP_CONFIG,
 };
 use crate::panels::check::CheckPanel;
-use crate::panels::entity::{EntityDialog, EntityKind};
+use crate::panels::entity::{error_text as entity_error_text, EntityDialog, EntityKind};
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::panels::paste::{MirrorPick, PasteDialog, PasteTarget, RotatePick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
@@ -1678,7 +1678,14 @@ impl CanteraApp {
                         .clicked()
                     {
                         if let Some(pos) = cell {
-                            self.entity_dialog = Some(EntityDialog::new(kind, pos));
+                            if let Some(world) = self.project.world.as_ref() {
+                                let version =
+                                    self.project.mc.map_or(i32::MAX, |mc| mc.data_version);
+                                match EntityDialog::from_world(kind, pos, world, version) {
+                                    Ok(dialog) => self.entity_dialog = Some(dialog),
+                                    Err(e) => self.project.error = Some(entity_error_text(&e, s)),
+                                }
+                            }
                         }
                     }
                 }
@@ -3308,9 +3315,11 @@ impl CanteraApp {
                         }
                         if let Some(i) = remove {
                             d.items.remove(i);
+                            d.item_origins.remove(i);
                         }
                         if ui.button(s.entity_add).clicked() {
                             d.items.push(("minecraft:stone".into(), 1, 0));
+                            d.item_origins.push(None);
                         }
                     }
                     EntityKind::Banner => {
@@ -3333,9 +3342,11 @@ impl CanteraApp {
                         }
                         if let Some(i) = remove {
                             d.patterns.remove(i);
+                            d.pattern_origins.remove(i);
                         }
                         if ui.button(s.entity_add).clicked() {
                             d.patterns.push(("stripe_top".into(), "white".into()));
+                            d.pattern_origins.push(None);
                         }
                     }
                 }
@@ -3369,7 +3380,7 @@ impl CanteraApp {
                         self.apply_edit(edit);
                     }
                     Err(e) => {
-                        d.error = Some(e.to_string());
+                        d.error = Some(entity_error_text(&e, s));
                     }
                 }
             }
