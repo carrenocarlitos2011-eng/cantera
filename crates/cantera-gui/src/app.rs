@@ -7,6 +7,7 @@ use crate::jobs::{Debouncer, Event, Job, Output, TextureRequests, Worker};
 use crate::panels::check::CheckPanel;
 use crate::panels::inspect::{inspect_text, InspectPanel, InspectPick, SliceAxisPick};
 use crate::panels::render_dialog::{RenderDialog, ViewPick};
+use crate::panels::shapes::{preview_box, shape_edit, ShapeDialog, ShapeKind};
 use crate::panels::world_tools::{
     connect_edit, stats, tools_enabled, weather_edit, Stats, WeatherDialog,
 };
@@ -42,6 +43,7 @@ use cantera_core::{
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
 };
 use cantera_render::Side;
+use cantera_world::{Axis, RoofKind};
 use cantera_world::{BlockId, EditedWorld, IBox, Issue, World, WorldEdit, MAX_MOSS_RADIUS};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
@@ -225,6 +227,7 @@ pub struct CanteraApp {
     status_note: Option<String>,
     weather: WeatherDialog,
     stats: Option<Stats>,
+    shape: Option<ShapeDialog>,
     inspect: InspectPanel,
     /// Cell under the cursor the last time the pointer was on the build.
     last_hover: Option<IVec3>,
@@ -394,6 +397,7 @@ impl CanteraApp {
             status_note: None,
             weather: WeatherDialog::default(),
             stats: None,
+            shape: None,
             inspect: InspectPanel::default(),
             last_hover: None,
             script_first_frame: false,
@@ -2873,6 +2877,14 @@ impl CanteraApp {
                     edit = Some(replace_in_selection(sel, from, to, grid));
                 }
             }
+            if ui
+                .button(self.locale.strings().shape)
+                .on_hover_text(self.locale.strings().shape_hint)
+                .clicked()
+                && self.shape.is_none()
+            {
+                self.shape = Some(ShapeDialog::new(active.as_deref()));
+            }
             if ui.button("Deselect").clicked() {
                 clear = true;
             }
@@ -2909,6 +2921,165 @@ impl CanteraApp {
         }
         if let Some(e) = edit {
             self.apply_edit(e);
+        }
+    }
+
+    /// *Shape…*: a solid, roof or arch built from the selection.
+    fn shape_window(&mut self, ctx: &egui::Context) {
+        let s = self.locale.strings();
+        let (danger, has_sel) = (self.pal().danger, self.selection.is_some());
+        let active = self.active.clone();
+        let Some(d) = self.shape.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut build = false;
+        egui::Window::new(s.shape.trim_end_matches('…'))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let names = [
+                    s.shape_box,
+                    s.shape_sphere,
+                    s.shape_cylinder,
+                    s.shape_dome,
+                    s.shape_torus,
+                    s.shape_roof,
+                    s.shape_arch,
+                ];
+                ui.horizontal_wrapped(|ui| {
+                    for (k, name) in ShapeKind::all().into_iter().zip(names) {
+                        if ui.selectable_label(d.kind.same_kind(&k), name).clicked()
+                            && !d.kind.same_kind(&k)
+                        {
+                            d.kind = k;
+                        }
+                    }
+                });
+                let axis_row = |ui: &mut egui::Ui, axis: &mut Axis| {
+                    ui.horizontal(|ui| {
+                        ui.label(s.shape_axis);
+                        for (a, n) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
+                            ui.selectable_value(axis, a, n);
+                        }
+                    });
+                };
+                match &mut d.kind {
+                    ShapeKind::Box { hollow } | ShapeKind::Dome { hollow } => {
+                        ui.checkbox(hollow, s.shape_hollow);
+                    }
+                    ShapeKind::Sphere => {}
+                    ShapeKind::Cylinder { axis } => axis_row(ui, axis),
+                    ShapeKind::Torus { minor, axis } => {
+                        axis_row(ui, axis);
+                        ui.horizontal(|ui| {
+                            ui.label(s.shape_ring);
+                            ui.add(egui::DragValue::new(minor).range(0.5..=64.0).speed(0.1));
+                        });
+                    }
+                    ShapeKind::Roof {
+                        kind,
+                        stairs,
+                        slab,
+                        full,
+                    } => {
+                        ui.horizontal(|ui| {
+                            for (k, n) in [
+                                (RoofKind::Gable, s.roof_gable),
+                                (RoofKind::Hip, s.roof_hip),
+                                (RoofKind::Cone, s.roof_cone),
+                            ] {
+                                ui.selectable_value(kind, k, n);
+                            }
+                        });
+                        egui::Grid::new("roof_blocks")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                ui.label(s.roof_stairs);
+                                ui.text_edit_singleline(stairs);
+                                ui.end_row();
+                                ui.label(s.roof_slab);
+                                ui.text_edit_singleline(slab);
+                                ui.end_row();
+                                let mut on = full.is_some();
+                                if ui.checkbox(&mut on, s.roof_ends).changed() {
+                                    *full = on.then(|| "oak_planks".to_owned());
+                                }
+                                if let Some(f) = full {
+                                    ui.text_edit_singleline(f);
+                                }
+                                ui.end_row();
+                            });
+                    }
+                    ShapeKind::Arch { rise, thickness } => {
+                        ui.horizontal(|ui| {
+                            ui.label(s.arch_rise);
+                            ui.add(egui::DragValue::new(rise).range(0..=64));
+                            ui.label(s.arch_thickness);
+                            ui.add(egui::DragValue::new(thickness).range(1..=16));
+                        });
+                        ui.weak(s.arch_hint);
+                    }
+                }
+                if !matches!(d.kind, ShapeKind::Roof { .. }) {
+                    ui.separator();
+                    ui.label(s.pattern);
+                    let mut remove = None;
+                    for (i, (name, w)) in d.pattern.entries.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(name).desired_width(180.0));
+                            ui.add(egui::DragValue::new(w).range(0..=100));
+                            if ui.small_button("✕").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        d.pattern.entries.remove(i);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button(s.pattern_add).clicked() {
+                            let name = active.clone().unwrap_or_else(|| "minecraft:stone".into());
+                            d.pattern.entries.push((name, 1));
+                        }
+                        if d.pattern.entries.len() > 1 {
+                            ui.label(s.seed);
+                            ui.add(egui::DragValue::new(&mut d.pattern.seed));
+                        }
+                    });
+                }
+                if let Some(e) = &d.error {
+                    ui.colored_label(danger, e);
+                }
+                ui.separator();
+                if !has_sel {
+                    ui.weak(s.shape_need_selection);
+                }
+                build = ui
+                    .add_enabled(has_sel, egui::Button::new(s.shape_build))
+                    .clicked();
+            });
+        if !open {
+            self.shape = None;
+            return;
+        }
+        if !build {
+            return;
+        }
+        let (Some(world), Some(sel)) = (&self.project.world, self.selection) else {
+            return;
+        };
+        let result = d
+            .pattern
+            .to_pattern()
+            .and_then(|pat| shape_edit(world, sel, &d.kind, &pat));
+        match result {
+            Ok(edit) => {
+                d.error = None;
+                self.apply_edit(edit);
+            }
+            Err(e) => d.error = error_message(&e),
         }
     }
 
@@ -3116,6 +3287,10 @@ impl CanteraApp {
                 sel.max(),
                 self.pal().selection,
             );
+        }
+        if let (Some(sel), Some(d)) = (self.selection, &self.shape) {
+            let (lo, hi) = preview_box(sel, &d.kind);
+            paint_box_outline(ui.painter(), rect, view_proj, lo, hi, pal.accent);
         }
         if let Some(r) = self.check.report.as_ref().filter(|_| self.check.show_marks) {
             for issue in &r.issues {
@@ -3397,6 +3572,7 @@ impl eframe::App for CanteraApp {
         self.render_window(&ctx);
         self.weather_window(&ctx);
         self.stats_window(&ctx);
+        self.shape_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);

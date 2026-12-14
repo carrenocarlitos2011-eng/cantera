@@ -2,5 +2,7 @@
 
 pub mod check;
 pub mod inspect;
+pub mod pattern;
 pub mod render_dialog;
+pub mod shapes;
 pub mod world_tools;
