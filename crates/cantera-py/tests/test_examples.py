@@ -59,6 +59,20 @@ def test_example_house_windows_join_their_wall():
     assert "north=true" in str(house.get((0, 3, 3)))
 
 
+def test_example_house_door_opens_onto_air_and_has_two_steps():
+    pytest.importorskip("numpy")
+    casa = __import__("casa")
+    house = casa.build()
+    dx, z1 = casa.WIDTH // 2, casa.DEPTH - 1
+    assert "door" in str(house.get((dx, 2, z1))) and "door" in str(house.get((dx, 3, z1)))
+    # Behind the door: head and feet room above the plank floor, no wood.
+    assert str(house.get((dx, 2, z1 - 1))) == "minecraft:air"
+    assert str(house.get((dx, 3, z1 - 1))) == "minecraft:air"
+    # Outside: two stairs, each one block higher than the last, ending at the sill.
+    assert "stairs" in str(house.get((dx, 1, z1 + 1))) and "stairs" in str(house.get((dx, 0, z1 + 2)))
+    assert house.check(gameplay=True).ok
+
+
 def test_castle_reuses_the_tower():
     castle, tower = build("castillo"), build("torre")
     assert castle.count("lightning_rod") >= 4 * tower.count("lightning_rod")

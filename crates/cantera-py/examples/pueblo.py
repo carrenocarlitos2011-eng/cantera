@@ -32,7 +32,7 @@ def build(size=160, seed=3):
     w.terrain(h, top=top, fill="dirt", deep="stone", depth=3)
 
     # One house per lot, centred; the template's anchor is the house's centre.
-    house = casa.build().copy(((-1, 0, -1), (casa.WIDTH, 9, casa.DEPTH)), anchor=(casa.WIDTH // 2, 0, casa.DEPTH // 2))
+    house = casa.build().copy(((-1, 0, -1), (casa.WIDTH, 9, casa.DEPTH + 1)), anchor=(casa.WIDTH // 2, 0, casa.DEPTH // 2))
     centres = np.array([[p.center[0], h[p.center], p.center[1]] for p in parcels])
     w.paste_many(house, centres, mode="ignore_air")
 

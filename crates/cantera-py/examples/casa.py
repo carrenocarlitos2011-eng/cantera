@@ -38,11 +38,14 @@ def build(w=None, at=(0, 0, 0)):
         for x in (x0, x1):
             w.set((x, y0 + 3, z), "glass_pane")
 
-    # The door: two halves, the lower one standing on the floor.
+    # The door: two halves at walking height (the plank floor tops out at
+    # y0 + 2), reached by two steps of stairs so it opens onto air, not wood.
     dx = x0 + WIDTH // 2
-    w.set((dx, y0 + 1, z1), "oak_door[facing=south,half=lower,hinge=left]")
-    w.set((dx, y0 + 2, z1), "oak_door[facing=south,half=upper,hinge=left]")
-    w.set((dx, y0, z1 + 1), "stone_brick_stairs[facing=north]")
+    w.set((dx, y0 + 2, z1), "oak_door[facing=south,half=lower,hinge=left]")
+    w.set((dx, y0 + 3, z1), "oak_door[facing=south,half=upper,hinge=left]")
+    w.set((dx, y0, z1 + 1), "stone_bricks")
+    w.set((dx, y0 + 1, z1 + 1), "stone_brick_stairs[facing=north,half=bottom]")
+    w.set((dx, y0, z1 + 2), "stone_brick_stairs[facing=north,half=bottom]")
     w.sign((dx + 2, y0 + 2, z1 + 1), ["Casa", "del pueblo"], block="oak_wall_sign[facing=south]")
 
     # Roof: a stair on each slope per step, the gable ends closed with planks.
