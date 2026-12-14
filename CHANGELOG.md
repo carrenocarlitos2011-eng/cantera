@@ -6,6 +6,12 @@ phase was completed; the plan is in
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
+## Unreleased
+
+- The desktop preview now loads the first frame of `water_still` from the
+  configured Minecraft client or resource pack and draws it as a blue, opaque
+  static block. Missing textures still use a flat-color fallback.
+
 ## GUI agent tools (2026-12-13)
 
 - Added build checks with issue markers, inspection and text slices, and PNG

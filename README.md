@@ -196,6 +196,13 @@ shows stairs (with inner and outer corners), slabs and the arms of fences,
 walls and panes as the block state says; run `w.connect()` in a script to set
 those states from the neighbours.
 
+In the desktop preview, water is drawn as an opaque cube with the first frame
+of the client's `water_still` texture and the default blue tint. It stays still
+to keep the preview lightweight; a configured resource pack can override that
+texture. If the texture is unavailable, the preview falls back to a flat color.
+This describes the interactive preview; exported blocks and saved PNG renders
+use their own existing behavior.
+
 The app needs a GPU supported by wgpu (Vulkan, Metal, DirectX 12 or OpenGL).
 
 ## Regenerating the color table

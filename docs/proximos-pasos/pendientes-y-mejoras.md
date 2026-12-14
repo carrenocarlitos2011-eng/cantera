@@ -1,5 +1,4 @@
 # Pendientes y próximas mejoras de `cantera`
-
 > **Fecha de corte:** 2026-12-12 (referencia: rama `main`, commit `3b409b9`).
 >
 > Este documento reúne:

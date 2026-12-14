@@ -120,6 +120,7 @@ Comprobaciones tras T8:
   - **Erosionar**.
   - **Capa superior**.
 - El agua solo rellena el aire bajo el nivel; nunca sustituye el suelo.
+- En el visor, el agua usa el primer fotograma de `water_still` del cliente de Minecraft o del paquete de recursos, con tinte azul y como cubo opaco y estático. Sin esa textura se usa un color plano. Esta representación no cambia los bloques exportados ni el render a PNG.
 - Corre en segundo plano (`Job::Terrain`, carril 7).
 - El resultado solo se aplica si el proyecto no cambió mientras corría. Si cambió, un aviso dice que no se aplicó.
 - Si no hay build abierto, se crea un mundo vacío.
@@ -189,6 +190,7 @@ No se pueden probar por código; falta abrir la GUI y comprobar:
 - **Terreno:**
   - la misma semilla da el mismo paisaje;
   - el agua no tapa el suelo;
+  - con un cliente de Minecraft configurado, el agua muestra su textura azul estática; sin la textura, se ve un color plano;
   - suavizar, erosionar y capa superior actúan sobre la selección;
   - las mezclas con peso funcionan en las tres capas de generación;
   - cada operación se deshace con un Ctrl+Z.

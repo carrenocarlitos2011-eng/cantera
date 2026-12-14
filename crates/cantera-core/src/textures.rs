@@ -91,6 +91,15 @@ impl TextureLibrary {
     /// cubes (slabs, stairs, plants, carpets, fences...): the textures of
     /// their first state, for drawing them in a preview.
     pub fn preview_faces(&mut self, block_id: &str) -> Option<BlockFaces> {
+        // Fluids are rendered by Minecraft without a blockstate/model. Use
+        // the still-water sprite directly; `load` keeps only its first frame.
+        if matches!(
+            crate::blockstate::base_id(block_id),
+            "water" | "minecraft:water"
+        ) {
+            let path = "assets/minecraft/textures/block/water_still.png".to_string();
+            return self.load(std::array::from_fn(|_| path.clone()));
+        }
         let paths = preview_face_textures(&mut self.layers, block_id)?;
         self.load(paths)
     }
@@ -186,6 +195,63 @@ mod tests {
         let img = &f.faces[0].image;
         assert_eq!((img.width, img.height), (2, 2));
         assert!(img.rgba.iter().all(|p| *p == [10, 10, 10, 255]));
+    }
+
+    #[test]
+    fn water_preview_loads_still_texture_without_blockstate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jar = Zip::new();
+        jar.version("1.21.4", 4189);
+        let mut strip = vec![[180, 190, 200, 90]; 4];
+        strip.extend(vec![[20, 30, 40, 200]; 4]);
+        jar.file(
+            "assets/minecraft/textures/block/water_still.png",
+            &png(2, 4, &strip),
+        );
+        let path = jar.finish(dir.path(), "water.jar");
+        let mut library = TextureLibrary::open(&[path], &[]).unwrap();
+        let faces = library.preview_faces("minecraft:water[level=3]").unwrap();
+        assert!(faces
+            .faces
+            .iter()
+            .all(|face| Arc::ptr_eq(face, &faces.faces[0])));
+        assert_eq!(
+            faces.faces[0].key,
+            "assets/minecraft/textures/block/water_still.png"
+        );
+        assert_eq!(
+            (faces.faces[0].image.width, faces.faces[0].image.height),
+            (2, 2)
+        );
+        assert!(faces.faces[0]
+            .image
+            .rgba
+            .iter()
+            .all(|p| *p == [180, 190, 200, 90]));
+        assert!(library.preview_faces("other:water").is_none());
+    }
+
+    #[test]
+    fn water_preview_uses_resource_pack_texture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jar = Zip::new();
+        jar.version("1.21.4", 4189);
+        jar.file(
+            "assets/minecraft/textures/block/water_still.png",
+            &solid(2, 2, [1, 2, 3, 255]),
+        );
+        let path = jar.finish(dir.path(), "water.jar");
+        let mut pack = Zip::new();
+        pack.file(
+            "assets/minecraft/textures/block/water_still.png",
+            &solid(2, 2, [50, 60, 70, 255]),
+        );
+        let pack = pack.finish(dir.path(), "water-pack.zip");
+        let mut library = TextureLibrary::open(&[path], &[pack]).unwrap();
+        assert_eq!(
+            pixel(&library.preview_faces("minecraft:water").unwrap().faces[0]),
+            [50, 60, 70, 255]
+        );
     }
 
     #[test]
