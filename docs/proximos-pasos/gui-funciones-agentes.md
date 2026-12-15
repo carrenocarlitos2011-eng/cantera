@@ -1,11 +1,11 @@
 # Funciones de los agentes en la GUI: lo hecho y lo que falta
 
 Estado a 2026-12-13. Plan: `docs/superpowers/plans/2026-12-13-gui-funciones-agentes.md`.
-Los commits están en `main` y no se han enviado con push. El cierre de la validación manual queda a cargo de ian.
+Los commits están en `main` y no se han enviado con push. La validación manual de la GUI la hizo ian (2026-12-14); el trabajo se publica en la versión 1.1.0.
 
-## Pendiente para cerrar
+## Cierre (nada pendiente)
 
-1. **Prueba manual por ian:** ejecutar la GUI actualizada y completar la lista de la sección 5, incluida la edición de entidades existentes y las mezclas de terreno. Anotar cualquier fallo y corregirlo antes de dar el plan por cerrado.
+1. **Prueba manual por ian:** hecha el 2026-12-14. La lista de la sección 5 queda como registro de lo comprobado.
 2. **Revisión independiente:** hecha por ian; no queda nada pendiente aquí.
 3. **Limitaciones que permanecen:** los datos NBT que el editor no puede representar con seguridad se rechazan; `user_edits` comunica la posición y el bloque, no el contenido NBT. Los trabajos de terreno, caminos y pegado comparten un carril. La lista completa está en la sección 6.
 4. **Comprobaciones opcionales:** hechas el 2026-12-14 en release. `big_world`: 43,7 M de bloques en 1,87 s, 81,6 MB. Latencia de recarga (mediana): `pueblo` 33 ms, `ciudad` 95 ms, `terreno` 500 ms. Siguen marcadas como ignoradas; se ejecutan con `cargo test --release -- --ignored`, y la de latencia necesita `CANTERA_TEST_PYTHON`.
@@ -179,9 +179,9 @@ Los caminos y el pegado corren en segundo plano, en el mismo carril que el terre
 - `compact`: compactación de memoria desde *Herramientas*.
 - `paste_many`: posiciones explícitas, giros fijos, por posición o aleatorios, y espejos X, Z, XZ o aleatorios con la secuencia de Python.
 
-### 5. Pruebas a mano pendientes (las hace ian)
+### 5. Pruebas a mano (hechas por ian el 2026-12-14)
 
-No se pueden probar por código; falta abrir la GUI y comprobar:
+No se pueden probar por código; se abrió la GUI y se comprobó:
 
 - **Agente:**
   - el estado cambia a "conectado" al conectar un agente;

@@ -1,18 +1,25 @@
 # Changelog
 
-Unreleased work on the Python API and the world engine. Dates are the day each
+Changes to the Python API, the world engine and the desktop app. Dates are the day each
 phase was completed; the plan is in
 `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` and the reasons
 behind each choice in
 `docs/superpowers/specs/2026-12-11-cantera-world-arquitectura-y-decisiones.md`.
 
-## Unreleased
+## 1.1.0 (2026-12-14)
+
+The CLI, the desktop app and the Python package share version 1.1.0. Update
+the desktop app and the Python package together: block entities and the
+script/live-link delta protocol changed, and projects are now saved as
+format 3 (formats 1 and 2 still open).
+
+### Desktop preview
 
 - The desktop preview now loads the first frame of `water_still` from the
   configured Minecraft client or resource pack and draws it as a blue, opaque
   static block. Missing textures still use a flat-color fallback.
 
-## GUI agent tools (2026-12-13)
+### GUI agent tools (2026-12-13)
 
 - Added build checks with issue markers, inspection and text slices, and PNG
   rendering from preset views or the current camera.
@@ -33,7 +40,7 @@ behind each choice in
 - Discard check results produced for a world that changed while the check ran;
   stale issue markers are excluded from the viewer and saved images.
 
-## Pending items and improvements (2026-12-13)
+### Pending items and improvements (2026-12-13)
 
 Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
 
@@ -61,7 +68,7 @@ Plan: `docs/superpowers/plans/2026-12-13-pendientes-y-mejoras.md`.
   with Litematica and WorldEdit; two defects in `casa` (unconnected panes, door
   against the floor) were found and fixed (`docs/proximos-pasos/verificacion-minecraft.md`).
 
-## Survival utilities (2026-12-13)
+### Survival utilities (2026-12-13)
 
 - `w.materials("md" | "csv" | "text", stacks=True)` and
   `cantera convert|run --materials list.csv`: the shopping list in items,
