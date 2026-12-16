@@ -123,3 +123,66 @@ El OOM se reprodujo mientras se subían atlas de 4 y 16 MiB por grupo de quads t
 La relación de medianas calientes agua/piedra fue **1,29×**. `big_world` pasó: construcción aproximada 1,76 / 1,76 / 1,70 s, mediana **1,76 s**, y **81,6 MiB** en cada corrida. El tiempo total de la prueba también incluye exportación y lectura.
 
 Las pruebas nuevas comprueban el número de horneados para variantes independientes y ponderadas, la reutilización de oclusión por sección, la agrupación de atlas iguales y píxeles CPU con atlas sintéticos antes y después de compartirlos.
+
+## Cierre de todos-los-bloques (2026-12-16)
+
+Release, `DamagedHelmet.glb`. Conversor: proceso completo, una corrida en
+frío y siete medidas alternando binarios; mediana en milisegundos. Base:
+`7ba6c00~1` (antes de los colores por cara).
+
+### Regresión del conversor
+
+Bisección a tamaño 128 / 256: `7ba6c00~1` 285–289 / 609 ms; `7ba6c00`
+315 / 754 ms; HEAD antes del arreglo 315–325 / 750–790 ms. Causa: `CellColor`
+pasó de ~44 a ~140 bytes con las sumas de color por cara, que casi ninguna
+conversión lee. Arreglo (`e9b1d4a`): las sumas viven en un `FaceMap` aparte
+que solo se llena cuando la paleta tiene caras distintas
+(`Resolved::needs_faces`); `CellColor` guarda una máscara de un byte.
+
+| Caso | Base | Ahora | Cambio |
+|---|---:|---:|---:|
+| 128, colores integrados | 278–285 | 287–293 | +0,7 a +5,4 % |
+| 256, colores integrados | 583 | 620 | +6,3 % |
+| 128, `--colors colors26.json` | 278 | 293 | +5,4 % |
+| 256, `--colors colors26.json` | 572 | 614 | +7,3 % |
+| 128, `--slopes` | 335 | 385 | +14,9 % |
+
+La salida es idéntica bloque a bloque a la base (sin colores) y al binario
+anterior al arreglo (con colores y con `--slopes`). `--slopes` tardaba 5,5 s
+desde los commits de formas parciales: medía la geometría de 16 candidatos
+(16³ vóxeles cada uno) por celda; ahora la mide una vez por conversión. El
++15 % restante es el trabajo nuevo de formas parciales.
+
+### Latencia de recarga
+
+`measure_reload_latency` con `CANTERA_TEST_PYTHON=.venv/Scripts/python.exe`.
+Antes del arreglo `5a6cd1f`, el mallador pedía el fluido de cada celda
+formateando y analizando el nombre del bloque tres veces: `pueblo` 206 ms de
+recarga y la primera carga de `terreno` 146 s.
+
+| Ejemplo | Recarga (mediana, 3 corridas) | Referencia | Primera carga |
+|---|---:|---:|---:|
+| `pueblo` | 33,6 / 34,1 / 34,2 ms | 33 ms | 47 ms |
+| `ciudad` | 92,2 / 92,7 / 93,4 ms | 95 ms | 194–205 ms |
+| `terreno` | 518 / 548 / 571 ms | 500 ms | 3,1–3,5 s |
+
+`pueblo` y `ciudad` cumplen ≤ +5 %. En `terreno` la sobrecarga propia
+(77–97 ms) queda en o bajo la de referencia (98 ms); la variación viene del
+tiempo del script de Python (445–473 ms frente a 510 ms de referencia). La
+primera carga de `terreno` sigue ~1,2× la de fase 7 (2,8 s).
+
+### Resto de la restricción global
+
+| Medición | Resultado | Límite |
+|---|---:|---:|
+| Frame GUI, `DamagedHelmet.glb` | 2,00 ms | ≤ 3,81 ms |
+| `big_world` (3 corridas) | construcción 1,51 / 1,72 / 1,66 s, 81,6 MB | ≤ 1,96 s, ≤ 86 MB |
+| `blocks_showcase_mesh` | 1,65 ms (1,69 ms antes de `e3dbf97`) | línea base 1,39 ms |
+
+`blocks_showcase_mesh` es el único retroceso abierto: +18 % frente a su línea
+base, sin límite propio en la restricción global. En la misma máquina y sesión,
+`48fd695` (la medición del sub-plan 2) da 1,42 ms, así que el retroceso está
+en los commits posteriores de `cantera-render`/`cantera-core`:
+`9cbcced`…`a70f301` (fluidos y capa translúcida), `183e2ab`, `736d9d6`,
+`875902c`, `1a49b48` (mallado texturizado), `48dd8b1` (tintes y UVs) o
+`9bfe6b9` (modelos de carteles). La bisección quedó sin terminar.
