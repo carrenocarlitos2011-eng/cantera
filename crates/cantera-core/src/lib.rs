@@ -3,6 +3,7 @@
 //! warnings go through [`Report`].
 
 mod assets;
+pub mod atlas;
 pub mod blocks;
 pub mod blockstate;
 pub mod catalog;

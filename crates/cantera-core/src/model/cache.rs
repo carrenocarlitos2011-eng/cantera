@@ -97,6 +97,17 @@ impl BakedCache {
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, seed))))
     }
 
+    /// Loads a native-size texture from the active resource layers or dynamic cache.
+    pub fn texture_image(&self, texture: &str) -> Option<Arc<image::RgbaImage>> {
+        if texture.starts_with("cantera:dyn/") {
+            return self.dynamic.get(texture);
+        }
+        let (namespace, name) = texture.split_once(':').unwrap_or(("minecraft", texture));
+        let path = format!("assets/{namespace}/textures/{name}.png");
+        let bytes = self.layers.lock().unwrap().read(&path)?;
+        Some(Arc::new(image::load_from_memory(&bytes).ok()?.to_rgba8()))
+    }
+
     /// Average sRGB texture color and coverage, respecting resource-pack priority.
     pub fn texture_color(&self, texture: &str) -> Option<[u8; 4]> {
         if let Some(color) = self.colors.read().unwrap().get(texture) {
@@ -912,6 +923,15 @@ mod tests {
             .iter()
             .all(|q| q.texture.as_ref() == "cantera:flat"));
     }
+    #[test]
+    fn texture_image_reads_dynamic_textures_without_assets() {
+        let cache = BakedCache::new(&[], &[], Arc::new(NoReport)).unwrap();
+        let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 4]));
+        let key = cache.dynamic().insert(123, image.clone());
+        assert_eq!(cache.texture_image(&key).as_deref(), Some(&image));
+        assert!(cache.texture_image("minecraft:block/missing").is_none());
+    }
+
     #[test]
     fn textures_are_unique_and_sorted() {
         let (_dir, c) = cache(
