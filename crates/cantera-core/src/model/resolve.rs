@@ -130,7 +130,21 @@ pub(crate) fn resolve(layers: &mut Layers, model: &str) -> Result<ResolvedModel,
     })
 }
 pub(crate) fn texture_path(textures: &HashMap<String, String>, reference: &str) -> Option<String> {
-    let mut value = reference;
+    // Vanilla client models commonly use a bare texture variable (for
+    // example `"texture": "all"`) as well as the documented `#all` form.
+    let mut value = if reference.starts_with('#') || textures.contains_key(reference) {
+        reference
+    } else {
+        return Some(
+            reference
+                .strip_prefix("minecraft:")
+                .unwrap_or(reference)
+                .to_string(),
+        );
+    };
+    if !value.starts_with('#') {
+        value = textures.get(value)?;
+    }
     let mut seen = HashSet::new();
     while let Some(key) = value.strip_prefix('#') {
         if !seen.insert(key) {

@@ -294,12 +294,12 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
 **Interfaces:**
 - Consume: todo lo anterior.
 
-- [ ] **Paso 1: pruebas** (con `CANTERA_TEST_JAR`):
+- [x] **Paso 1: pruebas** (con `CANTERA_TEST_JAR`):
   - `every_state_bakes`: para cada bloque del catálogo y **cada combinación** de propiedades (producto cartesiano, tope 4096 por bloque con muestreo determinista si se pasa), `BakedCache::get` devuelve un modelo sin pánico y sin usar `fallback`, salvo bloques con `builtin` (lista impresa y guardada como referencia para el sub-plan 2).
   - `no_known_non_cube_drawn_as_cube`: para escaleras, losas, vallas, muros, paneles, puertas, trampillas, antorchas, botones, placas, alfombras, plantas y faroles, `full_cube == false`.
   - `every_texture_resolves`: toda `BakedQuad::texture` existe como PNG en el `.jar`.
   - `bake_all_under_budget`: hornear todos los estados por defecto (≈1198) en < 2 s en release (se ajusta a la primera medición y se fija).
-- [ ] **Paso 2:** `cargo test --release -p cantera-core --test all_blocks -- --ignored` en verde con el `.jar` local de ian.
+- [x] **Paso 2:** `cargo test --release -p cantera-core --test all_blocks -- --ignored` en verde con el `.jar` local de ian.
 - [ ] **Paso 3:** bench `blocks_showcase` (rejilla de todos los estados por defecto, mallado con `cantera-render`) y repetir las mediciones de la restricción global: frame GUI, `big_world`, latencia de recarga. Todo dentro de límites; anotar valores con commit.
 - [ ] **Paso 4:** commit `test: cover every block state with a real client jar and record timings`.
 

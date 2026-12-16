@@ -52,9 +52,26 @@ pub(crate) enum Condition {
 pub(crate) struct Model {
     pub parent: Option<String>,
     #[serde(default)]
+    #[serde(deserialize_with = "textures")]
     pub textures: HashMap<String, String>,
     pub elements: Option<Vec<Element>>,
     pub ambientocclusion: Option<bool>,
+}
+
+fn textures<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(key, value)| {
+            let texture = value
+                .as_str()
+                .or_else(|| value.get("sprite").and_then(serde_json::Value::as_str))
+                .ok_or_else(|| serde::de::Error::custom(format!("invalid texture {key}")))?;
+            Ok((key, texture.to_owned()))
+        })
+        .collect()
 }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Element {
@@ -71,8 +88,11 @@ fn yes() -> bool {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Rotation {
     pub origin: [f32; 3],
-    pub axis: String,
-    pub angle: f32,
+    pub axis: Option<String>,
+    pub angle: Option<f32>,
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    pub z: Option<f32>,
     #[serde(default)]
     pub rescale: bool,
 }

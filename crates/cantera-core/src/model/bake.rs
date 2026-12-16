@@ -85,15 +85,29 @@ pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
             let a = Vec3::from_array(element.from) / 16.;
             let b = Vec3::from_array(element.to) / 16.;
             let (rotation, origin, scale) = if let Some(r) = &element.rotation {
-                let angle = r.angle.to_radians();
-                let axis = match r.axis.as_str() {
-                    "x" => Vec3::X,
-                    "y" => Vec3::Y,
-                    _ => Vec3::Z,
+                let (axis, angle) = match (r.axis.as_deref(), r.angle) {
+                    (Some("x"), Some(angle)) => (Vec3::X, angle),
+                    (Some("y"), Some(angle)) => (Vec3::Y, angle),
+                    (Some(_), Some(angle)) => (Vec3::Z, angle),
+                    _ => (Vec3::ZERO, 0.),
                 };
-                let factor = if r.rescale { 1. / angle.cos() } else { 1. };
+                let mut rotation = if axis == Vec3::ZERO {
+                    Mat3::IDENTITY
+                } else {
+                    Mat3::from_axis_angle(axis, angle.to_radians())
+                };
+                for (axis, angle) in [(Vec3::X, r.x), (Vec3::Y, r.y), (Vec3::Z, r.z)] {
+                    if let Some(angle) = angle {
+                        rotation *= Mat3::from_axis_angle(axis, angle.to_radians());
+                    }
+                }
+                let factor = if r.rescale {
+                    1. / angle.to_radians().cos()
+                } else {
+                    1.
+                };
                 (
-                    Mat3::from_axis_angle(axis, angle),
+                    rotation,
                     Vec3::from_array(r.origin) / 16.,
                     Vec3::splat(factor) + axis * (1. - factor),
                 )
@@ -329,7 +343,7 @@ mod tests {
             let lo = a.min(b) as f32; let hi = a.max(b) as f32;
             let mut p = part([lo;3], [hi;3]);
             p.0.x = x*90; p.0.y = y*90;
-            p.1.elements[0].rotation = Some(json::Rotation { origin: [8.;3], axis: ["x","y","z"][axis].into(), angle: [-45., -22.5, 0., 22.5, 45.][angle], rescale });
+            p.1.elements[0].rotation = Some(json::Rotation { origin: [8.;3], axis: Some(["x","y","z"][axis].into()), angle: Some([-45., -22.5, 0., 22.5, 45.][angle]), x: None, y: None, z: None, rescale });
             let a = bake(std::slice::from_ref(&p)); let b = bake(&[p]);
             prop_assert_eq!(&a, &b);
             for q in &a.quads { for v in q.pos { for c in v { prop_assert!((-0.5-1e-5..=1.5+1e-5).contains(&c)); } } let n = q.normal.iter().map(|x| x*x).sum::<f32>().sqrt(); prop_assert!((n-1.).abs()<1e-4); if !rescale { let d = q.pos[0].iter().zip(q.pos[1]).map(|(a,b)| (a-b)*(a-b)).sum::<f32>().sqrt(); prop_assert!((d-(hi-lo)/16.).abs()<1e-4); } }

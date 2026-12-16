@@ -15,3 +15,17 @@ Modelo: `DamagedHelmet.glb`, tamaño 64 (lado mayor), cámara quieta.
 | Final (rediseño completo) | 167fcc1 | 3.63 / 3.67 (dos corridas) | 64 / 64 |
 
 Resultado: −10 % frente a la base, dentro del criterio (≤ 5 % peor).
+
+La medición de frame requiere ventana GUI interactiva y queda pendiente en este
+entorno. La latencia de recarga requiere `CANTERA_TEST_PYTHON` y también queda
+pendiente.
+
+## Medición del sub-plan 1 (Tarea 8)
+
+| Medición | Resultado | Estado |
+|---|---:|---|
+| `bake_all_under_budget` (cliente 26.2, estados muestreados) | 1.525 s release; presupuesto 1.85 s | Dentro del límite |
+| `blocks_showcase_mesh` (Criterion) | 1.3920 ms [1.3825, 1.4023] | Medido |
+| `big_world` construcción y serialización parcial (3 corridas release) | mediana 1.88 s total (1.86, 1.88, 1.91 s); 81.6 MB; 43,710,529 bloques; guardados en la corrida mediana: litematic 76.19 ms, schem 83.01 ms | Dentro del límite (≤ 1.96 s) |
+| Frame GUI | — | Pendiente: requiere ventana interactiva |
+| Latencia de recarga (`pueblo`, `ciudad`, `terreno`) | — | Pendiente: `CANTERA_TEST_PYTHON` no está configurado y `python` no tiene instalado `cantera` |

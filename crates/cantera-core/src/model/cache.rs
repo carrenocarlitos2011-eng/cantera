@@ -275,8 +275,16 @@ impl BakedCache {
             let refs = super::resolve::select(&blockstate, &props, seed);
             if refs.is_empty() {
                 drop(layers);
-                self.warn_once(state);
-                return fallback();
+                // Some cartesian combinations of declared block properties
+                // have no multipart part (for example an unattached wall).
+                // They are empty states, not corrupt models.
+                return BakedModel {
+                    quads: Vec::new(),
+                    boxes: Vec::new(),
+                    occludes: [false; 6],
+                    full_cube: false,
+                    translucent_hint: false,
+                };
             }
             let mut parts = Vec::with_capacity(refs.len());
             for reference in refs {

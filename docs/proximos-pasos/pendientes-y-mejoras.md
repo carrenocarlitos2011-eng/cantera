@@ -38,6 +38,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 - [x] ~~**Reglas faltantes en `World.check()`**~~: añadida regla `falling_block` (`IssueKind::FallingBlock`) en `cantera-world/src/check.rs` para `sand`, `red_sand`, `gravel`, `suspicious_*`, `*_concrete_powder`, `anvil`, `dragon_egg` y `scaffolding` (apoyo real a ≤ 6 bloques; sin ciclos en el aire). Etapa 2 Paso 1 completo: `w.check(gameplay=True)` añade `blocked_access` (puertas obstruidas, escaleras sin 2 bloques de altura) y `check_ring` mantiene exacta la comprobación incremental.
 - [x] ~~**Limitaciones del conversor 3D (`cantera-core`)**~~: añadido *dithering* espacial 3D en OKLab (`--dither` en `cantera convert`, `Matcher::nearest_dithered`) y preservación de *block entities* NBT al importar/exportar schematics (`Imported.block_entities_data`, `write_*_with_entities`); voxelización con escaleras/losas y cristal: `--slopes` y `--alpha glass` (sección 2.D).
 - [x] ~~**GUI — Internacionalización (i18n)**~~ (base EN/ES en `crates/cantera-gui/src/i18n.rs` + selector de idioma en `Settings`; Web/WASM descartado para modo nativo con scripts/procesos).
+- [x] **Sub-plan 1 — catálogo + horneador + render** (Tareas 1–8 de `docs/superpowers/plans/2026-12-15-todos-los-bloques-1-catalogo-horneador.md`; cobertura con cliente 26.2 y horneado en 1.54 s. Referencia de bloques builtin: `docs/proximos-pasos/builtin-blocks.txt`. Mediciones de GUI interactiva y latencia de recarga pendientes; ver `docs/superpowers/plans/2026-12-13-gui-redesign-medicion.md`).
 
 ---
 
