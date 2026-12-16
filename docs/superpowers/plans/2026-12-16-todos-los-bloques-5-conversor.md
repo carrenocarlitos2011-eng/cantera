@@ -95,8 +95,8 @@ sección 6.
   - El campo `added` sale del catálogo.
   - Se hace en paralelo con rayon y se cachea en el catálogo.
 
-- [ ] **Paso 1:** correr el bench `convert_helmet` **antes** de cambiar nada
-  y anotar la línea base. *(pendiente: falta `local/real/DamagedHelmet.glb` para obtener y comparar la línea base)*
+- [x] **Paso 1:** correr el bench `convert_helmet` **antes** de cambiar nada
+  y anotar la línea base. *(medida después, con el binario de `7ba6c00~1`: 285 ms a 128 y 583–609 ms a 256)*
 - [x] **Paso 2: pruebas que fallan.**
   - `measure_uniform_cube`
   - `measure_log_top_differs_from_side`: con texturas sintéticas, `faces[Up]`
@@ -252,12 +252,14 @@ hace falta un nombre nuevo para la opción.
     que la miel, y una con α = 0.9 elige la miel
   - `no_jar_glass_list_unchanged`: golden
 - [x] **Paso 2:** comprobar que fallan, implementar y dejar todo en verde.
-- [ ] **Paso 3:** prueba `#[ignore]` con `CANTERA_TEST_JAR`,
+- [x] **Paso 3:** prueba `#[ignore]` con `CANTERA_TEST_JAR`,
   `converter_uses_client_colors`: convertir una malla sintética con el `.jar`
   real usa al menos un bloque que no está en `blocks.json`. Después, repetir
   todas las mediciones (`convert_helmet`, frame GUI, `big_world`, recarga) y
-  anotarlas. *(pendiente: quedan las mediciones finales de `convert_helmet`, frame GUI, `big_world` y recarga; falta `local/real/DamagedHelmet.glb`)*
+  anotarlas. *(prueba en verde con `26.2.jar`; mediciones en "Cierre de todos-los-bloques" del doc de medición)*
 - [x] **Paso 4:** commit `feat(core): translucent blocks by measured opacity; record converter timings`.
 
-**Mediciones de cierre:** no se repitieron `convert_helmet`, frame GUI,
-`big_world` ni recarga: falta `local/real/DamagedHelmet.glb` en este checkout.
+**Mediciones de cierre (2026-12-16):** `convert_helmet` 128 entre +0,7 y +5,4 %
+tras sacar los colores por cara de `CellColor` (`e9b1d4a`); frame GUI 2,00 ms;
+`big_world` 1,66 s y 81,6 MB; recarga dentro de límites tras `5a6cd1f`. Detalle
+en `docs/superpowers/plans/2026-12-13-gui-redesign-medicion.md`.
