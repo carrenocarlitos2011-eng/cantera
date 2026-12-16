@@ -147,11 +147,39 @@ pub fn coverage(shape: &CellShape, id: &str) -> (u8, u16) {
 }
 
 fn coverage_in(catalog: &crate::catalog::BlockCatalog, shape: &CellShape, id: &str) -> (u8, u16) {
+    let (mask, volume, _, _) = geometry_in(catalog, shape, id);
+    (mask, volume)
+}
+
+/// Occupancy and the enclosing voxel box of a candidate in sixteenths.
+pub fn candidate_geometry(shape: &CellShape, id: &str) -> (u8, u16, [u8; 3], [u8; 3]) {
+    geometry_in(&crate::catalog::active(), shape, id)
+}
+
+fn geometry_in(
+    catalog: &crate::catalog::BlockCatalog,
+    shape: &CellShape,
+    id: &str,
+) -> (u8, u16, [u8; 3], [u8; 3]) {
     let Some(state) = shape.state(id) else {
-        return (0, 0);
+        return (0, 0, [0; 3], [0; 3]);
     };
     let Some(cache) = catalog.baked() else {
-        return coverage_from_shape(&state);
+        let (mask, volume) = coverage_from_shape(&state);
+        let boxes = match crate::shape::shape_of(&state) {
+            crate::shape::Shape::Cube => return (mask, volume, [0; 3], [16; 3]),
+            crate::shape::Shape::Cross => return (0, 0, [0; 3], [0; 3]),
+            crate::shape::Shape::Boxes(boxes) => boxes,
+        };
+        let mut lo = [16; 3];
+        let mut hi = [0; 3];
+        for (a, b) in boxes {
+            for k in 0..3 {
+                lo[k] = lo[k].min(a[k]);
+                hi[k] = hi[k].max(b[k]);
+            }
+        }
+        return (mask, volume, lo, hi);
     };
     let model = cache.get(&state, 0);
     let boxes: Vec<_> = model
@@ -168,6 +196,8 @@ fn coverage_in(catalog: &crate::catalog::BlockCatalog, shape: &CellShape, id: &s
         .collect();
     let mut mask = 0;
     let mut volume = 0;
+    let mut lo = [16; 3];
+    let mut hi = [0; 3];
     for y in 0..16 {
         for z in 0..16 {
             for x in 0..16 {
@@ -177,13 +207,97 @@ fn coverage_in(catalog: &crate::catalog::BlockCatalog, shape: &CellShape, id: &s
                     local.cmpge(Vec3::ZERO).all() && local.cmplt(Vec3::ONE).all()
                 }) {
                     volume += 1;
+                    for (k, v) in [x, y, z].into_iter().enumerate() {
+                        lo[k] = lo[k].min(v as u8);
+                        hi[k] = hi[k].max(v as u8 + 1);
+                    }
                     mask |=
                         1 << (u32::from(x >= 8) | u32::from(y >= 8) << 1 | u32::from(z >= 8) << 2);
                 }
             }
         }
     }
-    (mask, volume)
+    if volume == 0 {
+        lo = [0; 3];
+    }
+    (mask, volume, lo, hi)
+}
+
+/// Pick the closest supplied partial candidate. Face order is down, up,
+/// north, south, west, east. IDs must correspond to their candidate shapes.
+pub fn choose_partial(
+    cell: &CellColor,
+    exposed: [bool; 6],
+    candidates: &[(CellShape, &str)],
+) -> Option<CellShape> {
+    if cell.n == 0 || (0..3).any(|k| cell.lo[k] > cell.hi[k] || cell.hi[k] > 16) {
+        return None;
+    }
+    let volume =
+        |lo: [u8; 3], hi: [u8; 3]| -> i32 { (0..3).map(|k| i32::from(hi[k] - lo[k])).product() };
+    let target_volume = volume(cell.lo, cell.hi);
+    let score = |lo: [u8; 3], hi: [u8; 3], v: i32| -> i32 {
+        let bounds: i32 = (0..3)
+            .map(|k| {
+                (i32::from(lo[k]) - i32::from(cell.lo[k])).abs()
+                    + (i32::from(hi[k]) - i32::from(cell.hi[k])).abs()
+            })
+            .sum();
+        bounds * 128 + (v - target_volume).abs()
+    };
+    let full_score = score([0; 3], [16; 3], 4096);
+    let mut best = None;
+    let mut best_score = full_score.saturating_sub(256);
+    for &(mut shape, id) in candidates {
+        if matches!(shape, CellShape::Full | CellShape::Empty) {
+            continue;
+        }
+        if matches!(shape, CellShape::Snow { .. }) {
+            shape = CellShape::Snow {
+                layers: u16::from(cell.hi[1]).div_ceil(2).clamp(1, 7) as u8,
+            };
+        }
+        let (mask, v, lo, hi) = candidate_geometry(&shape, id);
+        if v == 0 {
+            continue;
+        }
+        let faces = [
+            (1, false),
+            (1, true),
+            (2, false),
+            (2, true),
+            (0, false),
+            (0, true),
+        ];
+        if faces.into_iter().enumerate().any(|(f, (axis, positive))| {
+            exposed[f]
+                && cell.face_n[f] > 0
+                && if positive {
+                    cell.hi[axis] == 16 && hi[axis] < 16
+                } else {
+                    cell.lo[axis] == 0 && lo[axis] > 0
+                }
+        }) {
+            continue;
+        }
+        let mut value =
+            score(lo, hi, i32::from(v)) + ((cell.sub & !mask).count_ones() as i32) * 128;
+        let n = cell.normal().abs();
+        if matches!(
+            shape,
+            CellShape::Trapdoor { .. } | CellShape::Pane { .. } | CellShape::Wall
+        ) && n.length_squared() > 0.0
+        {
+            let widths = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            let axis = (0..3).min_by_key(|&k| widths[k]).unwrap_or(0);
+            value += ((1.0 - n[axis]) * 16.0) as i32;
+        }
+        if value < best_score {
+            best_score = value;
+            best = Some(shape);
+        }
+    }
+    best
 }
 
 /// Resolve a partial block in the active catalog, subject to version and palette filters.
@@ -482,6 +596,123 @@ mod tests {
     use crate::sample::{sample_surface, sample_with_glass};
 
     const LATEST: i32 = 4671;
+
+    fn box_cell(lo: [u8; 3], hi: [u8; 3]) -> CellColor {
+        CellColor {
+            n: 1,
+            lo,
+            hi,
+            ..CellColor::default()
+        }
+    }
+
+    #[test]
+    fn thin_bottom_layer_becomes_carpet() {
+        let cell = box_cell([0, 0, 0], [16, 1, 16]);
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[
+                    (CellShape::Carpet, "minecraft:white_carpet"),
+                    (CellShape::PressurePlate, "minecraft:oak_pressure_plate")
+                ]
+            ),
+            Some(CellShape::Carpet)
+        );
+    }
+    #[test]
+    fn thin_post_becomes_fence() {
+        let cell = box_cell([6, 0, 6], [10, 16, 10]);
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[
+                    (CellShape::Wall, "minecraft:stone_wall"),
+                    (CellShape::Fence, "minecraft:oak_fence")
+                ]
+            ),
+            Some(CellShape::Fence)
+        );
+    }
+    #[test]
+    fn snow_layers_by_height() {
+        let cell = box_cell([0, 0, 0], [16, 6, 16]);
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[(CellShape::Snow { layers: 1 }, "minecraft:snow")]
+            ),
+            Some(CellShape::Snow { layers: 3 })
+        );
+    }
+    #[test]
+    fn trapdoor_on_vertical_thin_face() {
+        let cell = box_cell([0, 0, 13], [16, 16, 16]);
+        let shape = CellShape::Trapdoor {
+            half: Half::Bottom,
+            facing: Facing::North,
+            open: true,
+        };
+        assert_eq!(
+            choose_partial(&cell, [true; 6], &[(shape, "minecraft:oak_trapdoor")]),
+            Some(shape)
+        );
+    }
+    #[test]
+    fn pane_for_thin_glass_wall() {
+        let cell = box_cell([0, 0, 7], [16, 16, 9]);
+        let shape = CellShape::Pane { axis: Axis::X };
+        assert_eq!(
+            choose_partial(&cell, [true; 6], &[(shape, "minecraft:glass_pane")]),
+            Some(shape)
+        );
+    }
+    #[test]
+    fn wall_for_stone_post() {
+        let cell = box_cell([4, 0, 4], [12, 16, 12]);
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[
+                    (CellShape::Fence, "minecraft:oak_fence"),
+                    (CellShape::Wall, "minecraft:stone_wall")
+                ]
+            ),
+            Some(CellShape::Wall)
+        );
+    }
+    #[test]
+    fn full_cube_returns_none() {
+        let cell = box_cell([0; 3], [16; 3]);
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[
+                    (CellShape::Wall, "minecraft:stone_wall"),
+                    (CellShape::Carpet, "minecraft:white_carpet")
+                ]
+            ),
+            None
+        );
+    }
+    #[test]
+    fn exposed_sampled_face_must_not_be_empty() {
+        let mut cell = box_cell([0, 0, 0], [16, 1, 16]);
+        cell.face_n[4] = 1;
+        assert_eq!(
+            choose_partial(
+                &cell,
+                [true; 6],
+                &[(CellShape::PressurePlate, "minecraft:oak_pressure_plate")]
+            ),
+            None
+        );
+    }
 
     #[test]
     fn no_jar_coverage_from_shape_rs() {
