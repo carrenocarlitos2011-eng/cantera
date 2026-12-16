@@ -9,6 +9,30 @@ use std::sync::{Arc, Mutex, RwLock};
 type BakeSlot = Arc<std::sync::OnceLock<Arc<BakedModel>>>;
 type BakeMap = FxHashMap<(String, u64), BakeSlot>;
 
+fn model_properties(state: &str) -> std::collections::BTreeMap<String, String> {
+    let mut props = crate::blockstate::properties(state);
+    let name = crate::blockstate::base_id(state).trim_start_matches("minecraft:");
+    let defaults: &[(&str, &str)] = if name.ends_with("_stairs") {
+        &[
+            ("facing", "north"),
+            ("half", "bottom"),
+            ("shape", "straight"),
+        ]
+    } else if name == "grass_block" {
+        &[("snowy", "false")]
+    } else if name.ends_with("_hanging_sign") && !name.ends_with("_wall_hanging_sign") {
+        &[("attached", "false"), ("rotation", "0")]
+    } else {
+        &[]
+    };
+    for &(key, value) in defaults {
+        if !props.contains_key(key) {
+            props.insert(key.to_owned(), value.to_owned());
+        }
+    }
+    props
+}
+
 /// Lazily baked client models, shared between world and render workers.
 pub struct BakedCache {
     layers: Mutex<Layers>,
@@ -340,7 +364,7 @@ impl BakedCache {
         else {
             return false;
         };
-        let refs = super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0);
+        let refs = super::resolve::select(&blockstate, &model_properties(state), 0);
         !refs.is_empty()
             && refs.iter().all(|reference| {
                 super::resolve::resolve(&mut layers, &reference.model)
@@ -356,7 +380,7 @@ impl BakedCache {
             .read(&format!("assets/minecraft/blockstates/{name}.json"))
             .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok())
             .and_then(|blockstate| {
-                super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0)
+                super::resolve::select(&blockstate, &model_properties(state), 0)
                     .into_iter()
                     .next()
             })
@@ -578,13 +602,7 @@ impl BakedCache {
                 self.warn_once(state);
                 return fallback();
             };
-            let mut props = crate::blockstate::properties(state);
-            if name.ends_with("_stairs") {
-                props
-                    .entry("shape".to_owned())
-                    .or_insert_with(|| "straight".to_owned());
-            }
-            let refs = super::resolve::select(&blockstate, &props, seed);
+            let refs = super::resolve::select(&blockstate, &model_properties(state), seed);
             if refs.is_empty() {
                 drop(layers);
                 // Some cartesian combinations of declared block properties
@@ -1005,6 +1023,35 @@ mod tests {
                 assert!((b[0] - (1.0 - a[2])).abs() < 0.0001);
                 assert!((b[2] - a[0]).abs() < 0.0001);
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CANTERA_TEST_JAR"]
+    fn real_client_partial_states_use_defaults() {
+        let jar = std::env::var_os("CANTERA_TEST_JAR").expect("CANTERA_TEST_JAR");
+        let cache = BakedCache::new(&[jar.into()], &[], Arc::new(NoReport)).unwrap();
+        for (partial, complete) in [
+            (
+                "minecraft:oak_stairs[facing=north]",
+                "minecraft:oak_stairs[facing=north,half=bottom,shape=straight]",
+            ),
+            (
+                "minecraft:grass_block",
+                "minecraft:grass_block[snowy=false]",
+            ),
+            (
+                "minecraft:oak_hanging_sign[rotation=0]",
+                "minecraft:oak_hanging_sign[attached=false,rotation=0]",
+            ),
+        ] {
+            let expected = cache.get(complete, 0);
+            assert!(!expected.quads.is_empty(), "{complete}");
+            assert_eq!(
+                cache.get(partial, 0).as_ref(),
+                expected.as_ref(),
+                "{partial}"
+            );
         }
     }
 
