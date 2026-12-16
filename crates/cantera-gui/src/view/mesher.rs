@@ -2,7 +2,7 @@
 //! face is visible when its neighbor is air or not a full cube.
 
 use super::shape::{shape_of, Box16, Shape, CUBE};
-use cantera_core::model::BakedModel;
+use cantera_core::model::{BakedModel, Fluid};
 use cantera_world::{BlockId, EditedWorld};
 use glam::IVec3;
 use rayon::prelude::*;
@@ -114,6 +114,8 @@ pub struct Shaped<'a> {
     world: &'a EditedWorld,
     /// Per interned block index.
     shapes: Vec<Shape>,
+    /// Per interned block index: its fluid, and whether it is only fluid.
+    fluids: Vec<(Option<(Fluid, u8)>, bool)>,
     models: Vec<Option<Arc<BakedModel>>>,
     data_version: i32,
 }
@@ -124,13 +126,17 @@ impl<'a> Shaped<'a> {
     }
 
     pub fn with_version(world: &'a EditedWorld, data_version: i32) -> Self {
-        let shapes = (0..)
+        let names: Vec<_> = (0..)
             .map_while(BlockId::from_index)
-            .map(|id| shape_of(&id.name()))
+            .map(|id| id.name())
             .collect();
         Shaped {
             world,
-            shapes,
+            shapes: names.iter().map(|n| shape_of(n)).collect(),
+            fluids: names
+                .iter()
+                .map(|n| (fluid_of_name(n), fluid_only_name(n)))
+                .collect(),
             models: block_models(),
             data_version,
         }
@@ -138,18 +144,17 @@ impl<'a> Shaped<'a> {
 }
 
 impl Voxels for Shaped<'_> {
-    fn fluid(&self, block: u32) -> Option<(cantera_core::model::Fluid, u8)> {
-        BlockId::from_index(block).and_then(|id| cantera_core::model::fluid_of(&id.name()))
+    fn fluid(&self, block: u32) -> Option<(Fluid, u8)> {
+        match self.fluids.get(block as usize) {
+            Some(f) => f.0,
+            None => BlockId::from_index(block).and_then(|id| fluid_of_name(&id.name())),
+        }
     }
     fn fluid_only(&self, block: u32) -> bool {
-        BlockId::from_index(block).is_some_and(|id| {
-            matches!(
-                cantera_core::blockstate::base_id(&id.name())
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(cantera_core::blockstate::base_id(&id.name())),
-                "water" | "lava" | "bubble_column"
-            )
-        })
+        match self.fluids.get(block as usize) {
+            Some(f) => f.1,
+            None => BlockId::from_index(block).is_some_and(|id| fluid_only_name(&id.name())),
+        }
     }
     fn section_keys(&self) -> Vec<IVec3> {
         Voxels::section_keys(self.world)
@@ -189,6 +194,18 @@ impl Voxels for Shaped<'_> {
             })
             .or(default)
     }
+}
+
+fn fluid_of_name(name: &str) -> Option<(Fluid, u8)> {
+    cantera_core::model::fluid_of(name)
+}
+
+fn fluid_only_name(name: &str) -> bool {
+    let base = cantera_core::blockstate::base_id(name);
+    matches!(
+        base.strip_prefix("minecraft:").unwrap_or(base),
+        "water" | "lava" | "bubble_column"
+    )
 }
 
 /// Faces of the two crossed planes of a plant, after the six box faces.
@@ -288,13 +305,12 @@ impl Quad {
 }
 
 /// How a block meets its neighbors in [`mesh_chunk`].
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Solid {
     /// Drawn by the greedy full-cube pass.
     cube: bool,
     /// Hides the neighbor face touching each of its sides.
     occludes: [bool; 6],
-    model: Option<Arc<BakedModel>>,
 }
 
 fn solid_of(v: &impl Voxels, block: u32) -> Solid {
@@ -302,7 +318,6 @@ fn solid_of(v: &impl Voxels, block: u32) -> Solid {
         return Solid {
             cube: false,
             occludes: [false; 6],
-            model: None,
         };
     }
     match v.model(block) {
@@ -312,14 +327,12 @@ fn solid_of(v: &impl Voxels, block: u32) -> Solid {
                     .iter()
                     .all(|q| q.layer != cantera_core::model::RenderLayer::Translucent),
             occludes: m.occludes,
-            model: Some(m),
         },
         None => {
             let cube = matches!(v.shape(block), Shape::Cube);
             Solid {
                 cube,
                 occludes: [cube; 6],
-                model: None,
             }
         }
     }
@@ -390,12 +403,14 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     }
     let base = key * SIDE;
     let mut quads = Vec::new();
-    let mut solids: HashMap<u32, Solid> = HashMap::new();
+    // Indexed by block: ids are small interned indices.
+    let mut solids: Vec<Option<Solid>> = Vec::new();
     let mut solid = |block: u32| -> Solid {
-        solids
-            .entry(block)
-            .or_insert_with(|| solid_of(v, block))
-            .clone()
+        let i = block as usize;
+        if i >= solids.len() {
+            solids.resize(i + 1, None);
+        }
+        *solids[i].get_or_insert_with(|| solid_of(v, block))
     };
     // Whether the neighbor across face `face` of the cell at `local` hides it.
     let hidden = |local: IVec3, face: usize, solid: &mut dyn FnMut(u32) -> Solid| -> bool {
@@ -476,16 +491,13 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         }
         let local = local_of(i);
         let cell = base + local;
-        quads.extend(
-            fluid_quads(v, cell)
-                .iter()
-                .enumerate()
-                .map(|(quad, _)| Quad::Fluid {
-                    cell,
-                    block,
-                    quad: quad as u16,
-                }),
-        );
+        if v.fluid(block).is_some() {
+            quads.extend((0..fluid_quads(v, cell).len()).map(|quad| Quad::Fluid {
+                cell,
+                block,
+                quad: quad as u16,
+            }));
+        }
         if v.fluid_only(block) {
             continue;
         }
@@ -493,7 +505,7 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         if this.cube {
             continue;
         }
-        if let Some(model) = v.model_at(block, cell).or(this.model) {
+        if let Some(model) = v.model_at(block, cell).or_else(|| v.model(block)) {
             for (k, q) in model.quads.iter().enumerate() {
                 if q.cull.is_some_and(|f| hidden(local, f.index(), &mut solid)) {
                     continue;
