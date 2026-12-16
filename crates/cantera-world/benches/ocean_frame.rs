@@ -68,6 +68,19 @@ fn measure(name: &str, block: &str, backend: Backend) -> (Duration, Duration, &'
 }
 
 fn main() {
+    if let Some(block) = std::env::var_os("CANTERA_OCEAN_BENCH_BLOCK") {
+        let jar = std::env::var_os("CANTERA_TEST_JAR").expect("CANTERA_TEST_JAR is required");
+        let catalog = cantera_core::catalog::BlockCatalog::from_client(
+            &[jar.into()],
+            &[],
+            &cantera_core::NoReport,
+        )
+        .expect("load benchmark client jar");
+        cantera_core::catalog::install(catalog);
+        let block = block.to_string_lossy();
+        measure(&format!("textured_{block}"), &block, Backend::Auto);
+        return;
+    }
     // Auto prefers cantera-render's offscreen GPU, with its deterministic CPU raster fallback.
     let (ocean_total, ocean_frame, ocean_backend, _) = measure("ocean", "water", Backend::Auto);
     let (stone_total, stone_frame, stone_backend, _) = measure("stone", "stone", Backend::Auto);
@@ -80,4 +93,23 @@ fn main() {
         ocean_backend, stone_backend,
         "comparison must use same backend"
     );
+    if let Some(jar) = std::env::var_os("CANTERA_TEST_JAR") {
+        let catalog = cantera_core::catalog::BlockCatalog::from_client(
+            &[jar.into()],
+            &[],
+            &cantera_core::NoReport,
+        )
+        .expect("load benchmark client jar");
+        cantera_core::catalog::install(catalog);
+        let (ocean_total, ocean_frame, ocean_backend, _) =
+            measure("textured_ocean", "water", Backend::Auto);
+        let (stone_total, stone_frame, stone_backend, _) =
+            measure("textured_stone", "stone", Backend::Auto);
+        assert_eq!(ocean_backend, stone_backend);
+        println!(
+            "textured comparison: warm ratio={:.3}x; first-render ratio={:.3}x",
+            ocean_frame.as_secs_f64() / stone_frame.as_secs_f64(),
+            ocean_total.as_secs_f64() / stone_total.as_secs_f64()
+        );
+    }
 }

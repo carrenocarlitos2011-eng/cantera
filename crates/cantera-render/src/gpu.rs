@@ -29,24 +29,31 @@ struct Out {
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) textured: u32,
+    @location(3) @interpolate(flat) rect: vec4<f32>,
 };
 
 @vertex
-fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u32, @location(3) uv: vec2<f32>, @location(4) textured: u32) -> Out {
+fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u32, @location(3) uv: vec2<f32>, @location(4) textured: u32, @location(5) rect: vec4<f32>) -> Out {
     var shade = array<f32, 6>(0.72, 0.72, 1.0, 0.5, 0.86, 0.86);
     var o: Out;
     o.pos = u.view_proj * vec4<f32>(p, 1.0);
     o.color = vec4<f32>(c.rgb * shade[face], c.a);
     o.uv = uv;
     o.textured = textured;
+    o.rect = rect;
     return o;
 }
 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.textured != 0u {
-        let texel = textureSample(atlas, atlas_sampler, i.uv);
-        if (i.textured == 1u && texel.a < 0.5) || (i.textured == 2u && texel.a == 0.0) { discard; }
+        var uv = i.uv;
+        if i.textured >= 3u {
+            let half_texel = vec2<f32>(0.5) / vec2<f32>(textureDimensions(atlas));
+            uv = clamp(i.rect.xy + fract(uv) * (i.rect.zw - i.rect.xy), i.rect.xy + half_texel, i.rect.zw - half_texel);
+        }
+        let texel = textureSample(atlas, atlas_sampler, uv);
+        if ((i.textured == 1u || i.textured == 3u) && texel.a < 0.5) || ((i.textured == 2u || i.textured == 4u) && texel.a == 0.0) { discard; }
         return texel * i.color;
     }
     return i.color;
@@ -61,6 +68,7 @@ struct Vertex {
     face: u32,
     uv: [f32; 2],
     textured: u32,
+    rect: [f32; 4],
 }
 
 struct Context {
@@ -105,6 +113,7 @@ fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
                 rgba: texture.map_or(q.rgba, |t| t.tint),
                 face: q.face() as u32,
                 uv: texture.map_or([0.0; 2], |t| t.uv[i]),
+                rect: texture.and_then(|t| t.repeat_rect).unwrap_or([0.0; 4]),
                 textured: if texture.is_some() {
                     if q.is_clear() {
                         2
@@ -113,7 +122,7 @@ fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
                     }
                 } else {
                     0
-                },
+                } + u32::from(texture.is_some_and(|t| t.repeat_rect.is_some())) * 2,
             });
         }
     }
@@ -209,7 +218,7 @@ fn create_context() -> Result<Context, String> {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Unorm8x4, 2 => Uint32, 3 => Float32x2, 4 => Uint32
+                        0 => Float32x3, 1 => Unorm8x4, 2 => Uint32, 3 => Float32x2, 4 => Uint32, 5 => Float32x4
                     ],
                 })],
             },

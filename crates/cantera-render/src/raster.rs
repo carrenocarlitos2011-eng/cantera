@@ -270,6 +270,15 @@ fn draw(
                     (0..3).map(|j| weights[j] * t.uv[j][c]).sum::<f32>() / sum
                 });
                 let side = texture.atlas.side;
+                let uv = if let Some(rect) = texture.repeat_rect {
+                    std::array::from_fn(|i| {
+                        let half = 0.5 / side as f32;
+                        (rect[i] + uv[i].rem_euclid(1.0) * (rect[i + 2] - rect[i]))
+                            .clamp(rect[i] + half, rect[i + 2] - half)
+                    })
+                } else {
+                    uv
+                };
                 let x = ((uv[0] * side as f32) as u32).min(side - 1);
                 let y = ((uv[1] * side as f32) as u32).min(side - 1);
                 let offset = ((y * side + x) * 4) as usize;

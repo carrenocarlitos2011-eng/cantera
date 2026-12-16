@@ -100,8 +100,7 @@ impl From<&Quad> for FreeQuad {
     }
 }
 
-// Merge only untextured, axis-aligned fluid rectangles. Textured faces retain
-// their original UVs until the atlas renderer can repeat individual tiles.
+// Merge axis-aligned, coplanar fluid rectangles.
 fn merge_fluid_faces(mut faces: Vec<FreeQuad>) -> Vec<FreeQuad> {
     for pass in 0..2 {
         let mut groups: FxHashMap<Vec<u32>, Vec<FreeQuad>> = FxHashMap::default();
@@ -209,6 +208,7 @@ pub(crate) struct TextureQuad {
     pub atlas: std::sync::Arc<TextureAtlas>,
     pub uv: [[f32; 2]; 4],
     pub tint: [u8; 4],
+    pub repeat_rect: Option<[f32; 4]>,
 }
 
 impl Mesh {
@@ -358,6 +358,10 @@ fn push_box16(mesh: &mut Mesh, cell: IVec3, (lo, hi): Box16, color: [u8; 4]) {
 /// Meshes the section at `key`. `lod` 0 is every block (including non-cubic
 /// shapes like stairs, slabs, doors, fences and plants).
 pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
+    mesh_section_impl(world, key, lod, true)
+}
+
+fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -> Mesh {
     let lod = lod.min(MAX_LOD);
     let mut mesh = Mesh {
         lod,
@@ -402,6 +406,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
         });
     }
     let mut pending = Vec::new();
+    let mut textured_water = Vec::new();
     let mut untextured_fluid: FxHashMap<BlockId, Vec<FreeQuad>> = FxHashMap::default();
     let mut images = FxHashMap::default();
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
@@ -576,6 +581,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                                     q.texture.to_string(),
                                     uv,
                                     tint,
+                                    false,
                                 ));
                             }
                         }
@@ -683,24 +689,40 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                             } else {
                                 mesh.free_opaque.len()
                             };
+                            let mut merged_candidate = false;
                             if let Some(cache) = baked {
                                 let image = images
                                     .entry(q.texture.to_string())
                                     .or_insert_with(|| cache.texture_image(&q.texture));
                                 if image.is_some() {
-                                    pending.push((
-                                        true,
-                                        clear,
-                                        index,
-                                        q.texture.to_string(),
-                                        q.uv,
-                                        if q.tint.is_some() {
-                                            [fallback.rgb[0], fallback.rgb[1], fallback.rgb[2], 255]
-                                        } else {
-                                            [255; 4]
-                                        },
-                                    ));
+                                    let tint = if q.tint.is_some() {
+                                        [fallback.rgb[0], fallback.rgb[1], fallback.rgb[2], 255]
+                                    } else {
+                                        [255; 4]
+                                    };
+                                    if fluid == Fluid::Water && clear && merge_textured {
+                                        textured_water.push((
+                                            free,
+                                            q.texture.to_string(),
+                                            q.uv,
+                                            tint,
+                                        ));
+                                        merged_candidate = true;
+                                    } else {
+                                        pending.push((
+                                            true,
+                                            clear,
+                                            index,
+                                            q.texture.to_string(),
+                                            q.uv,
+                                            tint,
+                                            false,
+                                        ));
+                                    }
                                 }
+                            }
+                            if merged_candidate {
+                                continue;
                             }
                             if baked.is_none() && clear {
                                 untextured_fluid.entry(here).or_default().push(free);
@@ -801,6 +823,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                                     } else {
                                         [255; 4]
                                     },
+                                    false,
                                 ));
                             }
                             if clear {
@@ -836,6 +859,80 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
     for faces in untextured_fluid.into_values() {
         mesh.free_clear.extend(merge_fluid_faces(faces));
     }
+    // Keep the UV mapping and original dimensions in the key: adjacent faces
+    // may only repeat when their texture orientation and corner heights agree.
+    let mut groups: FxHashMap<(String, [u8; 4], Vec<u32>), Vec<FreeQuad>> = FxHashMap::default();
+    for (face, key, uv, tint) in textured_water {
+        let mut signature = Vec::new();
+        for axis in 0..3 {
+            let lo = face
+                .corners
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::INFINITY, f32::min);
+            let hi = face
+                .corners
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
+            signature.push((hi - lo).to_bits());
+        }
+        signature.push(face.face() as u32);
+        signature.extend(face.normal.map(f32::to_bits));
+        for point in face.corners {
+            for axis in 0..3 {
+                signature.push((point[axis] - face.corners[0][axis]).to_bits());
+            }
+        }
+        for point in uv {
+            signature.extend(point.map(f32::to_bits));
+        }
+        groups.entry((key, tint, signature)).or_default().push(face);
+    }
+    for ((key, tint, signature), faces) in groups {
+        let original = faces[0];
+        let uv: [[f32; 2]; 4] = std::array::from_fn(|i| {
+            [
+                f32::from_bits(signature[19 + i * 2]),
+                f32::from_bits(signature[20 + i * 2]),
+            ]
+        });
+        for face in merge_fluid_faces(faces) {
+            let index = mesh.free_clear.len();
+            let merged = face != original
+                && face.corners.iter().zip(original.corners).any(|(a, b)| {
+                    (0..3).any(|axis| {
+                        (a[axis] - face.corners[0][axis]).abs()
+                            != (b[axis] - original.corners[0][axis]).abs()
+                    })
+                });
+            let mapped = if merged {
+                face.corners.map(|p| {
+                    let mut result = uv[0];
+                    for i in [1, 3] {
+                        let delta = std::array::from_fn::<_, 3, _>(|axis| {
+                            original.corners[i][axis] - original.corners[0][axis]
+                        });
+                        let length = delta.iter().map(|x| x * x).sum::<f32>();
+                        if length > 0.0 {
+                            let factor = (0..3)
+                                .map(|axis| (p[axis] - face.corners[0][axis]) * delta[axis])
+                                .sum::<f32>()
+                                / length;
+                            for c in 0..2 {
+                                result[c] += factor * (uv[i][c] - uv[0][c]);
+                            }
+                        }
+                    }
+                    result
+                })
+            } else {
+                uv
+            };
+            pending.push((true, true, index, key.clone(), mapped, tint, merged));
+            mesh.free_clear.push(face);
+        }
+    }
     if !pending.is_empty() {
         let tiles: Vec<_> = images
             .into_iter()
@@ -864,7 +961,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
         for atlas in atlases {
             let keys: Vec<_> = pending
                 .iter()
-                .filter_map(|(_, _, _, key, _, _)| atlas.uv(key).map(|rect| (key.clone(), rect)))
+                .filter_map(|(_, _, _, key, _, _, _)| atlas.uv(key).map(|rect| (key.clone(), rect)))
                 .collect();
             let image = std::sync::Arc::new(TextureAtlas {
                 side: atlas.side,
@@ -876,14 +973,18 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
         }
         mesh.textures = pending
             .into_iter()
-            .map(|(free, clear, index, key, uv, tint)| {
+            .map(|(free, clear, index, key, uv, tint, repeat)| {
                 let (atlas, rect) = &slots[&key];
-                let uv = uv.map(|p| {
-                    [
-                        rect[0] + p[0] * (rect[2] - rect[0]),
-                        rect[1] + p[1] * (rect[3] - rect[1]),
-                    ]
-                });
+                let uv = if repeat {
+                    uv
+                } else {
+                    uv.map(|p| {
+                        [
+                            rect[0] + p[0] * (rect[2] - rect[0]),
+                            rect[1] + p[1] * (rect[3] - rect[1]),
+                        ]
+                    })
+                };
                 (
                     free,
                     clear,
@@ -892,6 +993,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         atlas: atlas.clone(),
                         uv,
                         tint,
+                        repeat_rect: repeat.then_some(*rect),
                     },
                 )
             })
@@ -904,6 +1006,150 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
 mod tests {
     use super::*;
     use cantera_world::{Cuboid, IBox, Pattern};
+
+    fn textured_water_fixture() -> (tempfile::TempDir, World) {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip =
+            zip::ZipWriter::new(std::fs::File::create(dir.path().join("client.jar")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("version.json", options).unwrap();
+        zip.write_all(br#"{"id":"1.21.11","world_version":4671}"#)
+            .unwrap();
+        for name in ["water_still", "water_flow"] {
+            let mut png = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut png, 4, 4);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let pixels: Vec<u8> = (0..16)
+                    .flat_map(|i| [30 + i * 9, 80 + i * 4, 180, 160])
+                    .collect();
+                enc.write_header()
+                    .unwrap()
+                    .write_image_data(&pixels)
+                    .unwrap();
+            }
+            zip.start_file(
+                format!("assets/minecraft/textures/block/{name}.png"),
+                options,
+            )
+            .unwrap();
+            zip.write_all(&png).unwrap();
+        }
+        zip.finish().unwrap();
+        let catalog = cantera_core::catalog::BlockCatalog::from_client(
+            &[dir.path().join("client.jar")],
+            &[],
+            &cantera_core::NoReport,
+        )
+        .unwrap();
+        cantera_core::catalog::install(catalog);
+        let mut world = World::new();
+        cube(&mut world, IVec3::ZERO, IVec3::new(7, 1, 7), "water");
+        (dir, world)
+    }
+
+    #[test]
+    fn textured_water_merge_preserves_pixels() {
+        const CHILD: &str = "CANTERA_TEXTURED_WATER_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mesh::tests::textured_water_merge_preserves_pixels",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let (_dir, world) = textured_water_fixture();
+        let original = mesh_section_impl(&world, IVec3::ZERO, 0, false);
+        let merged = mesh_section_impl(&world, IVec3::ZERO, 0, true);
+        cantera_core::catalog::install(cantera_core::catalog::BlockCatalog::bundled());
+        assert!(merged.textures.iter().any(|t| t.3.repeat_rect.is_some()));
+        let cam = crate::view::camera(
+            &crate::view::View::Free {
+                eye: glam::Vec3::new(14.37, 12.73, 17.19),
+                target: glam::Vec3::new(4.0, 1.0, 4.0),
+                fov_deg: 45.0,
+            },
+            &IBox::new(IVec3::ZERO, IVec3::new(7, 1, 7)),
+            64,
+            64,
+        );
+        let render = |m: &Mesh| {
+            let quads = m.free_clear.iter().collect::<Vec<_>>();
+            let mut textures = vec![None; quads.len()];
+            for (free, clear, index, texture) in &m.textures {
+                if *free && *clear {
+                    textures[*index] = Some(texture);
+                }
+            }
+            crate::raster::render_cpu(&quads, &textures, &cam, [10, 20, 30, 255], 1)
+        };
+        let a = render(&original);
+        let b = render(&merged);
+        let diff: Vec<_> = a
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.rgba.as_chunks::<4>().0.iter())
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .collect();
+        assert!(
+            diff.is_empty(),
+            "differences {} first {:?}",
+            diff.len(),
+            &diff[..diff.len().min(12)]
+        );
+        assert!(merged.quad_count() * 4 < original.quad_count());
+        let gpu_render = |m: &Mesh| {
+            let quads = m.free_clear.iter().collect::<Vec<_>>();
+            let mut textures = vec![None; quads.len()];
+            for (free, clear, index, texture) in &m.textures {
+                if *free && *clear {
+                    textures[*index] = Some(texture);
+                }
+            }
+            let opts = crate::Options {
+                width: 64,
+                height: 64,
+                ssaa: 1,
+                background: [10, 20, 30, 255],
+                ..Default::default()
+            };
+            crate::gpu::GpuState::default().render(
+                &crate::Scene::new(),
+                &quads,
+                &textures,
+                &cam,
+                &opts,
+            )
+        };
+        match (gpu_render(&original), gpu_render(&merged)) {
+            (Ok(a), Ok(b)) => {
+                let difference: u32 = a
+                    .rgba
+                    .iter()
+                    .zip(&b.rgba)
+                    .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+                    .sum();
+                assert!(difference < 64, "GPU channel difference: {difference}");
+            }
+            (Err(e), _)
+                if e.starts_with("no graphics adapter found")
+                    || e.starts_with("could not open the adapter") => {}
+            (_, Err(e))
+                if e.starts_with("no graphics adapter found")
+                    || e.starts_with("could not open the adapter") => {}
+            (a, b) => panic!("GPU rendering failed: {:?}, {:?}", a.err(), b.err()),
+        }
+    }
 
     #[test]
     fn water_merge_preserves_pixels() {
