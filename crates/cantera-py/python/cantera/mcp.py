@@ -54,6 +54,7 @@ TOOLS = [
         "name": "render",
         "description": (
             "A picture of the build. view: iso (default), top, side, slice (needs y) or free. "
+            "Draws real client geometry when a client .jar is loaded with cantera.use_client. "
             "Stairs (with corners), slabs, doors, plants and connected fences/walls/panes show their real "
             "shape. highlight_issues=true circles the blocks check() reports."
         ),
@@ -145,6 +146,14 @@ TOOLS = [
             "respect what they changed; a rebuild of those cells will overwrite them."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "blocks",
+        "description": "Search the active block catalog or return a block's valid states as JSON.",
+        "inputSchema": {"type": "object", "properties": {
+            "query": {"type": "string"}, "family": {"type": "string"},
+            "name": {"type": "string"}, "limit": {"type": "integer", "default": 30},
+        }},
     },
     {
         "name": "guide",
@@ -262,6 +271,11 @@ def call(session, name, args):
         return text("\n".join(lines)), False
     if name == "guide":
         return text(c.guide()), False
+    if name == "blocks":
+        if args.get("name"):
+            return text(json.dumps(c.block_info(args["name"]), ensure_ascii=False, sort_keys=True)), False
+        ids = c.find_blocks(args.get("query", ""), limit=int(args.get("limit", 30)), family=args.get("family"))
+        return text("\n".join(f"{i} — {c.block_info(i)['family']} — {c.block_info(i)['source']}" for i in ids)), False
     raise KeyError(name)
 
 

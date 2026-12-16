@@ -2,7 +2,7 @@
 
 use crate::errors::{describe, from_core, BlockError};
 use cantera_core::blockstate::{base_id, join, properties};
-use cantera_core::registry::BlockRegistry;
+use cantera_core::catalog::{self, BlockSource, Family};
 use cantera_world::BlockId;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -123,52 +123,88 @@ pub fn to_block(obj: &Bound<'_, PyAny>, call: &str) -> PyResult<BlockId> {
 /// Searching `"stair"` finds `minecraft:oak_stairs`, `minecraft:stone_stairs`
 /// and so on; use it to find the exact name of a block.
 #[pyfunction]
-#[pyo3(signature = (query, limit=40))]
-pub fn find_blocks(query: &str, limit: usize) -> Vec<String> {
-    let q = query.trim().to_lowercase().replace(' ', "_");
-    let q = q.strip_prefix("minecraft:").unwrap_or(&q).to_string();
-    let mut hits: Vec<(u8, &str)> = BlockRegistry::bundled()
-        .blocks
-        .iter()
-        .filter_map(|b| {
-            let short = b.id.strip_prefix("minecraft:").unwrap_or(&b.id);
-            let rank = if short == q {
-                0
-            } else if short.starts_with(&q) {
-                1
-            } else if short.ends_with(&q) {
-                2
-            } else if short.contains(&q) {
-                3
-            } else {
-                return None;
-            };
-            Some((rank, b.id.as_str()))
-        })
-        .collect();
-    hits.sort();
-    hits.into_iter()
-        .take(limit)
-        .map(|(_, id)| id.to_string())
-        .collect()
+#[pyo3(signature = (query, limit=40, family=None))]
+pub fn find_blocks(query: &str, limit: usize, family: Option<&str>) -> PyResult<Vec<String>> {
+    let filter = match family.map(str::to_ascii_lowercase).as_deref() {
+        None => None,
+        Some("stone") => Some(Family::Stone),
+        Some("wood") => Some(Family::Wood),
+        Some("plants") => Some(Family::Plants),
+        Some("redstone") => Some(Family::Redstone),
+        Some("decoration") => Some(Family::Decoration),
+        Some("entities") => Some(Family::Entities),
+        Some("fluids") => Some(Family::Fluids),
+        Some("colored") => Some(Family::Colored),
+        Some("other") => Some(Family::Other),
+        Some(value) => {
+            return Err(PyTypeError::new_err(format!(
+                "unknown block family {value:?}"
+            )))
+        }
+    };
+    let catalog = cantera_core::active_catalog();
+    Ok(catalog::search(&catalog, query, filter, limit)
+        .into_iter()
+        .map(|b| b.info.id.clone())
+        .collect())
 }
 
 /// What a block is: when it was added and the values of each state
 /// property, e.g. `{"facing": ["east", "north", ...], "half": [...]}`.
 #[pyfunction]
 pub fn block_info(py: Python<'_>, name: &str) -> PyResult<Py<PyDict>> {
-    let id = parse(base_id(name.trim()), "block_info")?;
-    let full = id.name();
-    let info = BlockRegistry::bundled()
-        .get(base_id(&full))
-        .ok_or_else(|| {
-            BlockError::new_err(format!("block_info: {full} is not in the block registry"))
-        })?;
+    let catalog = cantera_core::active_catalog();
+    let raw = base_id(name.trim());
+    let requested = if raw.contains(':') {
+        raw.to_string()
+    } else {
+        format!("minecraft:{raw}")
+    };
+    let info = catalog.get(&requested).ok_or_else(|| {
+        let suggestions = catalog::suggest(&catalog, &requested, 5).join(", ");
+        BlockError::new_err(format!("block_info: {requested} is not in the active block catalog; did you mean: {suggestions}"))
+    })?;
+    parse(name.trim(), "block_info")?;
     let out = PyDict::new(py);
-    out.set_item("id", &info.id)?;
-    out.set_item("added", &info.added)?;
-    out.set_item("properties", &info.properties)?;
+    out.set_item("id", &info.info.id)?;
+    out.set_item("added", &info.info.added)?;
+    out.set_item("properties", &info.info.properties)?;
+    let source = match info.source {
+        BlockSource::Bundled => "bundled",
+        BlockSource::Jar | BlockSource::Both => "client",
+    };
+    out.set_item("source", source)?;
+    out.set_item(
+        "family",
+        format!("{:?}", catalog::family(&info.info.id)).to_ascii_lowercase(),
+    )?;
+    let default_props: BTreeMap<_, _> = info
+        .info
+        .properties
+        .iter()
+        .filter_map(|(k, values)| values.first().map(|v| (k.clone(), v.clone())))
+        .collect();
+    out.set_item("default_state", join(&info.info.id, &default_props))?;
     Ok(out.unbind())
+}
+
+#[pyfunction]
+/// Names of the block families in the active catalog.
+pub fn families() -> Vec<String> {
+    [
+        "stone",
+        "wood",
+        "plants",
+        "redstone",
+        "decoration",
+        "entities",
+        "fluids",
+        "colored",
+        "other",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect()
 }
 
 /// The Minecraft versions cantera can write for, oldest first.

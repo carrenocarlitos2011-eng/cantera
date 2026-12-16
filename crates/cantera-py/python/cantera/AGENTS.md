@@ -17,6 +17,12 @@ w.save("build.litematic")
 
 ## The loop: build, look, check, correct
 
+Load client data with ``cantera.use_client(jar=..., packs=...)``. Use
+``cantera.find_blocks(query, family=...)`` to search the active catalog and
+``cantera.block_info(name)`` to inspect valid states, source and family.
+The MCP ``blocks`` tool provides the same search and details. Any block in
+the active catalog can be used, not only colored blocks.
+
 1. **Build** with whole-shape calls (below).
 2. **Look**: `w.render("a.png")` (isometric), `w.render("top.png", view="top", grid=True)`
    (a map with coordinates), `w.render("cut.png", view="slice", y=12)` (one floor).

@@ -983,12 +983,15 @@ def block_id(block: BlockLike) -> int:
 def block_name(id: int) -> Block:
     """The ``Block`` with this id, the inverse of ``block_id``."""
 
-def find_blocks(query: str, limit: int = 40) -> List[str]:
+def find_blocks(query: str, limit: int = 40, family: Optional[str] = None) -> List[str]:
     """Block names containing ``query``, best matches first.
 
     >>> find_blocks("stair")[:2]
     ['minecraft:acacia_stairs', 'minecraft:andesite_stairs']
     """
+
+def families() -> List[str]:
+    """The catalog's block families."""
 
 def block_info(name: str) -> Dict[str, object]:
     """What a block is: ``{"id", "added", "properties"}``, where ``properties``

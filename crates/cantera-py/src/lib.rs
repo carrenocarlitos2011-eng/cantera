@@ -75,6 +75,7 @@ fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(terrain::noise_grid, m)?)?;
     m.add_function(wrap_pyfunction!(block::find_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(block::block_info, m)?)?;
+    m.add_function(wrap_pyfunction!(block::families, m)?)?;
     m.add_function(wrap_pyfunction!(block::versions, m)?)?;
     m.add("CanteraError", py.get_type::<errors::CanteraError>())?;
     m.add("BlockError", py.get_type::<errors::BlockError>())?;

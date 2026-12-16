@@ -58,7 +58,7 @@ def test_handshake_and_tool_list(client):
     assert reply["result"]["protocolVersion"] == "2024-11-05"
     assert client.send("notifications/initialized", notify=True) is None
     tools = client.send("tools/list")["result"]["tools"]
-    assert {t["name"] for t in tools} == {"build", "render", "check", "describe", "slice_text", "save", "guide", "live_status", "user_edits"}
+    assert {t["name"] for t in tools} == {"build", "render", "blocks", "check", "describe", "slice_text", "save", "guide", "live_status", "user_edits"}
     assert all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools)
     assert client.send("ping")["result"] == {}
 
