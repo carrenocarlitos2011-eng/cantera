@@ -51,6 +51,48 @@ fn plain(name: &str) -> Bedrock {
     }
 }
 
+const STONE_SHAPES: &[&str] = &[
+    "stone",
+    "cobblestone",
+    "mossy_cobblestone",
+    "stone_brick",
+    "mossy_stone_brick",
+    "brick",
+    "sandstone",
+    "smooth_sandstone",
+    "cut_sandstone",
+    "red_sandstone",
+    "smooth_red_sandstone",
+    "cut_red_sandstone",
+    "prismarine",
+    "prismarine_brick",
+    "dark_prismarine",
+    "nether_brick",
+    "red_nether_brick",
+    "blackstone",
+    "polished_blackstone_brick",
+    "end_stone_brick",
+    "purpur",
+    "quartz",
+    "cobbled_deepslate",
+    "polished_deepslate",
+    "deepslate_brick",
+    "deepslate_tile",
+    "mud_brick",
+    "granite",
+    "polished_granite",
+    "diorite",
+    "polished_diorite",
+    "andesite",
+    "polished_andesite",
+    "tuff",
+    "copper",
+    "cut_copper",
+    "exposed_cut_copper",
+    "weathered_cut_copper",
+    "oxidized_cut_copper",
+];
+
 /// The Bedrock block for a Java block (id with states), if there is one.
 pub fn to_bedrock(java: &str) -> Option<Bedrock> {
     let t = table();
@@ -61,7 +103,96 @@ pub fn to_bedrock(java: &str) -> Option<Bedrock> {
     }
     let props = properties(java);
     let prop = |k: &str| props.get(k).map(String::as_str);
-    for w in &t.wood {
+    if short.ends_with("_door") {
+        let direction = match prop("facing")? {
+            "east" => 0,
+            "south" => 1,
+            "west" => 2,
+            "north" => 3,
+            _ => return None,
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![
+                ("direction".into(), State::Int(direction)),
+                (
+                    "upper_block_bit".into(),
+                    State::Byte(i8::from(prop("half") == Some("upper"))),
+                ),
+                (
+                    "open_bit".into(),
+                    State::Byte(i8::from(prop("open") == Some("true"))),
+                ),
+                (
+                    "door_hinge_bit".into(),
+                    State::Byte(i8::from(prop("hinge") == Some("right"))),
+                ),
+            ],
+        });
+    }
+    if short.ends_with("_trapdoor") {
+        let direction = match prop("facing")? {
+            "north" => 0,
+            "south" => 1,
+            "west" => 2,
+            "east" => 3,
+            _ => return None,
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![
+                ("direction".into(), State::Int(direction)),
+                (
+                    "open_bit".into(),
+                    State::Byte(i8::from(prop("open") == Some("true"))),
+                ),
+                (
+                    "upside_down_bit".into(),
+                    State::Byte(i8::from(prop("half") == Some("top"))),
+                ),
+            ],
+        });
+    }
+    if short == "torch"
+        || short == "soul_torch"
+        || short == "wall_torch"
+        || short == "soul_wall_torch"
+        || short == "redstone_wall_torch"
+    {
+        let facing = if short.contains("wall_torch") {
+            prop("facing")?
+        } else {
+            "top"
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![("torch_facing_direction".into(), State::Str(facing.into()))],
+        });
+    }
+    if short == "lantern" || short == "soul_lantern" {
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![(
+                "hanging".into(),
+                State::Byte(i8::from(prop("hanging") == Some("true"))),
+            )],
+        });
+    }
+    if short.ends_with("_leaves") {
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![(
+                "persistent_bit".into(),
+                State::Byte(i8::from(prop("persistent") == Some("true"))),
+            )],
+        });
+    }
+    for w in t
+        .wood
+        .iter()
+        .map(String::as_str)
+        .chain(STONE_SHAPES.iter().copied())
+    {
         if short == format!("{w}_stairs") {
             let dir = match prop("facing")? {
                 "east" => 0,
@@ -100,6 +231,30 @@ pub fn to_bedrock(java: &str) -> Option<Bedrock> {
                 states: vec![("pillar_axis".into(), State::Str(axis.into()))],
             });
         }
+    }
+    let colors = [
+        "white",
+        "orange",
+        "magenta",
+        "light_blue",
+        "yellow",
+        "lime",
+        "pink",
+        "gray",
+        "light_gray",
+        "cyan",
+        "purple",
+        "blue",
+        "brown",
+        "green",
+        "red",
+        "black",
+    ];
+    if let Some(color) = colors.iter().find(|c| short == format!("{c}_wool")) {
+        return Some(Bedrock {
+            name: format!("minecraft:{color}_wool"),
+            states: Vec::new(),
+        });
     }
     if let Some(n) = t.renamed.get(short) {
         return Some(plain(n));
@@ -372,6 +527,68 @@ mod tests {
         );
         assert!(to_bedrock("minecraft:cake").is_none());
         assert!(to_bedrock("minecraft:oak_stairs[facing=up]").is_none());
+    }
+
+    #[test]
+    fn bedrock_family_states_translate() {
+        let door =
+            to_bedrock("minecraft:oak_door[facing=east,half=upper,open=true,hinge=right]").unwrap();
+        assert!(door.states.contains(&("direction".into(), State::Int(0))));
+        assert!(door
+            .states
+            .contains(&("upper_block_bit".into(), State::Byte(1))));
+        let trap = to_bedrock("minecraft:oak_trapdoor[facing=north,half=top,open=true]").unwrap();
+        assert!(trap
+            .states
+            .contains(&("upside_down_bit".into(), State::Byte(1))));
+        let torch = to_bedrock("minecraft:wall_torch[facing=east")
+            .or_else(|| to_bedrock("minecraft:wall_torch[facing=east]"))
+            .unwrap();
+        assert!(torch
+            .states
+            .contains(&("torch_facing_direction".into(), State::Str("east".into()))));
+        assert_eq!(
+            to_bedrock("minecraft:red_wool").unwrap().name,
+            "minecraft:red_wool"
+        );
+    }
+
+    #[test]
+    fn bedrock_coverage_threshold() {
+        let blocks = &cantera_core::registry::BlockRegistry::bundled().blocks;
+        let eligible: Vec<_> = blocks
+            .iter()
+            .filter(|b| {
+                b.added.as_str() <= "26.2"
+                    && ![
+                        "air",
+                        "cave_air",
+                        "void_air",
+                        "structure_void",
+                        "barrier",
+                        "light",
+                        "moving_piston",
+                        "piston_head",
+                        "water",
+                        "lava",
+                    ]
+                    .iter()
+                    .any(|n| b.id == format!("minecraft:{n}"))
+            })
+            .collect();
+        let mapped = eligible
+            .iter()
+            .filter(|b| to_bedrock(&b.id).is_some())
+            .count();
+        let pct = mapped as f64 * 100.0 / eligible.len() as f64;
+        eprintln!(
+            "Bedrock mapping coverage: {mapped}/{} ({pct:.1}%)",
+            eligible.len()
+        );
+        assert!(
+            pct >= 25.0,
+            "Bedrock mapping coverage {pct:.1}% is below 25%"
+        );
     }
 
     #[test]
