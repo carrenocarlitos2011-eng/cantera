@@ -308,6 +308,7 @@ pub(crate) fn bake(
     data: &EntityData,
     font: &Font,
     dynamic: &super::dynamic::DynamicTextures,
+    block_model: bool,
 ) -> BakedModel {
     let id = crate::blockstate::base_id(state)
         .strip_prefix("minecraft:")
@@ -443,7 +444,16 @@ pub(crate) fn bake(
             ]
         };
         model.quads.push(BakedQuad {
-            pos: points.map(|p| matrix.transform_point3(Vec3::from_array(p)).to_array()),
+            pos: points.map(|p| {
+                let mut p = Vec3::from_array(p);
+                if block_model && !hanging {
+                    let center_z = if wall { 15. / 16. } else { 0.5 };
+                    p.x = 0.5 + (p.x - 0.5) * (2. / 3.);
+                    p.y = p.y * (2. / 3.) + if wall { 1. / 12. } else { 0.25 };
+                    p.z = center_z + (p.z - center_z) * (2. / 3.);
+                }
+                matrix.transform_point3(p).to_array()
+            }),
             uv: [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
             texture,
             tint: None,

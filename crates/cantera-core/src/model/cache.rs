@@ -15,6 +15,7 @@ pub struct BakedCache {
     report: Arc<dyn Report + Send + Sync>,
     baked: RwLock<BakeMap>,
     seed_periods: RwLock<FxHashMap<String, Option<u64>>>,
+    block_models: RwLock<FxHashMap<String, bool>>,
     entities: RwLock<BakeMap>,
     dynamic: crate::entity_model::dynamic::DynamicTextures,
     sign_font: std::sync::OnceLock<crate::entity_model::sign::Font>,
@@ -53,6 +54,7 @@ impl BakedCache {
             report,
             baked: RwLock::new(FxHashMap::default()),
             seed_periods: RwLock::new(FxHashMap::default()),
+            block_models: RwLock::new(FxHashMap::default()),
             entities: RwLock::new(FxHashMap::default()),
             dynamic: Default::default(),
             sign_font: Default::default(),
@@ -77,6 +79,7 @@ impl BakedCache {
                         | crate::entity_model::EntityKind::DecoratedPot
                 )
             )
+            && !self.has_block_model(state)
         {
             return self.get_entity(state, &Default::default());
         }
@@ -254,6 +257,21 @@ impl BakedCache {
         state: &str,
         data: &crate::entity_model::EntityData,
     ) -> Arc<BakedModel> {
+        if matches!(
+            crate::entity_model::entity_kind(state),
+            Some(
+                crate::entity_model::EntityKind::Chest
+                    | crate::entity_model::EntityKind::Bed
+                    | crate::entity_model::EntityKind::Skull
+                    | crate::entity_model::EntityKind::Banner
+                    | crate::entity_model::EntityKind::Shulker
+                    | crate::entity_model::EntityKind::Bell
+                    | crate::entity_model::EntityKind::DecoratedPot
+            )
+        ) && self.has_block_model(state)
+        {
+            return self.get(state, 0);
+        }
         let baked = self.get_entity_model(state, data);
         let mut model = baked.as_ref().clone();
         let has_catalog = !self
@@ -297,6 +315,37 @@ impl BakedCache {
         } else {
             baked
         }
+    }
+
+    fn has_block_model(&self, state: &str) -> bool {
+        if let Some(&found) = self.block_models.read().unwrap().get(state) {
+            return found;
+        }
+        let found = self.find_block_model(state);
+        *self
+            .block_models
+            .write()
+            .unwrap()
+            .entry(state.to_owned())
+            .or_insert(found)
+    }
+
+    fn find_block_model(&self, state: &str) -> bool {
+        let mut layers = self.layers.lock().expect("model layers lock poisoned");
+        let id = crate::blockstate::base_id(state);
+        let name = id.strip_prefix("minecraft:").unwrap_or(id);
+        let Some(blockstate) = layers
+            .read(&format!("assets/minecraft/blockstates/{name}.json"))
+            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok())
+        else {
+            return false;
+        };
+        let refs = super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0);
+        !refs.is_empty()
+            && refs.iter().all(|reference| {
+                super::resolve::resolve(&mut layers, &reference.model)
+                    .is_ok_and(|model| model.builtin.is_none() && !model.elements.is_empty())
+            })
     }
 
     fn entity_particle_box(&self, state: &str) -> BakedModel {
@@ -421,12 +470,18 @@ impl BakedCache {
                         &mut self.layers.lock().expect("model layers lock poisoned"),
                     )
                 });
-                Arc::new(crate::entity_model::sign::bake(
-                    state,
-                    data,
-                    font,
-                    &self.dynamic,
-                ))
+                let block_model = self.has_block_model(state);
+                let mut sign =
+                    crate::entity_model::sign::bake(state, data, font, &self.dynamic, block_model);
+                if block_model {
+                    sign.quads
+                        .retain(|quad| quad.texture.starts_with("cantera:dyn/"));
+                    let mut model = self.get(state, 0).as_ref().clone();
+                    model.quads.extend(sign.quads);
+                    Arc::new(model)
+                } else {
+                    Arc::new(sign)
+                }
             }));
         }
         if let Some(kind) = crate::entity_model::entity_kind(state) {
@@ -852,6 +907,106 @@ mod tests {
         (dir, cache)
     }
     const CUBE: &str = r##"{"textures":{"all":"block/stone"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"east":{"texture":"#all","cullface":"east"},"west":{"texture":"#all","cullface":"west"},"up":{"texture":"#all","cullface":"up"},"down":{"texture":"#all","cullface":"down"},"south":{"texture":"#all","cullface":"south"},"north":{"texture":"#all","cullface":"north"}}}]}"##;
+
+    fn assert_sign_text(cache: &BakedCache) {
+        let state = "minecraft:oak_sign[rotation=0]";
+        let empty = cache.get_entity(state, &Default::default());
+        let data = crate::entity_model::EntityData {
+            text_front: ["Hola".into(), String::new(), String::new(), String::new()],
+            ..Default::default()
+        };
+        let model = cache.get_entity(state, &data);
+        assert!(!empty
+            .quads
+            .iter()
+            .any(|q| q.texture.starts_with("cantera:dyn/")));
+        assert_eq!(model.quads.len(), empty.quads.len() + 1);
+        assert!(empty.quads.iter().any(|q| q.texture.starts_with("block/")));
+        let text = model
+            .quads
+            .iter()
+            .find(|q| q.texture.starts_with("cantera:dyn/"))
+            .unwrap();
+        assert!(text.pos.iter().all(|p| p[2] < 7.33333 / 16.));
+        assert!(text.pos.iter().all(|p| p[0] >= -0.001 && p[0] <= 1.001));
+    }
+
+    #[test]
+    fn block_sign_keeps_text_and_caches_model_detection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip = Zip::new();
+        zip.blockstate("oak_sign", r#"{"variants":{"":{"model":"block/test"}}}"#);
+        zip.file("assets/minecraft/models/block/test.json", br##"{"textures":{"all":"block/oak_sign"},"elements":[{"from":[0,9.33333,7.33333],"to":[16,17.33333,8.66667],"faces":{"north":{"texture":"#all"},"south":{"texture":"#all"}}}]}"##);
+        let path = zip.finish(dir.path(), "client.jar");
+        let cache = BakedCache::new(&[path], &[], Arc::new(NoReport)).unwrap();
+        assert_sign_text(&cache);
+        let state = "minecraft:oak_sign[rotation=0]";
+        assert!(cache.has_block_model(state));
+        cache.layers.lock().unwrap().0.clear();
+        assert!(cache.has_block_model(state));
+        assert!(!cache.find_block_model(state));
+    }
+
+    #[test]
+    fn entity_prefers_real_block_model_and_falls_back_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip = Zip::new();
+        for block in ["oak_sign", "birch_sign"] {
+            zip.blockstate(block, r#"{"variants":{"":{"model":"block/test"}}}"#);
+        }
+        zip.file("assets/minecraft/models/block/test.json", CUBE.as_bytes());
+        let path = zip.finish(dir.path(), "client.jar");
+        let cache = BakedCache::new(&[path], &[], Arc::new(NoReport)).unwrap();
+        for state in ["minecraft:oak_sign", "minecraft:birch_sign"] {
+            let model = cache.get_entity(state, &Default::default());
+            assert!(model
+                .quads
+                .iter()
+                .all(|q| q.texture.as_ref() == "block/stone"));
+        }
+        let old = BakedCache::new(&[], &[], Arc::new(NoReport)).unwrap();
+        let model = old.get_entity("minecraft:oak_sign", &Default::default());
+        assert!(model
+            .quads
+            .iter()
+            .any(|q| q.texture.as_ref() == "entity/signs/oak"));
+    }
+
+    #[test]
+    #[ignore = "requires CANTERA_TEST_JAR"]
+    fn real_client_sign_block_models() {
+        let jar = std::env::var_os("CANTERA_TEST_JAR").expect("CANTERA_TEST_JAR");
+        let cache = BakedCache::new(&[jar.into()], &[], Arc::new(NoReport)).unwrap();
+        assert_sign_text(&cache);
+        for (state, texture) in [
+            ("oak_sign[rotation=0]", "block/oak_sign"),
+            ("oak_wall_sign[facing=north]", "block/oak_sign"),
+            (
+                "oak_hanging_sign[rotation=0,attached=false]",
+                "block/oak_hanging_sign",
+            ),
+            (
+                "oak_wall_hanging_sign[facing=north]",
+                "block/oak_hanging_sign",
+            ),
+        ] {
+            let model = cache.get_entity(&format!("minecraft:{state}"), &Default::default());
+            assert!(!model.quads.is_empty(), "{state}");
+            assert!(
+                model.quads.iter().any(|q| q.texture.as_ref() == texture),
+                "{state}"
+            );
+        }
+        let a = cache.get("minecraft:oak_sign[rotation=0]", 0);
+        let b = cache.get("minecraft:oak_sign[rotation=4]", 0);
+        assert_eq!(a.quads.len(), b.quads.len());
+        for (a, b) in a.quads.iter().zip(&b.quads) {
+            for (a, b) in a.pos.iter().zip(b.pos) {
+                assert!((b[0] - (1.0 - a[2])).abs() < 0.0001);
+                assert!((b[2] - a[0]).abs() < 0.0001);
+            }
+        }
+    }
 
     #[test]
     fn get_entity_caches_by_data() {
