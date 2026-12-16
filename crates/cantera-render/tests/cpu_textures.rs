@@ -140,3 +140,34 @@ fn no_jar_render_unchanged() {
     assert_eq!(first.quads, 6);
     assert_eq!(first.image, second.image);
 }
+
+#[test]
+fn gpu_matches_raster_with_textures() {
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _dir = client();
+    let mut world = sign_world("HELLO");
+    let mut opts = options();
+    let cpu = Renderer::new().render(&mut world, &opts).unwrap().image;
+    opts.backend = Backend::Gpu;
+    let gpu = Renderer::new().render(&mut world, &opts);
+    cantera_core::catalog::install(cantera_core::catalog::BlockCatalog::bundled());
+    let gpu = match gpu {
+        Ok(render) => render.image,
+        Err(cantera_render::RenderError::NoGpu(e))
+            if e.starts_with("no graphics adapter found")
+                || e.starts_with("could not open the adapter") =>
+        {
+            eprintln!("GPU unavailable: {e}");
+            return;
+        }
+        Err(e) => panic!("GPU render failed: {e}"),
+    };
+    let mean = cpu
+        .rgba
+        .iter()
+        .zip(&gpu.rgba)
+        .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+        .sum::<f64>()
+        / cpu.rgba.len() as f64;
+    assert!(mean < 2.0, "mean channel difference: {mean}");
+}

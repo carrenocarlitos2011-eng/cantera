@@ -3,7 +3,7 @@
 //! script, a server or a CI job as long as some adapter exists (a real GPU
 //! or the driver's software one).
 
-use crate::mesh::FreeQuad;
+use crate::mesh::{FreeQuad, TextureQuad};
 use crate::raster::Image;
 use crate::scene::Scene;
 use crate::view::Camera;
@@ -21,23 +21,34 @@ const CHUNK_QUADS: usize = 1 << 20;
 const SHADER: &str = "
 struct Uniforms { view_proj: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
 
 struct Out {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) textured: u32,
 };
 
 @vertex
-fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u32) -> Out {
+fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u32, @location(3) uv: vec2<f32>, @location(4) textured: u32) -> Out {
     var shade = array<f32, 6>(0.72, 0.72, 1.0, 0.5, 0.86, 0.86);
     var o: Out;
     o.pos = u.view_proj * vec4<f32>(p, 1.0);
     o.color = vec4<f32>(c.rgb * shade[face], c.a);
+    o.uv = uv;
+    o.textured = textured;
     return o;
 }
 
 @fragment
 fn fs(i: Out) -> @location(0) vec4<f32> {
+    if i.textured != 0u {
+        let texel = textureSample(atlas, atlas_sampler, i.uv);
+        if texel.a < 0.5 { discard; }
+        return texel * i.color;
+    }
     return i.color;
 }
 ";
@@ -48,6 +59,8 @@ struct Vertex {
     pos: [f32; 3],
     rgba: [u8; 4],
     face: u32,
+    uv: [f32; 2],
+    textured: u32,
 }
 
 struct Context {
@@ -56,6 +69,7 @@ struct Context {
     opaque: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
+    texture_layout: wgpu::BindGroupLayout,
     max_side: u32,
     info: String,
 }
@@ -64,6 +78,7 @@ struct Chunk {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    texture_group: wgpu::BindGroup,
 }
 
 struct Cached {
@@ -79,14 +94,16 @@ pub struct GpuState {
     cached: Option<Cached>,
 }
 
-fn vertices(quads: &[&FreeQuad]) -> Vec<Vertex> {
+fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
     let mut out = Vec::with_capacity(quads.len() * 4);
-    for q in quads {
-        for c in q.corners() {
+    for (q, texture) in quads {
+        for (i, c) in q.corners().into_iter().enumerate() {
             out.push(Vertex {
                 pos: c,
-                rgba: q.rgba,
+                rgba: texture.map_or(q.rgba, |t| t.tint),
                 face: q.face() as u32,
+                uv: texture.map_or([0.0; 2], |t| t.uv[i]),
+                textured: u32::from(texture.is_some()),
             });
         }
     }
@@ -144,9 +161,30 @@ fn create_context() -> Result<Context, String> {
             count: None,
         }],
     });
+    let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cantera atlas layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("cantera render"),
-        bind_group_layouts: &[Some(&uniform_layout)],
+        bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
         immediate_size: 0,
     });
     let make = |blend: Option<wgpu::BlendState>, depth_write: bool| {
@@ -161,7 +199,7 @@ fn create_context() -> Result<Context, String> {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3, 1 => Unorm8x4, 2 => Uint32
+                        0 => Float32x3, 1 => Unorm8x4, 2 => Uint32, 3 => Float32x2, 4 => Uint32
                     ],
                 })],
             },
@@ -196,36 +234,105 @@ fn create_context() -> Result<Context, String> {
         opaque,
         clear,
         uniform_layout,
+        texture_layout,
         max_side,
         info: format!("{} ({:?})", info.name, info.device_type),
     })
 }
 
-fn upload(ctx: &Context, quads: &[&FreeQuad]) -> Vec<Chunk> {
-    quads
-        .chunks(CHUNK_QUADS)
-        .map(|part| {
-            let v = vertices(part);
-            let i = quad_indices(part.len(), 0..part.len());
-            Chunk {
-                vertices: ctx
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("cantera vertices"),
-                        contents: bytemuck::cast_slice(&v),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                indices: ctx
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("cantera indices"),
-                        contents: bytemuck::cast_slice(&i),
-                        usage: wgpu::BufferUsages::INDEX,
-                    }),
-                index_count: i.len() as u32,
-            }
-        })
-        .collect()
+fn texture_group(ctx: &Context, texture: Option<&TextureQuad>) -> wgpu::BindGroup {
+    let (side, pixels) = texture.map_or((1, &[255u8; 4][..]), |t| {
+        (t.atlas.side, t.atlas.rgba.as_slice())
+    });
+    let atlas = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("cantera atlas"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    ctx.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &atlas,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side * 4),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = atlas.create_view(&Default::default());
+    let sampler = ctx
+        .device
+        .create_sampler(&wgpu::SamplerDescriptor::default());
+    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("cantera atlas"),
+        layout: &ctx.texture_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    })
+}
+
+fn upload(ctx: &Context, quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Chunk> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < quads.len() {
+        let atlas = quads[start].1.map(|t| std::sync::Arc::as_ptr(&t.atlas));
+        let mut end = start + 1;
+        while end < quads.len()
+            && end - start < CHUNK_QUADS
+            && quads[end].1.map(|t| std::sync::Arc::as_ptr(&t.atlas)) == atlas
+        {
+            end += 1;
+        }
+        let part = &quads[start..end];
+        let v = vertices(part);
+        let i = quad_indices(part.len(), 0..part.len());
+        chunks.push(Chunk {
+            vertices: ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cantera vertices"),
+                    contents: bytemuck::cast_slice(&v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            indices: ctx
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cantera indices"),
+                    contents: bytemuck::cast_slice(&i),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
+            index_count: i.len() as u32,
+            texture_group: texture_group(ctx, part[0].1),
+        });
+        start = end;
+    }
+    chunks
 }
 
 impl GpuState {
@@ -241,13 +348,14 @@ impl GpuState {
         &mut self,
         scene: &Scene,
         quads: &[&FreeQuad],
+        textures: &[Option<&TextureQuad>],
         cam: &Camera,
         opts: &Options,
     ) -> Result<Image, String> {
         // A driver that misbehaves can panic inside wgpu; the caller falls
         // back to the CPU instead of taking the whole process down.
         catch_unwind(AssertUnwindSafe(|| {
-            self.render_inner(scene, quads, cam, opts)
+            self.render_inner(scene, quads, textures, cam, opts)
         }))
         .unwrap_or_else(|_| {
             self.context = Some(Err("the graphics driver failed".into()));
@@ -260,6 +368,7 @@ impl GpuState {
         &mut self,
         scene: &Scene,
         quads: &[&FreeQuad],
+        textures: &[Option<&TextureQuad>],
         cam: &Camera,
         opts: &Options,
     ) -> Result<Image, String> {
@@ -291,13 +400,23 @@ impl GpuState {
             .as_ref()
             .is_some_and(|c| c.version == scene.version() && c.region == key);
         if !fresh {
-            let (opaque, clear): (Vec<&FreeQuad>, Vec<&FreeQuad>) =
-                quads.iter().copied().partition(|q| !q.is_clear());
+            let mut warned = false;
+            let pairs = quads.iter().copied().zip(textures.iter().copied()).map(|(q, texture)| {
+                let texture = texture.filter(|t| {
+                    if t.atlas.side > ctx.max_side {
+                        if !warned { eprintln!("cantera: atlas exceeds GPU texture limit {}; using flat colors", ctx.max_side); warned = true; }
+                        false
+                    } else { true }
+                });
+                (q, texture)
+            });
+            let (opaque, clear): (Vec<_>, Vec<_>) =
+                pairs.partition(|(q, texture)| texture.is_some() || !q.is_clear());
             self.cached = Some(Cached {
                 version: scene.version(),
                 region: key,
                 chunks: upload(ctx, &opaque),
-                clear_quads: clear.into_iter().copied().collect(),
+                clear_quads: clear.into_iter().map(|(q, _)| *q).collect(),
             });
         }
         let cached = self.cached.as_ref().unwrap();
@@ -315,7 +434,7 @@ impl GpuState {
         order.sort_by(|a, b| {
             depth_of(&cached.clear_quads[*b]).total_cmp(&depth_of(&cached.clear_quads[*a]))
         });
-        let clear_refs: Vec<&FreeQuad> = cached.clear_quads.iter().collect();
+        let clear_refs: Vec<_> = cached.clear_quads.iter().map(|q| (q, None)).collect();
         let clear_vertices = vertices(&clear_refs);
         let clear_indices = quad_indices(order.len(), order.iter().copied());
 
@@ -359,6 +478,7 @@ impl GpuState {
                 resource: uniforms.as_entire_binding(),
             }],
         });
+        let clear_texture_group = texture_group(ctx, None);
         let clear_buffers = (!order.is_empty()).then(|| {
             (
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -420,12 +540,14 @@ impl GpuState {
             pass.set_bind_group(0, &group, &[]);
             pass.set_pipeline(&ctx.opaque);
             for chunk in &cached.chunks {
+                pass.set_bind_group(1, &chunk.texture_group, &[]);
                 pass.set_vertex_buffer(0, chunk.vertices.slice(..));
                 pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
             if let Some((v, i)) = &clear_buffers {
                 pass.set_pipeline(&ctx.clear);
+                pass.set_bind_group(1, &clear_texture_group, &[]);
                 pass.set_vertex_buffer(0, v.slice(..));
                 pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..clear_indices.len() as u32, 0, 0..1);

@@ -220,7 +220,7 @@ impl Renderer {
                 "cpu",
             ),
             Backend::Gpu | Backend::Auto => {
-                match self.gpu.render(&self.scene, &quads, &cam, opts) {
+                match self.gpu.render(&self.scene, &quads, &textures, &cam, opts) {
                     Ok(img) => (img, "gpu"),
                     Err(e) if opts.backend == Backend::Gpu => return Err(RenderError::NoGpu(e)),
                     Err(_) => (
