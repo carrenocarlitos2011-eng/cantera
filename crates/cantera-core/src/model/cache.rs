@@ -16,7 +16,9 @@ pub struct BakedCache {
     baked: RwLock<BakeMap>,
     entities: RwLock<BakeMap>,
     dynamic: crate::entity_model::dynamic::DynamicTextures,
+    sign_font: std::sync::OnceLock<crate::entity_model::sign::Font>,
     warned: Mutex<std::collections::HashSet<String>>,
+    warned_entity_textures: Mutex<std::collections::HashSet<String>>,
     colors: RwLock<FxHashMap<String, Option<[u8; 4]>>>,
     linear_colors: RwLock<FxHashMap<String, Option<(glam::Vec3, f32)>>>,
     bake_count: std::sync::atomic::AtomicUsize,
@@ -50,7 +52,9 @@ impl BakedCache {
             baked: RwLock::new(FxHashMap::default()),
             entities: RwLock::new(FxHashMap::default()),
             dynamic: Default::default(),
+            sign_font: Default::default(),
             warned: Mutex::new(std::collections::HashSet::new()),
+            warned_entity_textures: Mutex::new(std::collections::HashSet::new()),
             colors: RwLock::new(FxHashMap::default()),
             linear_colors: RwLock::new(FxHashMap::default()),
             bake_count: std::sync::atomic::AtomicUsize::new(0),
@@ -58,6 +62,17 @@ impl BakedCache {
     }
 
     pub fn get(&self, state: &str, seed: u64) -> Arc<BakedModel> {
+        if seed == 0
+            && matches!(
+                crate::entity_model::entity_kind(state),
+                Some(
+                    crate::entity_model::EntityKind::Sign
+                        | crate::entity_model::EntityKind::HangingSign
+                )
+            )
+        {
+            return self.get_entity(state, &Default::default());
+        }
         let key = (state.to_string(), seed);
         let existing = {
             self.baked
@@ -176,7 +191,112 @@ impl BakedCache {
         state: &str,
         data: &crate::entity_model::EntityData,
     ) -> Arc<BakedModel> {
+        let baked = self.get_entity_model(state, data);
+        let mut model = baked.as_ref().clone();
+        let has_catalog = !self
+            .layers
+            .lock()
+            .expect("model layers lock poisoned")
+            .0
+            .is_empty();
+        let missing = has_catalog
+            .then(|| {
+                crate::entity_model::missing_texture_fallback(
+                    &mut model,
+                    self.entity_particle_box(state),
+                    |texture| {
+                        if !texture.starts_with("entity/") {
+                            return true;
+                        }
+                        let texture = texture.strip_prefix("minecraft:").unwrap_or(texture);
+                        self.layers
+                            .lock()
+                            .expect("model layers lock poisoned")
+                            .read(&format!("assets/minecraft/textures/{texture}.png"))
+                            .is_some()
+                    },
+                )
+            })
+            .flatten();
+        let was_missing = missing.is_some();
+        if let Some(texture) = missing {
+            if self
+                .warned_entity_textures
+                .lock()
+                .expect("entity texture warning set lock poisoned")
+                .insert(texture.clone())
+            {
+                self.report.warn(Warning::ModelFallback { id: texture });
+            }
+        }
+        if was_missing {
+            Arc::new(model)
+        } else {
+            baked
+        }
+    }
+
+    fn entity_particle_box(&self, state: &str) -> BakedModel {
+        let id = crate::blockstate::base_id(state);
+        let name = id.strip_prefix("minecraft:").unwrap_or(id);
+        let mut layers = self.layers.lock().expect("model layers lock poisoned");
+        let particle = layers
+            .read(&format!("assets/minecraft/blockstates/{name}.json"))
+            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok())
+            .and_then(|blockstate| {
+                super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0)
+                    .into_iter()
+                    .next()
+            })
+            .and_then(|reference| super::resolve::resolve(&mut layers, &reference.model).ok())
+            .and_then(|model| super::resolve::texture_path(&model.textures, "#particle"));
+        let mut result = fallback(state);
+        if let Some(texture) = particle {
+            for quad in &mut result.quads {
+                quad.texture = Arc::from(texture.as_str());
+            }
+        }
+        result
+    }
+
+    fn get_entity_model(
+        &self,
+        state: &str,
+        data: &crate::entity_model::EntityData,
+    ) -> Arc<BakedModel> {
         use std::hash::{Hash, Hasher};
+        if matches!(
+            crate::entity_model::entity_kind(state),
+            Some(
+                crate::entity_model::EntityKind::Sign
+                    | crate::entity_model::EntityKind::HangingSign
+            )
+        ) {
+            let mut hasher = rustc_hash::FxHasher::default();
+            data.hash(&mut hasher);
+            let key = (state.to_owned(), hasher.finish());
+            let slot = {
+                let mut cache = self.entities.write().expect("entity cache lock poisoned");
+                Arc::clone(
+                    cache
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+                )
+            };
+            return Arc::clone(slot.get_or_init(|| {
+                let font = self.sign_font.get_or_init(|| {
+                    crate::entity_model::sign::Font::load(
+                        &mut self.layers.lock().expect("model layers lock poisoned"),
+                    )
+                });
+                Arc::new(crate::entity_model::sign::bake(
+                    state,
+                    data,
+                    font,
+                    &self.dynamic,
+                ))
+            }));
+        }
         if let Some(kind) = crate::entity_model::entity_kind(state) {
             let bake: Option<fn(&str) -> BakedModel> = match kind {
                 crate::entity_model::EntityKind::Chest => Some(crate::entity_model::chest::bake),
@@ -615,6 +735,64 @@ mod tests {
                 fallback("minecraft:test_block")
             );
         }
+        assert_eq!(report.warnings().len(), 1);
+    }
+
+    fn entity_asset_cache(
+        block: &str,
+        particle: &str,
+        report: Arc<CollectReport>,
+    ) -> (tempfile::TempDir, BakedCache) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip = crate::assets::test_jar::Zip::new();
+        zip.blockstate(
+            block,
+            &format!(r#"{{"variants":{{"":{{"model":"block/{block}"}}}}}}"#),
+        );
+        zip.file(
+            &format!("assets/minecraft/models/block/{block}.json"),
+            format!(r#"{{"textures":{{"particle":"block/{particle}"}}}}"#).as_bytes(),
+        );
+        zip.file(
+            "assets/minecraft/textures/block/particle.png",
+            &crate::assets::test_jar::png(1, 1, &[[1, 2, 3, 255]]),
+        );
+        let path = zip.finish(dir.path(), "entities.jar");
+        (dir, BakedCache::new(&[path], &[], report).unwrap())
+    }
+
+    #[test]
+    fn missing_entity_texture_draws_particle_box() {
+        let report = Arc::new(CollectReport::default());
+        let (_sign_dir, sign_cache) = entity_asset_cache("oak_sign", "particle", report.clone());
+        let sign = sign_cache.get_entity("minecraft:oak_sign", &Default::default());
+        assert_eq!(sign.quads.len(), 6);
+        assert!(sign
+            .quads
+            .iter()
+            .all(|quad| quad.texture.as_ref() == "block/particle"));
+
+        let (_chest_dir, chest_cache) = entity_asset_cache("chest", "particle", report);
+        let chest = chest_cache.get_entity("minecraft:chest", &Default::default());
+        assert_eq!(chest.quads.len(), 6);
+        assert!(chest
+            .quads
+            .iter()
+            .all(|quad| quad.texture.as_ref() == "block/particle"));
+    }
+
+    #[test]
+    fn missing_texture_warns_once() {
+        let report = Arc::new(CollectReport::default());
+        let (_dir, cache) = entity_asset_cache("chest", "particle", report.clone());
+        cache.get_entity("minecraft:chest", &Default::default());
+        cache.get_entity(
+            "minecraft:chest",
+            &crate::entity_model::EntityData {
+                custom_name: Some("different cache entry".into()),
+                ..Default::default()
+            },
+        );
         assert_eq!(report.warnings().len(), 1);
     }
     #[test]

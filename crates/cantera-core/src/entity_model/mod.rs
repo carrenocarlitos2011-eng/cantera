@@ -61,6 +61,24 @@ pub(crate) fn facing(state: &str) -> glam::Mat4 {
         * glam::Mat4::from_translation(glam::Vec3::splat(-0.5))
 }
 
+/// Replace an entity model whose baked texture is absent from the active asset
+/// layers with the block's particle box. Kept at the shared entity boundary so
+/// every entity renderer gets identical missing asset behavior.
+pub(crate) fn missing_texture_fallback(
+    model: &mut crate::model::BakedModel,
+    particle_box: crate::model::BakedModel,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let missing = model
+        .quads
+        .iter()
+        .map(|quad| quad.texture.as_ref())
+        .find(|texture| !texture.starts_with("cantera:dyn/") && !exists(texture))?
+        .to_owned();
+    *model = particle_box;
+    Some(missing)
+}
+
 use fastnbt::Value;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -573,3 +591,5 @@ mod tests {
         assert_eq!(entity_kind("minecraft:stone"), None);
     }
 }
+
+pub mod sign;
