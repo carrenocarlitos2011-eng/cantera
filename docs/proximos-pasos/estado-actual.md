@@ -1,44 +1,27 @@
 # Estado actual de `cantera` (2026-12-16)
 
-Foto del proyecto al cerrar "todos los bloques" sobre `main`. El código está
-completo. Quedan un retroceso de rendimiento en el mallado de `cantera-render`
-y dos pasos que necesitan a una persona frente a la GUI.
+Estado del cierre de "todos los bloques" sobre `main`. El mallado de
+`cantera-render` recuperó la línea base y terminó la revisión visual.
 
 ## Resumen
 
 | Bloque de trabajo | Pasos hechos | Estado |
 |---|---:|---|
-| Sub-plan 1 — catálogo, horneador, render | 38 / 40 | Faltan la revisión visual y el retroceso de `blocks_showcase` |
+| Sub-plan 1 — catálogo, horneador, render | 40 / 40 | **Cerrado** |
 | Sub-plan 2 — entidades de bloque | 23 / 23 | **Cerrado** |
 | Sub-plan 3 — fluidos y alfa | 9 / 9 | **Cerrado** |
-| Sub-plan 4 — GUI y MCP | 8 / 9 | Falta medir el frame con el selector abierto |
+| Sub-plan 4 — GUI y MCP | 8 / 9 | El máximo de 16 ms no se sostuvo en las dos corridas |
 | Sub-plan 5 — conversor 3D | 17 / 17 | **Cerrado** |
-| **Total** | **95 / 98** | |
+| **Total** | **97 / 98** | |
 
 ## Lo que falta
 
-1. **Retroceso de `blocks_showcase_mesh`** (sub-plan 1, tarea 8, paso 3).
-   Mide 1,65 ms frente a 1,39 ms de línea base (+18 %). No tiene límite
-   propio, pero es el único retroceso abierto. `48fd695` da 1,42 ms en esta
-   máquina, así que la causa está en algún commit posterior que toca
-   `crates/cantera-render/src/mesh.rs` o el horneado: fluidos (`9cbcced`,
-   `a70f301`, `183e2ab`, `736d9d6`, `875902c`), mallado texturizado
-   (`1a49b48`), tintes y UVs (`48dd8b1`) o carteles (`9bfe6b9`). Siguiente
-   paso: bisección con
-   `cargo bench -p cantera-world --bench blocks_showcase` en un worktree,
-   **con `CARGO_TARGET_DIR` absoluto** (relativo, Criterion escribe dentro
-   del crate). Candidatos a revisar en `mesh_section`: las búsquedas
-   `cache.get(&id.name(), 0)` por cada quad del barrido greedy y
-   `texture_tint(&id.name())`, que formatean el nombre del bloque por quad.
-   `e3dbf97` ya quitó el formateo repetido al clasificar fluidos (−1,5 %).
-2. **Revisión visual** (sub-plan 1, tarea 6, paso 4). Abrir la GUI con
-   `local/26.2.jar` y `local/real/DamagedHelmet.glb` y revisar a ojo
-   escaleras, vallas, antorchas, plantas, agua, carteles y tintes de bioma.
-   Los últimos arreglos (`48dd8b1`, `9bfe6b9`) no se han mirado en pantalla.
-3. **Frame con el selector de bloques abierto** (sub-plan 4, tarea 2,
-   paso 2). Límite: ≤ 16 ms el peor frame y sin retroceso con el selector
-   cerrado. Arrancar la GUI con `CANTERA_FPS=1`, que muestra la media de
-   frame, y abrir el selector de reemplazo. No hay modo automático.
+**Frame con el selector de bloques abierto** (sub-plan 4, tarea 2, paso 2).
+Con `DamagedHelmet.glb`, el máximo fue de 13,04 ms en 1.593 frames de la primera
+corrida y de 17,89 ms en 4.027 frames al repetir la prueba con el filtro de
+fluidos. Con el selector cerrado, la referencia dio 3,90 ms de media y las
+muestras tras cerrar el selector dieron 5,02 y 4,55 ms. La comparación de
+rendimiento con el selector cerrado queda por confirmar.
 
 Al terminar: marcar esos pasos, retirar la nota "Pendiente de cierre"
 de `pendientes-y-mejoras.md` y hacer commit.
@@ -51,18 +34,28 @@ Detalle y procedimientos en
 
 | Medición | Resultado | Límite |
 |---|---:|---:|
-| Frame GUI, DamagedHelmet 64 | 2,00 ms | ≤ 3,81 ms |
+| Frame GUI, DamagedHelmet 64 (medición previa) | 2,00 ms | ≤ 3,81 ms |
+| Selector abierto, DamagedHelmet 64 | 13,04 / 17,89 ms de máximo | ≤ 16 ms |
 | `big_world` | 1,66 s, 81,6 MB | ≤ 1,96 s, ≤ 86 MB |
 | Recarga `pueblo` / `ciudad` | 34 / 93 ms | 33 / 95 ms + 5 % |
 | Recarga `terreno` | 518–571 ms; sobrecarga propia 77–97 ms frente a 98 ms | 500 ms + 5 % (la variación es del script de Python) |
 | `convert` DamagedHelmet 128 | +0,7 a +5,4 % | ≤ +10 % |
 | `convert` DamagedHelmet 256 | +6 a +7 % | — |
 | `convert --slopes` 128 | +15 % (trabajo nuevo de formas parciales) | — |
-| `blocks_showcase_mesh` | **1,65 ms (+18 %)** | línea base 1,39 ms |
+| `blocks_showcase_mesh` | **1,20–1,23 ms** en `8f10baa` | línea base 1,39 ms |
 | Océano texturizado 256, frame caliente | 1,32 ms (por debajo del frame de DamagedHelmet) | ≤ 1,5× |
 
 ## Arreglos de esta sesión
 
+- En `8f10baa` el mallador de `cantera-render` reúne apariencia y clasificación
+  de fluidos en una consulta por estado de bloque y salta el aire antes de
+  consultar la caché. La bisección situó el salto inicial en `a70f301`.
+- En `fbd08ba` el horneador completa las propiedades omitidas de escaleras,
+  bloques de césped y carteles colgantes. Una prueba con el cliente 26.2
+  compara los modelos obtenidos con los estados escritos completos.
+- `67246af` corrigió la orientación de las caras horneadas del visor.
+  Con `bdab4f1` el render CPU conserva la opacidad de los objetos sobre un
+  fondo transparente, como las miniaturas del selector.
 - `e9b1d4a`: los colores por cara salen de `CellColor` a un `FaceMap`
   que solo se llena cuando la paleta los usa. Devolvió el conversor a la
   base. También memoriza la geometría de los candidatos de `--slopes`, que

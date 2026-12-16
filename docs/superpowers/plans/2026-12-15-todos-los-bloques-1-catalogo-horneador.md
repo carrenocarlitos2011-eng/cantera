@@ -255,7 +255,7 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - Prueba de GUI existente de carga (`test_support.rs`) sigue pasando sin `.jar` (respaldo).
 - [x] **Paso 2:** pruebas fallan.
 - [x] **Paso 3:** implementar. En `render.rs`, los `Free` generan 4 vértices con su `pos`, uv mapeada al rectángulo del atlas, normal para el sombreado existente y tinte por `tint` (reutilizar `tint_of` hasta el sub-plan 3). Al cargar `.jar`s (`load_textures`), construir `BlockCatalog::from_client` en el hilo de trabajo y `install` al terminar; luego `warm` con los estados internados.
-- [ ] **Paso 4:** pruebas en verde; abrir la GUI con un `.jar` real y `local/real/DamagedHelmet.glb` y comprobar a ojo escaleras, vallas, antorchas, plantas (Claude, captura con `run`). *(pendiente: falta validar visualmente la GUI con el `.jar`; se están corrigiendo defectos de tinte, agua y cartel)*
+- [x] **Paso 4:** revisión en la GUI con `local/26.2.jar`, `local/real/DamagedHelmet.glb` y una escena de 205 bloques. Se comprobaron escaleras, vallas, antorchas, plantas, agua, carteles y tintes tras corregir los estados con propiedades omitidas y el orden de los vértices de las caras horneadas.
 - [x] **Paso 5:** medir frame (procedimiento de la restricción global) → ≤ 3,81 ms; anotar en el doc de medición. *(2,00 ms con DamagedHelmet; ver "Cierre de todos-los-bloques" en el doc de medición)*
 - [x] **Paso 6:** commit `feat(gui): draw blocks from baked client models`.
 
@@ -300,7 +300,7 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `every_texture_resolves`: toda `BakedQuad::texture` existe como PNG en el `.jar`.
   - `bake_all_under_budget`: hornear todos los estados por defecto (≈1198) en < 2 s en release (se ajusta a la primera medición y se fija).
 - [x] **Paso 2:** `cargo test --release -p cantera-core --test all_blocks -- --ignored` en verde con el `.jar` local de ian.
-- [ ] **Paso 3:** bench `blocks_showcase` (rejilla de todos los estados por defecto, mallado con `cantera-render`) y repetir las mediciones de la restricción global: frame GUI, `big_world`, latencia de recarga. Todo dentro de límites; anotar valores con commit. *(frame, `big_world` y recarga medidos y dentro de límites; pendiente el retroceso de `blocks_showcase`, 1,65 ms frente a 1,39 ms. Ver "Cierre de todos-los-bloques" en el doc de medición)*
+- [x] **Paso 3:** bench `blocks_showcase` (rejilla de todos los estados por defecto, mallado con `cantera-render`) y repetir las mediciones de la restricción global: frame GUI, `big_world`, latencia de recarga. Las mediciones de cierre están en el documento de medición. La bisección situó el salto en `a70f301`. Con `8f10baa` el bench dio 1,20–1,23 ms frente a 1,38 ms de referencia en la misma sesión.
 - [x] **Paso 4:** commit `test: cover every block state with a real client jar and record timings`.
 
 > **Checkpoint final del sub-plan 1:** ian revisa en la GUI con su `.jar` y se decide si se pasa al sub-plan 2 (entidades de bloque).

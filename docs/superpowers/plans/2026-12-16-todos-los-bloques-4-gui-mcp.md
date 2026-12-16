@@ -155,7 +155,10 @@ y configurar:
   - `thumb_fallback_on_broken_model`.
   - `replace_uses_full_state`.
 - [ ] **Paso 2:** implementar y medir el frame con el selector abierto: debe
-  quedar ≤ 16 ms en el peor frame y sin regresión con el selector cerrado. *(pendiente: falta la medición del frame con el selector abierto)*
+  quedar ≤ 16 ms en el peor frame y sin regresión con el selector cerrado.
+  La primera corrida dio 13,04 ms de máximo. En una repetición que incluyó
+  cambiar al filtro de fluidos, el máximo fue de 17,89 ms. Los detalles del
+  selector abierto y cerrado están en `2026-12-13-gui-redesign-medicion.md`.
 - [x] **Paso 3:** fmt/clippy/test en verde. Commit
   `feat(gui): family block picker with thumbnails and state editor`.
 

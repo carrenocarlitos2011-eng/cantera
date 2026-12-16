@@ -177,12 +177,63 @@ primera carga de `terreno` sigue ~1,2× la de fase 7 (2,8 s).
 |---|---:|---:|
 | Frame GUI, `DamagedHelmet.glb` | 2,00 ms | ≤ 3,81 ms |
 | `big_world` (3 corridas) | construcción 1,51 / 1,72 / 1,66 s, 81,6 MB | ≤ 1,96 s, ≤ 86 MB |
-| `blocks_showcase_mesh` | 1,65 ms (1,69 ms antes de `e3dbf97`) | línea base 1,39 ms |
+| `blocks_showcase_mesh` | 1,20–1,23 ms tras `8f10baa` | línea base 1,39 ms |
 
-`blocks_showcase_mesh` es el único retroceso abierto: +18 % frente a su línea
-base, sin límite propio en la restricción global. En la misma máquina y sesión,
-`48fd695` (la medición del sub-plan 2) da 1,42 ms, así que el retroceso está
-en los commits posteriores de `cantera-render`/`cantera-core`:
-`9cbcced`…`a70f301` (fluidos y capa translúcida), `183e2ab`, `736d9d6`,
-`875902c`, `1a49b48` (mallado texturizado), `48dd8b1` (tintes y UVs) o
-`9bfe6b9` (modelos de carteles). La bisección quedó sin terminar.
+### Bisección de `blocks_showcase_mesh`
+
+Se compilaron los commits con `cargo bench -p cantera-world --bench blocks_showcase --no-run`
+en un worktree con `CARGO_TARGET_DIR` absoluto. Se ejecutaron los binarios
+secuencialmente, sin la GUI abierta, en el mismo procesador lógico con 2 s de
+calentamiento, 4 s de medición y 30 muestras por corrida.
+
+| Commit | Estimación de Criterion |
+|---|---:|
+| `48fd695` (referencia) | 1,380 / 1,381 ms |
+| `a70f301` (el mallador incorpora fluidos) | 2,528 ms |
+| `875902c` | 1,614 ms |
+| `1a49b48` | 1,694 ms |
+| `d85668c` (antes del arreglo) | 1,653 / 1,631 ms |
+| `8f10baa` | 1,233 / 1,200 ms |
+
+`a70f301` introdujo consultas de fluidos en los barridos de la sección, con
+lecturas del nombre por celda. Los commits siguientes amortizaron la
+clasificación. Aún quedaban un recorrido previo completo y búsquedas
+separadas para apariencia y fluidos. `8f10baa` consulta ambos datos juntos y
+salta las celdas de aire antes de buscar en caché. La rejilla del benchmark
+usa el catálogo incorporado y los estados por defecto, sin abrir un cliente.
+
+### Revisión visual con el cliente 26.2
+
+Se abrió `local/real/DamagedHelmet.glb` a 64 bloques y se revisó una escena
+auxiliar de 205 bloques con el mismo `local/26.2.jar`. La escena reúne
+escaleras de roble, vallas conectadas, antorchas normal y de almas, amapola,
+hierba, helecho, agua con una valla anegada, hojas de roble y abeto, césped
+y carteles de pie y colgantes con texto. Se comprobó el detalle de las caras
+superiores ampliando y girando la escena.
+
+`fbd08ba` completa las propiedades omitidas de escaleras, césped y carteles
+colgantes. `67246af` ajusta el orden de los vértices de las caras horneadas a su
+normal y conserva la correspondencia con las UV. Así se recuperaron las
+caras superiores del césped y de los peldaños en el visor.
+
+### Frame con el selector de reemplazo
+
+Compilaciones en release con `CANTERA_FPS=1`, cliente 26.2 y
+`DamagedHelmet.glb` a 64 bloques. El diagnóstico registró el tiempo real
+entre frames en lotes de 120 y guardó también el lote parcial al abrir o
+cerrar el selector. Para la referencia cerrada se tomaron los últimos
+10 lotes completos después de cargar la escena.
+
+| Sesión | Selector | Frames | Media | Máximo |
+|---|---|---:|---:|---:|
+| Referencia `d85668c` | Cerrado | 1.200 | 3,90 ms | 9,64 ms |
+| Primera corrida | Cerrado después de la prueba | 1.200 | 5,02 ms | 10,65 ms |
+| Primera corrida | Abierto | 1.593 | 4,60 ms | 13,04 ms |
+| Repetición | Cerrado después de la prueba | 1.080 | 4,55 ms | 9,76 ms |
+| Repetición, con cambio al filtro de fluidos | Abierto | 4.027 | 4,44 ms | 17,89 ms |
+
+En una sesión separada que incluyó una captura con el selector abierto, el
+máximo fue de 20,05 ms. El límite de 16 ms se cumplió en la primera corrida.
+La repetición lo superó en el último lote parcial. Las muestras cerradas
+tuvieron medias superiores a la referencia, aunque el máximo quedó entre
+9,76 y 10,65 ms. El criterio de cierre sigue pendiente.
