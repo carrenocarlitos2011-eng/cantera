@@ -3,7 +3,7 @@ use crate::error::{CanteraError, Result};
 use crate::fill::interior_cells;
 use crate::matching::Matcher;
 use crate::report::{Report, Stage, Warning};
-use crate::sample::{exposed, SurfaceMap};
+use crate::sample::{exposed, FaceMap, SurfaceMap};
 use glam::UVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,6 +32,9 @@ pub struct GridOptions<'a> {
     pub slopes: bool,
     /// Glass in the cells only translucent samples reached.
     pub glass: Option<&'a SurfaceMap>,
+    /// Per-face colors of the surface cells, for palettes with distinct
+    /// face colors; without them every cell matches by its mean color.
+    pub faces: Option<&'a FaceMap>,
     pub glass_table: Option<&'a BlockTable>,
     pub measured_glass: bool,
     pub data_version: i32,
@@ -171,10 +174,14 @@ pub fn build_grid(
                 if opts.dither {
                     let idx = m.nearest_dithered(color.mean(), *cell);
                     names.get(&palette.blocks[idx].id)
-                } else if m.has_face_colors() {
+                } else if let Some(colors) = opts
+                    .faces
+                    .filter(|_| m.has_face_colors())
+                    .and_then(|f| f.get(cell))
+                {
                     let visible = exposed(*cell, surface);
                     let faces =
-                        std::array::from_fn(|i| if visible[i] { color.face_mean(i) } else { None });
+                        std::array::from_fn(|i| if visible[i] { colors.mean(i) } else { None });
                     if faces.iter().all(Option::is_none) {
                         let idx = m.nearest(color.mean());
                         names.get(&palette.blocks[idx].id)
@@ -295,6 +302,7 @@ mod tests {
             dither: false,
             slopes: false,
             glass: None,
+            faces: None,
             glass_table: None,
             measured_glass: false,
             data_version: i32::MAX,
@@ -353,18 +361,17 @@ mod tests {
             n: 1,
             ..Default::default()
         };
-        c.face_n[5] = 1;
-        c.face_sum[5] = [183; 3];
+        c.faces = 1 << 5;
+        let mut colors = crate::sample::FaceColors::default();
+        colors.n[5] = 1;
+        colors.sum[5] = [183; 3];
         let surface = SurfaceMap::from([(UVec3::ZERO, c)]);
-        let grid = build_grid(
-            UVec3::ONE,
-            &surface,
-            &p,
-            &table(),
-            &opts(FillMode::Hollow, None, None),
-            &NoReport,
-        )
-        .unwrap();
+        let faces = FaceMap::from([(UVec3::ZERO, colors)]);
+        let mut o = opts(FillMode::Hollow, None, None);
+        let plain = build_grid(UVec3::ONE, &surface, &p, &table(), &o, &NoReport).unwrap();
+        assert_eq!(plain.palette[1], "minecraft:oak_log");
+        o.faces = Some(&faces);
+        let grid = build_grid(UVec3::ONE, &surface, &p, &table(), &o, &NoReport).unwrap();
         assert_eq!(grid.palette[1], "minecraft:oak_log[axis=x]");
     }
 

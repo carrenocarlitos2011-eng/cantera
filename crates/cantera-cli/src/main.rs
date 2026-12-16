@@ -258,7 +258,8 @@ fn convert(args: ConvertArgs) -> Result<()> {
         let resolved = params.resolve(&report)?;
         let mut pipeline = Pipeline::open(&args.input, &report)
             .with_context(|| format!("could not convert {}", args.input.display()))?;
-        let sampled = pipeline.sample(&ModelParams { size, up }, &report)?;
+        let sampled =
+            pipeline.sample_with(&ModelParams { size, up }, resolved.needs_faces(), &report)?;
         drop(pipeline);
         let grid = match_grid(&sampled, &resolved, &report)?;
         let world = World::from_grid(&grid, IVec3::ZERO);

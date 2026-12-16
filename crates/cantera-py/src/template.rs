@@ -225,9 +225,11 @@ pub fn from_model(
     let name = path.display().to_string();
     let grid = py
         .detach(|| -> cantera_core::Result<_> {
+            let resolved = grid_params.resolve(&report)?;
             let mut pipeline = Pipeline::open(&path, &report)?;
-            let sampled = pipeline.sample(&ModelParams { size: spec, up }, &report)?;
-            pipeline.grid(&sampled, &grid_params, &report)
+            let model = ModelParams { size: spec, up };
+            let sampled = pipeline.sample_with(&model, resolved.needs_faces(), &report)?;
+            cantera_core::match_grid(&sampled, &resolved, &report)
         })
         .map_err(|e| from_core(&format!("{CALL}({name})"), e))?;
     for w in report.warnings() {

@@ -77,14 +77,14 @@ impl Matcher {
             .map(|b| linear_to_oklab(srgb_to_linear(b.rgb)))
             .collect();
         let catalog = crate::catalog::active();
-        let mut has_distinct_faces = false;
+        let has_distinct_faces = palette.has_face_colors();
         let face_lab = palette
             .blocks
             .iter()
             .map(|b| {
-                let faces = b.faces.unwrap_or([b.rgb; 6]);
-                has_distinct_faces |= faces.iter().any(|c| *c != faces[0]);
-                faces.map(|c| linear_to_oklab(srgb_to_linear(c)))
+                b.faces
+                    .unwrap_or([b.rgb; 6])
+                    .map(|c| linear_to_oklab(srgb_to_linear(c)))
             })
             .collect();
         let orientations = palette
@@ -167,15 +167,22 @@ impl Matcher {
         }
         let lab = linear_to_oklab(mean);
         let labs = faces.map(|c| c.map(linear_to_oklab));
-        let mut top: Vec<(usize, f32)> = self
-            .palette_lab
-            .iter()
-            .enumerate()
-            .map(|(i, p)| (i, p.distance_squared(lab)))
-            .collect();
-        top.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let mut top = [(usize::MAX, f32::INFINITY); 8];
+        for (i, p) in self.palette_lab.iter().enumerate() {
+            let candidate = (i, p.distance_squared(lab));
+            if let Some(pos) = top.iter().position(|entry| {
+                candidate
+                    .1
+                    .total_cmp(&entry.1)
+                    .then(candidate.0.cmp(&entry.0))
+                    .is_lt()
+            }) {
+                top.copy_within(pos..7, pos + 1);
+                top[pos] = candidate;
+            }
+        }
         let mut best = (0, Orientation::None, f32::INFINITY);
-        for &(i, _) in top.iter().take(8) {
+        for &(i, _) in top.iter().filter(|(i, _)| *i != usize::MAX) {
             for &orientation in &self.orientations[i] {
                 let map = match orientation {
                     Orientation::None

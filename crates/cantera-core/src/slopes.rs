@@ -230,6 +230,19 @@ pub fn choose_partial(
     exposed: [bool; 6],
     candidates: &[(CellShape, &str)],
 ) -> Option<CellShape> {
+    choose_partial_cached(cell, exposed, candidates, &mut Vec::new())
+}
+
+type Geometry = (u8, u16, [u8; 3], [u8; 3]);
+
+/// [`choose_partial`] keeping each candidate's geometry in `memo` across
+/// cells: measuring one is a pass over 16^3 voxels.
+fn choose_partial_cached<'a>(
+    cell: &CellColor,
+    exposed: [bool; 6],
+    candidates: &[(CellShape, &'a str)],
+    memo: &mut Vec<(CellShape, &'a str, Geometry)>,
+) -> Option<CellShape> {
     if cell.n == 0 || (0..3).any(|k| cell.lo[k] > cell.hi[k] || cell.hi[k] > 16) {
         return None;
     }
@@ -257,7 +270,14 @@ pub fn choose_partial(
                 layers: u16::from(cell.hi[1]).div_ceil(2).clamp(1, 7) as u8,
             };
         }
-        let (mask, v, lo, hi) = candidate_geometry(&shape, id);
+        let (mask, v, lo, hi) = match memo.iter().find(|m| m.0 == shape && m.1 == id) {
+            Some(m) => m.2,
+            None => {
+                let g = candidate_geometry(&shape, id);
+                memo.push((shape, id, g));
+                g
+            }
+        };
         if v == 0 {
             continue;
         }
@@ -271,7 +291,7 @@ pub fn choose_partial(
         ];
         if faces.into_iter().enumerate().any(|(f, (axis, positive))| {
             exposed[f]
-                && cell.face_n[f] > 0
+                && cell.faces & (1 << f) != 0
                 && if positive {
                     cell.hi[axis] == 16 && hi[axis] < 16
                 } else {
@@ -542,6 +562,7 @@ pub fn apply_slopes_filtered(
             shapes.insert(up, CellShape::Empty);
         }
     }
+    let mut memo = Vec::new();
     for &c in &cells {
         let at = grid.index(c);
         let current = grid.palette[grid.cells[at] as usize].clone();
@@ -553,7 +574,9 @@ pub fn apply_slopes_filtered(
             && surface[&c].lo != surface[&c].hi
             && !matches!(original, CellShape::Stairs { .. } | CellShape::Empty)
         {
-            if let Some(shape) = choose_partial(&surface[&c], exposed(c, surface), &candidates) {
+            if let Some(shape) =
+                choose_partial_cached(&surface[&c], exposed(c, surface), &candidates, &mut memo)
+            {
                 if !matches!(shape, CellShape::SlabBottom | CellShape::SlabTop) {
                     if let Some(id) = partial_block(&current, &shape, data_version, allowed) {
                         grid.cells[at] = intern(grid, &id);
@@ -857,7 +880,7 @@ mod tests {
     #[test]
     fn exposed_sampled_face_must_not_be_empty() {
         let mut cell = box_cell([0, 0, 0], [16, 1, 16]);
-        cell.face_n[4] = 1;
+        cell.faces = 1 << 4;
         assert_eq!(
             choose_partial(
                 &cell,

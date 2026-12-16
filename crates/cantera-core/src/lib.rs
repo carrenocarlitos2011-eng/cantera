@@ -105,11 +105,12 @@ pub fn convert(opts: &ConvertOptions, report: &dyn Report) -> Result<ConvertSumm
     // Version, table and palette are checked before the (slow) model load.
     let resolved = params.resolve(report)?;
     let mut pipeline = Pipeline::open(&opts.input, report)?;
-    let sampled = pipeline.sample(
+    let sampled = pipeline.sample_with(
         &ModelParams {
             size: opts.size,
             up: opts.up,
         },
+        resolved.needs_faces(),
         report,
     )?;
     drop(pipeline);

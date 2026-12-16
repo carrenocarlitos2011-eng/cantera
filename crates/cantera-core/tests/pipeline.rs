@@ -294,21 +294,16 @@ endfacet
 fn ramp_grid(dir: &Path, slopes: bool) -> cantera_core::BlockGrid {
     let report = NoReport;
     let mut pipeline = Pipeline::open(&write_ramp(dir), &report).unwrap();
-    let sampled = pipeline
-        .sample(
-            &cantera_core::ModelParams {
-                size: SizeSpec::Size(16),
-                up: None,
-            },
-            &report,
-        )
-        .unwrap();
+    let model = cantera_core::ModelParams {
+        size: SizeSpec::Size(16),
+        up: None,
+    };
     let params = cantera_core::GridParams {
         block: Some("stone".into()),
         slopes,
         ..Default::default()
     };
-    pipeline.grid(&sampled, &params, &report).unwrap()
+    pipeline.grid(&model, &params, &report).unwrap()
 }
 
 #[test]
@@ -380,9 +375,8 @@ fn no_jar_conversion_identity() {
         size: options.size,
         up: options.up,
     };
-    let sampled = pipeline.sample(&model, &NoReport).unwrap();
     let grid = pipeline
-        .grid(&sampled, &cantera_core::GridParams::default(), &NoReport)
+        .grid(&model, &cantera_core::GridParams::default(), &NoReport)
         .unwrap();
     assert_eq!(block_fingerprint(&grid), 1481781147985992357);
 }
@@ -409,16 +403,11 @@ fn plate_grid(
     obj += "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
     std::fs::write(&path, obj).unwrap();
     let mut pipeline = Pipeline::open(&path, &NoReport).unwrap();
-    let sampled = pipeline
-        .sample(
-            &cantera_core::ModelParams {
-                size: SizeSpec::Size(16),
-                up: Some(Up::Y),
-            },
-            &NoReport,
-        )
-        .unwrap();
-    pipeline.grid(&sampled, &params, &NoReport).unwrap()
+    let model = cantera_core::ModelParams {
+        size: SizeSpec::Size(16),
+        up: Some(Up::Y),
+    };
+    pipeline.grid(&model, &params, &NoReport).unwrap()
 }
 
 fn block_fingerprint(grid: &cantera_core::BlockGrid) -> u64 {

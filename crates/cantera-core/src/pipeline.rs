@@ -8,7 +8,7 @@ use crate::grid::{self, BlockGrid, FillMode, GridOptions};
 use crate::load;
 use crate::mesh::Mesh;
 use crate::report::{CollectReport, Report, Stage, Warning};
-use crate::sample::{sample_with_glass, SurfaceMap};
+use crate::sample::{sample_with_faces, FaceMap, SurfaceMap};
 use crate::transform::{self, SizeSpec, Up};
 use crate::version::{self, McVersion};
 use crate::WORLD_HEIGHT;
@@ -91,6 +91,14 @@ pub struct Resolved {
     pub partial_allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
+impl Resolved {
+    /// Whether matching reads per-face colors, so sampling must keep them
+    /// ([`Pipeline::sample_with`]).
+    pub fn needs_faces(&self) -> bool {
+        self.force.is_none() && !self.dither && self.palette.has_face_colors()
+    }
+}
+
 impl GridParams {
     pub fn resolve(&self, report: &dyn Report) -> Result<Resolved> {
         let mc = match &self.mc_version {
@@ -144,6 +152,8 @@ pub struct Sampled {
     pub surface: SurfaceMap,
     /// Cells reached only by translucent samples.
     pub glass: SurfaceMap,
+    /// Per-face colors of the surface; empty unless sampled with `faces`.
+    pub faces: FaceMap,
     /// The model's triangles in grid coordinates (`0..dims` on each axis),
     /// to draw it over the blocks.
     pub triangles: Arc<Vec<[Vec3; 3]>>,
@@ -165,6 +175,7 @@ pub fn match_grid(s: &Sampled, r: &Resolved, report: &dyn Report) -> Result<Bloc
             dither: r.dither,
             slopes: r.slopes,
             glass: r.glass.then_some(&s.glass),
+            faces: Some(&s.faces),
             glass_table: Some(&r.table),
             measured_glass: !crate::catalog::active().jars().is_empty(),
             data_version: r.mc.data_version,
@@ -179,7 +190,8 @@ pub struct Pipeline {
     path: PathBuf,
     mesh: Mesh,
     load_warnings: Vec<Warning>,
-    cache: Option<(ModelParams, Arc<Sampled>)>,
+    /// The last sampling, its key and whether it kept per-face colors.
+    cache: Option<(ModelParams, bool, Arc<Sampled>)>,
 }
 
 /// Forwards to another report while keeping a copy of the warnings.
@@ -228,8 +240,20 @@ impl Pipeline {
 
     /// Normalize + sample, reusing the previous result for equal `p`.
     pub fn sample(&mut self, p: &ModelParams, report: &dyn Report) -> Result<Arc<Sampled>> {
-        if let Some((key, sampled)) = &self.cache {
-            if key == p {
+        self.sample_with(p, false, report)
+    }
+
+    /// [`Pipeline::sample`] that also keeps per-face colors when `faces`
+    /// (see [`Resolved::needs_faces`]); a cached result with them serves
+    /// either way.
+    pub fn sample_with(
+        &mut self,
+        p: &ModelParams,
+        faces: bool,
+        report: &dyn Report,
+    ) -> Result<Arc<Sampled>> {
+        if let Some((key, has_faces, sampled)) = &self.cache {
+            if key == p && (*has_faces || !faces) {
                 return Ok(sampled.clone());
             }
         }
@@ -244,7 +268,11 @@ impl Pipeline {
             warnings.push(w);
         }
         report.progress(Stage::Sample, 0, 1);
-        let crate::sample::Sampling { surface, glass } = sample_with_glass(&mesh, dims, report)?;
+        let crate::sample::Sampling {
+            surface,
+            glass,
+            faces: face_map,
+        } = sample_with_faces(&mesh, dims, faces, report)?;
         report.progress(Stage::Sample, 1, 1);
         let triangles = mesh
             .triangles
@@ -255,16 +283,24 @@ impl Pipeline {
             dims,
             surface,
             glass,
+            faces: face_map,
             triangles: Arc::new(triangles),
             warnings,
         });
-        self.cache = Some((p.clone(), sampled.clone()));
+        self.cache = Some((p.clone(), faces, sampled.clone()));
         Ok(sampled)
     }
 
-    /// Resolve + fill + match.
-    pub fn grid(&self, s: &Sampled, g: &GridParams, report: &dyn Report) -> Result<BlockGrid> {
-        match_grid(s, &g.resolve(report)?, report)
+    /// Resolve + sample + fill + match.
+    pub fn grid(
+        &mut self,
+        p: &ModelParams,
+        g: &GridParams,
+        report: &dyn Report,
+    ) -> Result<BlockGrid> {
+        let r = g.resolve(report)?;
+        let s = self.sample_with(p, r.needs_faces(), report)?;
+        match_grid(&s, &r, report)
     }
 }
 
@@ -375,15 +411,51 @@ mod tests {
         let cube = common::write_cube_obj(dir.path(), false);
         let mut p = Pipeline::open(&cube, &NoReport).unwrap();
         let mut g = wool_params(dir.path());
-        let s = p.sample(&ModelParams::default(), &NoReport).unwrap();
-        p.grid(&s, &g, &NoReport).unwrap();
+        p.grid(&ModelParams::default(), &g, &NoReport).unwrap();
 
         let log = StageLog::default();
         g.fill = FillMode::Solid;
-        let s = p.sample(&ModelParams::default(), &log).unwrap();
-        let grid = p.grid(&s, &g, &log).unwrap();
+        let grid = p.grid(&ModelParams::default(), &g, &log).unwrap();
         assert_eq!(grid.total_blocks(), 64 * 64 * 64);
         assert!(!log.0.lock().unwrap().contains(&Stage::Sample));
+    }
+
+    #[test]
+    fn face_colors_sampled_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = common::write_cube_obj(dir.path(), false);
+        let mut p = Pipeline::open(&cube, &NoReport).unwrap();
+        let model = ModelParams {
+            size: SizeSpec::Size(8),
+            up: None,
+        };
+        let plain = p.sample(&model, &NoReport).unwrap();
+        assert!(plain.faces.is_empty());
+
+        let log = StageLog::default();
+        let with = p.sample_with(&model, true, &log).unwrap();
+        assert!(log.0.lock().unwrap().contains(&Stage::Sample));
+        assert_eq!(with.surface, plain.surface);
+        assert_eq!(with.faces.len(), with.surface.len());
+
+        let log = StageLog::default();
+        let again = p.sample(&model, &log).unwrap();
+        assert!(Arc::ptr_eq(&again, &with));
+        assert!(!log.0.lock().unwrap().contains(&Stage::Sample));
+    }
+
+    #[test]
+    fn needs_faces_follows_palette_and_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = wool_params(dir.path()).resolve(&NoReport).unwrap();
+        assert!(!r.needs_faces());
+        r.palette.blocks[0].faces = Some([[0; 3], [255; 3], [0; 3], [0; 3], [0; 3], [0; 3]]);
+        assert!(r.needs_faces());
+        r.dither = true;
+        assert!(!r.needs_faces());
+        r.dither = false;
+        r.force = Some("minecraft:stone".into());
+        assert!(!r.needs_faces());
     }
 
     #[test]

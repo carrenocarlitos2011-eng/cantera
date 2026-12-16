@@ -282,7 +282,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             }
             let pipeline = state.pipeline.as_mut().expect("opened above");
             let resolved = grid.resolve(report)?;
-            let sampled = pipeline.sample(&model, report)?;
+            let sampled = pipeline.sample_with(&model, resolved.needs_faces(), report)?;
             let base = match_grid(&sampled, &resolved, report)?;
             let collected = std::mem::take(&mut *report.warnings.lock().unwrap());
             let warnings = dedup(

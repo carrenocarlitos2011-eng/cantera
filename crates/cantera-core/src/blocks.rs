@@ -97,6 +97,15 @@ pub struct Palette {
     pub blocks: Vec<BlockColor>,
 }
 
+impl Palette {
+    /// Whether some block looks different from one side than another.
+    pub fn has_face_colors(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| b.faces.is_some_and(|f| f.iter().any(|c| *c != f[0])))
+    }
+}
+
 /// One block id per line; blank lines and `#` comments are skipped; ids
 /// without a namespace get `minecraft:`.
 pub fn parse_palette_txt(text: &str) -> Vec<String> {
