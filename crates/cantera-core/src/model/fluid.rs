@@ -34,6 +34,15 @@ pub fn mesh_fluid(
     level: u8,
     neighbor: impl Fn(IVec3) -> Option<(Fluid, u8, bool)>,
 ) -> Vec<BakedQuad> {
+    // No corner heights are needed when all six faces are hidden.
+    let covered = |p| neighbor(p).is_some_and(|(f, _, solid)| f == fluid || solid);
+    if neighbor(IVec3::Y).is_some_and(|(f, _, _)| f == fluid)
+        && [IVec3::X, IVec3::NEG_X, IVec3::Z, IVec3::NEG_Z, IVec3::NEG_Y]
+            .into_iter()
+            .all(covered)
+    {
+        return Vec::new();
+    }
     let height = |level: u8| {
         if level >= 8 {
             1.0

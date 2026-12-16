@@ -163,6 +163,18 @@ mod tests {
     use super::*;
     use cantera_world::{BlockId, Cuboid, Pattern};
 
+    #[test]
+    fn ocean_has_only_surface_quads() {
+        let mut world = World::new();
+        world.fill(
+            &Cuboid(IBox::new(IVec3::ZERO, IVec3::new(15, 7, 15))),
+            &Pattern::Block(BlockId::parse("water").unwrap()),
+        );
+        let mut scene = Scene::new();
+        scene.update(&mut world, &|_| 0);
+        assert_eq!(scene.quad_count(), 2 * 16 * 16 + 4 * 16 * 8);
+    }
+
     fn stone() -> BlockId {
         BlockId::parse("stone").unwrap()
     }

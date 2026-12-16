@@ -301,6 +301,19 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
             })
             .clone()
     };
+    let mut fluid_types = FxHashMap::default();
+    let mut fluid_only = FxHashMap::default();
+    for &id in &grid.cells {
+        fluid_types
+            .entry(id)
+            .or_insert_with(|| fluid_of(&id.name()));
+        fluid_only.entry(id).or_insert_with(|| {
+            matches!(
+                cantera_core::blockstate::base_id(&id.name()).trim_start_matches("minecraft:"),
+                "water" | "lava"
+            )
+        });
+    }
     let mut pending = Vec::new();
     let mut images = FxHashMap::default();
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
@@ -341,13 +354,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     let here = grid.at(c[0], c[1], c[2]);
                     let lh = look_of(here);
                     if lh.invisible
-                        || (lod == 0
-                            && fluid_of(&here.name()).is_some()
-                            && matches!(
-                                cantera_core::blockstate::base_id(&here.name())
-                                    .trim_start_matches("minecraft:"),
-                                "water" | "lava"
-                            ))
+                        || (lod == 0 && fluid_only[&here])
                         || !is_cube_cached(&mut shapes, here)
                     {
                         mask[a + b * n] = None;
@@ -495,6 +502,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
             }
         }
     }
+    let fluid_neighbors = std::cell::RefCell::new(FxHashMap::default());
     // Emit non-cubic shapes (stairs, slabs, doors, fences, plants...) at LOD 0.
     if lod == 0 {
         for y in 0..n {
@@ -503,20 +511,49 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     let here = grid.at(x, y, z);
                     let lh = look_of(here);
                     let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
-                    let name = here.name();
-                    if let Some((fluid, level)) = fluid_of(&name) {
+                    if let Some((fluid, level)) = fluid_types.get(&here).copied().flatten() {
+                        // The common case is an interior cell of a uniform fluid.
+                        if fluid_only[&here]
+                            && [
+                                IVec3::X,
+                                IVec3::NEG_X,
+                                IVec3::Y,
+                                IVec3::NEG_Y,
+                                IVec3::Z,
+                                IVec3::NEG_Z,
+                            ]
+                            .into_iter()
+                            .all(|offset| {
+                                let p = IVec3::new(x as i32, y as i32, z as i32) + offset;
+                                let id = if p.min_element() >= 0 && p.max_element() < n as i32 {
+                                    grid.at(p.x as usize, p.y as usize, p.z as usize)
+                                } else {
+                                    world.get(origin + p)
+                                };
+                                id == here
+                            })
+                        {
+                            continue;
+                        }
+                        let name = here.name();
                         for q in mesh_fluid(fluid, level, |offset| {
                             let neighbor = world.get(cell + offset);
-                            let f = fluid_of(&neighbor.name());
-                            let solid = if let Some(cache) = baked {
-                                cache.get(&neighbor.name(), 0).occludes.iter().all(|v| *v)
-                                    && !look(neighbor).invisible
-                            } else {
-                                !look(neighbor).invisible
-                                    && look(neighbor).alpha == 255
-                                    && matches!(shape_of(&neighbor.name()), Shape::Cube)
-                                    && f.is_none()
-                            };
+                            let (f, solid) = *fluid_neighbors
+                                .borrow_mut()
+                                .entry(neighbor)
+                                .or_insert_with(|| {
+                                    let f = fluid_of(&neighbor.name());
+                                    let solid = if let Some(cache) = baked {
+                                        cache.get(&neighbor.name(), 0).occludes.iter().all(|v| *v)
+                                            && !look(neighbor).invisible
+                                    } else {
+                                        !look(neighbor).invisible
+                                            && look(neighbor).alpha == 255
+                                            && matches!(shape_of(&neighbor.name()), Shape::Cube)
+                                            && f.is_none()
+                                    };
+                                    (f, solid)
+                                });
                             f.map(|(f, l)| (f, l, solid)).or_else(|| {
                                 solid.then_some((
                                     if fluid == Fluid::Water {

@@ -50,3 +50,29 @@ Fecha: 2026-12-16. Cliente: `26.2.jar`; benches en perfil release.
 | `signs_heavy` (3 muestras, mediana) | carteles 6.913 ms; piedra 6.706 ms; 103.1 % del tiempo de piedra | Dentro del límite (≤ 115 %) |
 | `blocks_showcase_mesh` (Criterion, 100 muestras) | 1.3821 ms [1.3730, 1.3920] | Medido; sin cambio significativo frente a la referencia |
 | `all_entities` (3 pruebas con jar real) | 3 passed; 0 failed; 1.53 s | En verde |
+
+## Medición del sub-plan 3 (Tarea 3)
+
+Fecha: 2026-12-16. Cliente: `26.2.jar`; benches y prueba en perfil release.
+
+| Medición | Resultado | Estado |
+|---|---:|---|
+| `every_translucent_block_classified` (`CANTERA_TEST_JAR`, 26.2) | 1 passed; agua, hielo, 16 cristales tintados, 16 paneles tintados, slime, miel y portal: `Translucent`; `tinted_glass`: se imprime y se acepta `Translucent` o `Cutout` | En verde |
+| `ocean_frame`, GPU offscreen (`cantera-render`, cámara rasante, 640×360; agua 256×256×32) | 163,840 quads; primer render (mallado + frame) 20.245 s; 5 frames calientes: 48.062, 44.905, 45.874, 40.742, 36.115 ms; mediana 44.905 ms | Medido sin ventana |
+| Escena de piedra equivalente, GPU offscreen | 640 quads; primer render 2.398 s; 5 frames calientes: 2.266, 1.355, 1.071, 0.949, 1.029 ms; mediana 1.071 ms | Comparación del bench |
+| `ocean_frame` frente a piedra | 41.93× por frame caliente; primer render 8.44× | Medido |
+| `big_world` (3 corridas release) | 1.87, 1.88, 1.88 s (mediana 1.88 s); 81.6 MB; 43,710,529 bloques | Dentro del límite (≤ 1.96 s y ≤ 86 MB) |
+| Frame GUI con `DamagedHelmet.glb` | Pendiente: no existe `local/real/DamagedHelmet.glb` en este entorno. El bench mide mallado, ordenamiento translúcido y render GPU offscreen de `cantera-render`; no equivale al frame GUI real ni permite verificar el límite ≤ 1.5× de DamagedHelmet. | Pendiente de medición GUI real |
+| Latencia de recarga | Pendiente: `CANTERA_TEST_PYTHON` no está configurado; prueba release omitida correctamente. | Pendiente |
+
+El bench reporta el primer render por separado porque incluye construir el mallado. Los frames calientes reutilizan la escena y miden la preparación/render offscreen, incluido el ordenamiento de los quads translúcidos. En ambos casos se comparan exactamente las mismas dimensiones, cámara, resolución y backend GPU. El coste del océano queda documentado como referencia reproducible; el frame GUI real sigue pendiente.
+
+### Optimizaci?n de oc?ano (en curso)
+
+Medici?n local GPU offscreen, 256?256?32, 640?360. La l?nea base reproducida fue 21.523 s de primer render y 37.399 ms de frame caliente frente a 2.288 s y 0.946 ms en piedra. Tras descartar celdas interiores, cachear la clasificaci?n y reutilizar la geometr?a y los buffers ordenados, una corrida dio 0.280 s y 4.703 ms frente a 0.178 s y 0.910 ms: **1.58? y 5.17?**, respectivamente. Estos valores a?n no cumplen el objetivo y no son la mediana de tres corridas.
+
+El perfil de otra corrida midi?, para el oc?ano, 63.95 ms de mallado, 12.80 ms de preparaci?n de geometr?a, 6.30 ms de construcci?n de buffers opacos y 30.55 ms de ordenaci?n/subida transl?cida; el resto de la primera llamada GPU incluy? inicializaci?n y dibujo. En caliente, el mallado fue 0.015 ms, preparaci?n 0.95?1.34 ms, ordenaci?n/subida 0.002?0.005 ms y la llamada GPU completa 3.0?3.7 ms. Las caras internas se descartan: los 163.840 quads son superficie, fondo y laterales; a?n falta reducir el coste de procesar y dibujar esa geometr?a sin cambiar la composici?n.
+
+Tres corridas finales sin perfilado: oc?ano primer render 280.278, 291.547 y 272.832 ms (mediana 280.278 ms), frames calientes 4.703, 4.242 y 4.325 ms (mediana 4.325 ms). Piedra: primer render 177.712, 158.527 y 157.668 ms (mediana 158.527 ms), frames calientes 0.910, 0.987 y 0.879 ms (mediana 0.910 ms). Cocientes entre medianas: **1.77? primer render y 4.75? frame**, fuera del objetivo.
+
+`big_world` release, tres corridas: 1.86, 1.83 y 1.87 s (mediana 1.86 s); 81.6 MB en las tres, dentro de los l?mites.

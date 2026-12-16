@@ -34,3 +34,7 @@ harness = false
 [[bench]]
 name = "signs_heavy"
 harness = false
+
+[[bench]]
+name = "ocean_frame"
+harness = false

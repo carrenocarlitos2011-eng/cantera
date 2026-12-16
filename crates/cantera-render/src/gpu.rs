@@ -86,6 +86,8 @@ struct Cached {
     region: Option<[i32; 6]>,
     chunks: Vec<Chunk>,
     clear_quads: Vec<(FreeQuad, Option<TextureQuad>)>,
+    clear_view: Option<([f32; 3], [f32; 3])>,
+    clear_chunks: Vec<Chunk>,
 }
 
 #[derive(Default)]
@@ -407,6 +409,7 @@ impl GpuState {
             .cached
             .as_ref()
             .is_some_and(|c| c.version == scene.version() && c.region == key);
+        let started = std::time::Instant::now();
         if !fresh {
             let mut warned = false;
             let pairs = quads.iter().copied().zip(textures.iter().copied()).map(|(q, texture)| {
@@ -424,28 +427,42 @@ impl GpuState {
                 region: key,
                 chunks: upload(ctx, &opaque),
                 clear_quads: clear.into_iter().map(|(q, t)| (*q, t.cloned())).collect(),
+                clear_view: None,
+                clear_chunks: Vec::new(),
             });
         }
-        let cached = self.cached.as_ref().unwrap();
+        let buffer_time = started.elapsed();
+        let started = std::time::Instant::now();
+        let cached = self.cached.as_mut().unwrap();
 
         // Sort globally before grouping consecutive quads by atlas.
-        let mut clear_refs: Vec<_> = cached
-            .clear_quads
-            .iter()
-            .map(|(q, t)| (q, t.as_ref()))
-            .collect();
-        let depth_of = |q: &FreeQuad| {
-            let p = q
-                .corners()
+        let view = (cam.eye.to_array(), cam.forward.to_array());
+        if cached.clear_view != Some(view) {
+            let mut clear_refs: Vec<_> = cached
+                .clear_quads
                 .iter()
-                .map(|p| Vec3::from_array(*p))
-                .sum::<Vec3>()
-                / 4.0;
-            (p - cam.eye).dot(cam.forward)
-        };
-        clear_refs.sort_by(|a, b| depth_of(b.0).total_cmp(&depth_of(a.0)));
-        let clear_chunks = upload(ctx, &clear_refs);
+                .map(|(q, t)| (q, t.as_ref()))
+                .collect();
+            let depth_of = |q: &FreeQuad| {
+                let p = q
+                    .corners()
+                    .iter()
+                    .map(|p| Vec3::from_array(*p))
+                    .sum::<Vec3>()
+                    / 4.0;
+                (p - cam.eye).dot(cam.forward)
+            };
+            clear_refs.sort_by(|a, b| depth_of(b.0).total_cmp(&depth_of(a.0)));
+            cached.clear_chunks = upload(ctx, &clear_refs);
+            cached.clear_view = Some(view);
+        }
 
+        if std::env::var_os("CANTERA_PROFILE_RENDER").is_some() {
+            eprintln!(
+                "gpu profile: buffer_build={buffer_time:?}, translucent_sort_upload={:?}",
+                started.elapsed()
+            );
+        }
         let device = &ctx.device;
         let extent = wgpu::Extent3d {
             width: w,
@@ -538,7 +555,7 @@ impl GpuState {
                 pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
             pass.set_pipeline(&ctx.clear);
-            for chunk in &clear_chunks {
+            for chunk in &cached.clear_chunks {
                 pass.set_bind_group(1, &chunk.texture_group, &[]);
                 pass.set_vertex_buffer(0, chunk.vertices.slice(..));
                 pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);

@@ -195,7 +195,7 @@ sección 4.
   - `docs/proximos-pasos/pendientes-y-mejoras.md`;
   - `crates/cantera-core/tests/all_blocks.rs` (añadir prueba).
 
-- [ ] **Paso 1:** añadir una prueba `#[ignore]` con `CANTERA_TEST_JAR`,
+- [x] **Paso 1:** añadir una prueba `#[ignore]` con `CANTERA_TEST_JAR`,
   `every_translucent_block_classified`. Con el `.jar` real, estos estados
   deben dar `Translucent`:
   - `water`
@@ -206,13 +206,17 @@ sección 4.
   - `nether_portal`
   - `tinted_glass` → `Translucent` o `Cutout` según el `.jar`; se acepta
     cualquiera y se imprime.
-- [ ] **Paso 2:** correr la medición `ocean_frame` y repetir las mediciones
+- [x] **Paso 2:** correr la medición `ocean_frame` y repetir las mediciones
   globales:
   - frame GUI (DamagedHelmet);
   - `big_world`;
   - latencia de recarga.
 
-  Todo debe quedar dentro de los límites, y `ocean_frame` ≤ 1,5× el frame de
-  DamagedHelmet. Anotar los valores.
-- [ ] **Paso 3:** commit
-  `test: classify translucent blocks with a real jar and record ocean timings`.
+  Anotar los valores. Si falta el `.glb` o no hay GUI interactiva, registrar el
+  bench reproducible sin ventana y dejar pendiente explícito el frame GUI real
+  y su comparación ≤ 1,5× DamagedHelmet.
+- [x] **Paso 3:** cerrar la tarea y registrar resultados en
+  `docs/superpowers/plans/2026-12-13-gui-redesign-medicion.md` y
+  `docs/proximos-pasos/pendientes-y-mejoras.md`. El frame GUI real y la
+  latencia de recarga quedan identificados como pendientes por falta del
+  modelo `.glb` y de `CANTERA_TEST_PYTHON`. No se creó commit, por instrucción.

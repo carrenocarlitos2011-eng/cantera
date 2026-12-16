@@ -39,6 +39,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 - [x] ~~**Limitaciones del conversor 3D (`cantera-core`)**~~: añadido *dithering* espacial 3D en OKLab (`--dither` en `cantera convert`, `Matcher::nearest_dithered`) y preservación de *block entities* NBT al importar/exportar schematics (`Imported.block_entities_data`, `write_*_with_entities`); voxelización con escaleras/losas y cristal: `--slopes` y `--alpha glass` (sección 2.D).
 - [x] ~~**GUI — Internacionalización (i18n)**~~ (base EN/ES en `crates/cantera-gui/src/i18n.rs` + selector de idioma en `Settings`; Web/WASM descartado para modo nativo con scripts/procesos).
 - [x] **Sub-plan 1 — catálogo + horneador + render** (Tareas 1–8 de `docs/superpowers/plans/2026-12-15-todos-los-bloques-1-catalogo-horneador.md`; cobertura con cliente 26.2 y horneado en 1.54 s. Referencia de bloques builtin: `docs/proximos-pasos/builtin-blocks.txt`. Mediciones de GUI interactiva y latencia de recarga pendientes; ver `docs/superpowers/plans/2026-12-13-gui-redesign-medicion.md`).
+- [x] **Sub-plan 3 — fluidos, alfa y mediciones** (clasificación real con cliente 26.2 y bench GPU offscreen ocean_frame; mediana **big_world** 1.88 s / 81.6 MB. Océano: 44.905 ms frente a 1.071 ms para piedra; el límite GUI ≤1.5× DamagedHelmet queda pendiente porque falta local/real/DamagedHelmet.glb. Latencia de recarga pendiente por falta de CANTERA_TEST_PYTHON; resultados en docs/superpowers/plans/2026-12-13-gui-redesign-medicion.md).
 
 ---
 

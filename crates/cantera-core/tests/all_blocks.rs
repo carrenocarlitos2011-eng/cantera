@@ -1,4 +1,8 @@
-use cantera_core::{catalog::BlockCatalog, model::BakedCache, NoReport};
+use cantera_core::{
+    catalog::BlockCatalog,
+    model::{mesh_fluid, BakedCache, Fluid, RenderLayer},
+    NoReport,
+};
 use std::{collections::BTreeSet, env, path::PathBuf, sync::Arc, time::Instant};
 
 fn catalog() -> (BlockCatalog, BakedCache) {
@@ -175,4 +179,70 @@ fn bake_all_under_budget() {
     let elapsed = start.elapsed();
     println!("bake all states: {elapsed:.3?}");
     assert!(elapsed.as_secs_f64() < 1.85, "baking took {elapsed:.3?}");
+}
+
+#[test]
+#[ignore]
+fn every_translucent_block_classified() {
+    let Some(jar) = env::var_os("CANTERA_TEST_JAR").map(PathBuf::from) else {
+        println!("skipped: CANTERA_TEST_JAR is not set");
+        return;
+    };
+    if !jar.is_file() {
+        println!("skipped: {} does not exist", jar.display());
+        return;
+    }
+    let cache = BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+    let mut expected = [
+        "water",
+        "ice",
+        "slime_block",
+        "honey_block",
+        "nether_portal[axis=x]",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    const COLORS: [&str; 16] = [
+        "white",
+        "orange",
+        "magenta",
+        "light_blue",
+        "yellow",
+        "lime",
+        "pink",
+        "gray",
+        "light_gray",
+        "cyan",
+        "purple",
+        "blue",
+        "brown",
+        "green",
+        "red",
+        "black",
+    ];
+    for color in COLORS {
+        expected.push(format!("{color}_stained_glass"));
+        expected.push(format!("{color}_stained_glass_pane"));
+    }
+    for block in expected {
+        let translucent = if block == "water" {
+            let quads = mesh_fluid(Fluid::Water, 0, |_| None);
+            !quads.is_empty() && quads.iter().all(|q| q.layer == RenderLayer::Translucent)
+        } else {
+            cache
+                .get(&block, 0)
+                .quads
+                .iter()
+                .any(|q| q.layer == RenderLayer::Translucent)
+        };
+        assert!(translucent, "{block} was not classified Translucent");
+        println!("{block}: Translucent");
+    }
+    let tinted = cache.get("tinted_glass", 0);
+    let layers: Vec<_> = tinted.quads.iter().map(|q| q.layer).collect();
+    assert!(
+        layers.contains(&RenderLayer::Translucent) || layers.contains(&RenderLayer::Cutout),
+        "tinted_glass had no quads to classify"
+    );
+    println!("tinted_glass: {layers:?} (either Translucent or Cutout accepted)");
 }

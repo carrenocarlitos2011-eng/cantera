@@ -1,0 +1,83 @@
+//! Headless ocean frame benchmark: full mesh build plus warm offscreen frames.
+//! Run with `cargo bench -p cantera-world --bench ocean_frame --offline -j 2`.
+
+use cantera_render::{Backend, Options, Renderer, View};
+use cantera_world::{BlockId, Cuboid, IBox, IVec3, World};
+use glam::Vec3;
+use std::time::{Duration, Instant};
+
+const WIDTH: u32 = 256;
+const DEPTH: u32 = 256;
+const HEIGHT: u32 = 32;
+const WARM_FRAMES: usize = 5;
+
+fn world(block: &str) -> World {
+    let mut world = World::new();
+    world.fill(
+        &Cuboid(IBox::new(
+            IVec3::ZERO,
+            IVec3::new(WIDTH as i32 - 1, HEIGHT as i32 - 1, DEPTH as i32 - 1),
+        )),
+        &cantera_world::Pattern::Block(BlockId::parse(block).unwrap()),
+    );
+    world
+}
+
+fn options(backend: Backend) -> Options {
+    Options {
+        width: 640,
+        height: 360,
+        view: View::Free {
+            eye: Vec3::new(128.0, 10.0, -80.0),
+            target: Vec3::new(128.0, 0.0, 128.0),
+            fov_deg: 60.0,
+        },
+        backend,
+        ssaa: 1,
+        lod: false,
+        ..Options::default()
+    }
+}
+
+fn median(mut samples: Vec<Duration>) -> Duration {
+    samples.sort_unstable();
+    samples[samples.len() / 2]
+}
+
+fn measure(name: &str, block: &str, backend: Backend) -> (Duration, Duration, &'static str, usize) {
+    let mut world = world(block);
+    let mut renderer = Renderer::new();
+    let opts = options(backend);
+    let start = Instant::now();
+    let first = renderer.render(&mut world, &opts).unwrap();
+    let build_and_frame = start.elapsed();
+    let used_backend = first.backend;
+    let quads = first.quads;
+    let mut frames = Vec::with_capacity(WARM_FRAMES);
+    for _ in 0..WARM_FRAMES {
+        let start = Instant::now();
+        let rendered = renderer.render(&mut world, &opts).unwrap();
+        std::hint::black_box(rendered.image);
+        frames.push(start.elapsed());
+    }
+    let warm = median(frames.clone());
+    println!(
+        "{name}: size={WIDTH}x{HEIGHT}x{DEPTH}, resolution=640x360, backend={used_backend}, quads={quads}, first_mesh_plus_frame={build_and_frame:.3?}, warm_frames={frames:?}, warm_median={warm:.3?}"
+    );
+    (build_and_frame, warm, used_backend, quads)
+}
+
+fn main() {
+    // Auto prefers cantera-render's offscreen GPU, with its deterministic CPU raster fallback.
+    let (ocean_total, ocean_frame, ocean_backend, _) = measure("ocean", "water", Backend::Auto);
+    let (stone_total, stone_frame, stone_backend, _) = measure("stone", "stone", Backend::Auto);
+    println!(
+        "ocean_frame comparison: warm ratio={:.3}x; first-render ratio={:.3}x",
+        ocean_frame.as_secs_f64() / stone_frame.as_secs_f64(),
+        ocean_total.as_secs_f64() / stone_total.as_secs_f64()
+    );
+    assert_eq!(
+        ocean_backend, stone_backend,
+        "comparison must use same backend"
+    );
+}

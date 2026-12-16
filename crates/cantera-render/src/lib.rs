@@ -127,6 +127,9 @@ pub(crate) fn check_size(w: u32, h: u32) -> Result<(), RenderError> {
 pub struct Renderer {
     scene: Scene,
     gpu: gpu::GpuState,
+    geometry_key: Option<(u64, Option<IBox>)>,
+    geometry: Vec<FreeQuad>,
+    textures: Vec<Option<mesh::TextureQuad>>,
 }
 
 impl Renderer {
@@ -168,52 +171,67 @@ impl Renderer {
                 ((1.5 / ppb.max(1e-4)).log2().floor() as i64).clamp(0, i64::from(MAX_LOD)) as u8
             }
         };
+        let profile = std::env::var_os("CANTERA_PROFILE_RENDER").is_some();
+        let started = std::time::Instant::now();
         let update = self.scene.update(world, &lod_of);
-        let mut texture_by_address = rustc_hash::FxHashMap::default();
-        for (_, mesh) in self.scene.meshes() {
-            for (free, clear, index, texture) in &mesh.textures {
-                let address = if *free {
-                    let quad = if *clear {
-                        &mesh.free_clear[*index]
+        let meshing = started.elapsed();
+        let started = std::time::Instant::now();
+        let key = (self.scene.version(), opts.region);
+        if self.geometry_key != Some(key) {
+            let mut texture_by_address = rustc_hash::FxHashMap::default();
+            for (_, mesh) in self.scene.meshes() {
+                for (free, clear, index, texture) in &mesh.textures {
+                    let address = if *free {
+                        let quad = if *clear {
+                            &mesh.free_clear[*index]
+                        } else {
+                            &mesh.free_opaque[*index]
+                        };
+                        quad as *const FreeQuad as usize
                     } else {
-                        &mesh.free_opaque[*index]
+                        let quad = if *clear {
+                            &mesh.clear[*index]
+                        } else {
+                            &mesh.opaque[*index]
+                        };
+                        quad as *const Quad as usize
                     };
-                    quad as *const FreeQuad as usize
-                } else {
-                    let quad = if *clear {
-                        &mesh.clear[*index]
-                    } else {
-                        &mesh.opaque[*index]
-                    };
-                    quad as *const Quad as usize
-                };
-                texture_by_address.insert(address, texture);
+                    texture_by_address.insert(address, texture);
+                }
             }
+            let textures: Vec<_> = self
+                .scene
+                .quads(opts.region)
+                .map(|q| {
+                    texture_by_address
+                        .get(&(q as *const Quad as usize))
+                        .cloned()
+                        .cloned()
+                })
+                .chain(self.scene.free_quads(opts.region).map(|q| {
+                    texture_by_address
+                        .get(&(q as *const FreeQuad as usize))
+                        .cloned()
+                        .cloned()
+                }))
+                .collect();
+            let geometry: Vec<FreeQuad> = self
+                .scene
+                .quads(opts.region)
+                .map(FreeQuad::from)
+                .chain(self.scene.free_quads(opts.region).copied())
+                .collect();
+            self.geometry = geometry;
+            self.textures = textures;
+            self.geometry_key = Some(key);
         }
-        let textures: Vec<_> = self
-            .scene
-            .quads(opts.region)
-            .map(|q| {
-                texture_by_address
-                    .get(&(q as *const Quad as usize))
-                    .copied()
-            })
-            .chain(self.scene.free_quads(opts.region).map(|q| {
-                texture_by_address
-                    .get(&(q as *const FreeQuad as usize))
-                    .copied()
-            }))
-            .collect();
-        let geometry: Vec<FreeQuad> = self
-            .scene
-            .quads(opts.region)
-            .map(FreeQuad::from)
-            .chain(self.scene.free_quads(opts.region).copied())
-            .collect();
-        let quads: Vec<&FreeQuad> = geometry.iter().collect();
+        let quads: Vec<&FreeQuad> = self.geometry.iter().collect();
+        let textures: Vec<_> = self.textures.iter().map(Option::as_ref).collect();
         if quads.is_empty() {
             return Err(RenderError::Empty);
         }
+        let geometry_time = started.elapsed();
+        let started = std::time::Instant::now();
         let (mut image, used) = match opts.backend {
             Backend::Cpu => (
                 raster::render_cpu(&quads, &textures, &cam, opts.background, opts.ssaa),
@@ -230,6 +248,12 @@ impl Renderer {
                 }
             }
         };
+        if profile {
+            eprintln!(
+                "render profile: mesh={meshing:?}, geometry={geometry_time:?}, gpu_or_cpu={:?}",
+                started.elapsed()
+            );
+        }
         if opts.grid {
             let top = matches!(opts.view, View::Top);
             overlay::grid(&mut image, &cam, &bounds, bounds.min.y as f32, top);
