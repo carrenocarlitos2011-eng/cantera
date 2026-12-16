@@ -231,6 +231,13 @@ struct Grid {
     cells: Vec<BlockId>,
 }
 
+#[derive(Clone, Copy)]
+struct MeshBlock {
+    look: Look,
+    fluid: Option<(Fluid, u8)>,
+    is_water_or_lava: bool,
+}
+
 impl Grid {
     fn at(&self, x: usize, y: usize, z: usize) -> BlockId {
         self.cells[x + z * self.n + y * self.n * self.n]
@@ -386,8 +393,26 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
     let n = grid.n;
     let step = 1i32 << lod;
     let origin = key * 16;
-    let mut looks: FxHashMap<BlockId, Look> = FxHashMap::default();
-    let mut look_of = |b: BlockId| *looks.entry(b).or_insert_with(|| look(b));
+    let mut blocks = FxHashMap::default();
+    let mut block_of = |id: BlockId| {
+        *blocks.entry(id).or_insert_with(|| {
+            let mut block = MeshBlock {
+                look: look(id),
+                fluid: None,
+                is_water_or_lava: false,
+            };
+            if lod == 0 && id != BlockId::AIR {
+                let name = id.name();
+                block.fluid = fluid_of(&name);
+                block.is_water_or_lava = block.fluid.is_some()
+                    && matches!(
+                        cantera_core::blockstate::base_id(&name).trim_start_matches("minecraft:"),
+                        "water" | "lava"
+                    );
+            }
+            block
+        })
+    };
     let catalog = cantera_core::catalog::active();
     let baked = if lod == 0 { catalog.baked() } else { None };
     let default_models = std::cell::RefCell::new(FxHashMap::default());
@@ -436,22 +461,6 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
             })
             .clone()
     };
-    let mut fluid_types = FxHashMap::default();
-    let mut fluid_only = FxHashMap::default();
-    for &id in &grid.cells {
-        if fluid_types.contains_key(&id) {
-            continue;
-        }
-        let name = id.name();
-        fluid_types.insert(id, fluid_of(&name));
-        fluid_only.insert(
-            id,
-            matches!(
-                cantera_core::blockstate::base_id(&name).trim_start_matches("minecraft:"),
-                "water" | "lava"
-            ),
-        );
-    }
     let mut pending = Vec::new();
     let mut textured_water = Vec::new();
     let mut untextured_fluid: FxHashMap<BlockId, Vec<FreeQuad>> = FxHashMap::default();
@@ -492,10 +501,13 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                     c[u] = a;
                     c[v] = b;
                     let here = grid.at(c[0], c[1], c[2]);
-                    let lh = look_of(here);
-                    if lh.invisible
-                        || (lod == 0 && fluid_only[&here])
-                        || !is_cube_cached(&mut shapes, here)
+                    if here == BlockId::AIR {
+                        mask[a + b * n] = None;
+                        continue;
+                    }
+                    let block = block_of(here);
+                    let lh = block.look;
+                    if lh.invisible || block.is_water_or_lava || !is_cube_cached(&mut shapes, here)
                     {
                         mask[a + b * n] = None;
                         continue;
@@ -512,7 +524,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                     } else {
                         outside(face, a, b)
                     };
-                    let ln = look_of(next);
+                    let ln = block_of(next).look;
                     let next_cube = if let Some(cache) = baked {
                         !ln.invisible && occlusion_model(cache, next).occludes[face ^ 1]
                     } else {
@@ -568,7 +580,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     .map(|q| q.layer)
                             })
                             .unwrap_or_else(|| {
-                                if look_of(id).alpha < 255 {
+                                if block_of(id).look.alpha < 255 {
                                     RenderLayer::Translucent
                                 } else {
                                     RenderLayer::Solid
@@ -583,7 +595,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     .find(|q| q.cull.is_some_and(|f| f.index() == face))
                                     .and_then(|q| cache.texture_color(&q.texture))
                             })
-                            .unwrap_or_else(|| rgba(&look_of(id))),
+                            .unwrap_or_else(|| rgba(&block_of(id).look)),
                     };
                     if let Some(cache) = baked {
                         let model = cache.get(&id.name(), 0);
@@ -668,11 +680,15 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
             for z in 0..n {
                 for x in 0..n {
                     let here = grid.at(x, y, z);
-                    let lh = look_of(here);
+                    if here == BlockId::AIR {
+                        continue;
+                    }
+                    let block = block_of(here);
+                    let lh = block.look;
                     let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
-                    if let Some((fluid, level)) = fluid_types.get(&here).copied().flatten() {
+                    if let Some((fluid, level)) = block.fluid {
                         // The common case is an interior cell of a uniform fluid.
-                        if fluid_only[&here]
+                        if block.is_water_or_lava
                             && [
                                 IVec3::X,
                                 IVec3::NEG_X,
@@ -725,14 +741,15 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                 ))
                             })
                         }) {
-                            let fallback = look_of(
+                            let fallback = block_of(
                                 BlockId::parse(if fluid == Fluid::Water {
                                     "water"
                                 } else {
                                     "lava"
                                 })
                                 .unwrap(),
-                            );
+                            )
+                            .look;
                             let color = baked
                                 .and_then(|cache| cache.texture_color(&q.texture))
                                 .unwrap_or_else(|| rgba(&fallback));
