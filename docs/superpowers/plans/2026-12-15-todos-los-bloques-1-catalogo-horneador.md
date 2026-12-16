@@ -1,7 +1,7 @@
 # Todos los bloques — Sub-plan 1: catálogo + horneador de modelos + render
 
 > **Para quien ejecute:** cada tarea la implementa **Codex CLI** con el modelo
-> indicado (`codex exec -m gpt-6-luna …` o `codex exec -m gpt-6-terra …`,
+> indicado (`codex exec -m gpt-6-luna …` o `codex exec -m gpt-6.1-terra …`,
 > siempre con `-m` explícito, desde la raíz del repo, con este plan y el spec
 > en el prompt). **No hay agentes revisores:** la garantía son las pruebas de
 > cada tarea. Claude revisa el diff por encima, corre las pruebas y hace un
@@ -317,7 +317,7 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
 ## Comando de ejecución por tarea (referencia)
 
 ```sh
-codex exec -m gpt-6-terra -s workspace-write \
+codex exec -m gpt-6.1-terra -s workspace-write \
   "Implementa SOLO la Tarea N de docs/superpowers/plans/2026-12-15-todos-los-bloques-1-catalogo-horneador.md \
    (lee también docs/superpowers/specs/2026-12-15-todos-los-bloques-design.md). TDD: primero las pruebas, \
    comprueba que fallan, implementa, deja fmt/clippy/test en verde. No hagas commit."
