@@ -310,6 +310,7 @@ mod tests {
             n: 4,
             nsum: [s(n[0]), s(n[1]), s(n[2])],
             sub,
+            ..Default::default()
         }
     }
 

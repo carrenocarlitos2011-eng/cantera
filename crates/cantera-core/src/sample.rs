@@ -15,6 +15,8 @@ const GLASS_MIN_ALPHA: f32 = 0.1;
 /// Fixed-point scale of the summed normals, so sums do not depend on the
 /// order threads add them in.
 const NORMAL_ONE: f32 = (1 << 20) as f32;
+/// Linear RGB fixed point scale for deterministic face bucket sums.
+const COLOR_ONE: f32 = (1 << 8) as f32;
 /// Triangles between cancellation polls.
 const CANCEL_EVERY: usize = 4096;
 
@@ -28,11 +30,25 @@ pub struct CellColor {
     pub nsum: [i64; 3],
     /// Which of the 8 half-cells (bit `x | y << 1 | z << 2`) hold a sample.
     pub sub: u8,
+    /// Per-face fixed point RGB sums. Samples are quantized before summing,
+    /// making parallel reductions deterministic.
+    pub face_sum: [[u32; 3]; 6],
+    pub face_n: [u32; 6],
 }
 
 impl CellColor {
     pub fn mean(&self) -> Vec3 {
         self.sum / self.n.max(1) as f32
+    }
+
+    /// Mean linear RGB for one face bucket, or `None` when it has no samples.
+    pub fn face_mean(&self, face: usize) -> Option<Vec3> {
+        let n = *self.face_n.get(face)?;
+        if n == 0 {
+            return None;
+        }
+        let s = self.face_sum[face];
+        Some(Vec3::new(s[0] as f32, s[1] as f32, s[2] as f32) / (n as f32 * COLOR_ONE))
     }
 
     /// The mean surface normal (unit length), or zero when the samples
@@ -68,6 +84,11 @@ impl CellColor {
         for k in 0..3 {
             self.nsum[k] += (normal[k] * NORMAL_ONE).round() as i64;
         }
+        let axis = dominant_face(normal);
+        for k in 0..3 {
+            self.face_sum[axis][k] += (rgb[k].clamp(0.0, 1.0) * COLOR_ONE).round() as u32;
+        }
+        self.face_n[axis] += 1;
         let f = p - cell.as_vec3();
         self.sub |=
             1 << (u32::from(f.x >= 0.5) | u32::from(f.y >= 0.5) << 1 | u32::from(f.z >= 0.5) << 2);
@@ -79,8 +100,53 @@ impl CellColor {
         for k in 0..3 {
             self.nsum[k] += o.nsum[k];
         }
+        for face in 0..6 {
+            for k in 0..3 {
+                self.face_sum[face][k] += o.face_sum[face][k];
+            }
+            self.face_n[face] += o.face_n[face];
+        }
         self.sub |= o.sub;
     }
+}
+
+fn dominant_face(normal: Vec3) -> usize {
+    let a = normal.abs();
+    if a.y >= a.x && a.y >= a.z {
+        if normal.y < 0.0 {
+            0
+        } else {
+            1
+        }
+    } else if a.z >= a.x {
+        if normal.z < 0.0 {
+            2
+        } else {
+            3
+        }
+    } else if normal.x < 0.0 {
+        4
+    } else {
+        5
+    }
+}
+
+/// Whether each face (Down, Up, North, South, West, East) has no occupied
+/// neighbour in the surface map.
+pub fn exposed(cell: UVec3, surface: &SurfaceMap) -> [bool; 6] {
+    let p = cell.as_ivec3();
+    [
+        glam::IVec3::NEG_Y,
+        glam::IVec3::Y,
+        glam::IVec3::NEG_Z,
+        glam::IVec3::Z,
+        glam::IVec3::NEG_X,
+        glam::IVec3::X,
+    ]
+    .map(|d| {
+        let n = p + d;
+        !n.cmpge(glam::IVec3::ZERO).all() || !surface.contains_key(&n.as_uvec3())
+    })
 }
 
 /// What sampling a model leaves: the opaque surface, and the cells only
@@ -219,6 +285,92 @@ mod tests {
     use glam::Vec2;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn cube_mesh_fills_six_buckets() {
+        let mut mesh = unit_cube_mesh(false);
+        let dims = normalize(&mut mesh, Up::Y, SizeSpec::Size(4)).unwrap();
+        let map = sample_surface(&mesh, dims);
+        let buckets: [u32; 6] =
+            std::array::from_fn(|face| map.values().map(|cell| cell.face_n[face]).sum());
+        assert!(buckets.iter().all(|&n| n > 0), "{buckets:?}");
+        assert!(map.values().all(|cell| {
+            cell.face_sum
+                .iter()
+                .zip(cell.face_n)
+                .all(|(sum, n)| n != 0 || *sum == [0; 3])
+        }));
+    }
+
+    #[test]
+    fn plane_fills_one_bucket() {
+        let mesh = Mesh {
+            positions: vec![Vec3::ZERO, Vec3::X * 3.0, Vec3::new(0.0, 0.0, 3.0)],
+            uvs: None,
+            colors: None,
+            triangles: vec![[0, 1, 2]],
+            tri_material: vec![0],
+            materials: vec![Material {
+                base_color: [1.0; 4],
+                texture: None,
+            }],
+        };
+        let map = sample_surface(&mesh, UVec3::splat(4));
+        assert!(map
+            .values()
+            .any(|c| c.face_n.iter().filter(|&&n| n > 0).count() == 1));
+    }
+
+    #[test]
+    fn exposed_faces_of_corner_cell() {
+        let at = UVec3::new(2, 2, 2);
+        let mut surface = SurfaceMap::new();
+        surface.insert(at, CellColor::default());
+        surface.insert(at + UVec3::X, CellColor::default());
+        let faces = exposed(at, &surface);
+        assert_eq!(faces, [true, true, true, true, true, false]);
+    }
+
+    #[test]
+    fn memory_growth_bounded() {
+        // i64 normal sums plus six u32 RGB buckets and counts need 144 bytes;
+        // 160 keeps this bound explicit while allowing safe 100k-sample cells.
+        assert!(std::mem::size_of::<CellColor>() <= 160);
+    }
+
+    #[test]
+    fn large_cell_keeps_normal_and_face_mean() {
+        let mut cell = CellColor::default();
+        for _ in 0..100_000 {
+            cell.add(Vec3::new(0.25, 0.5, 0.75), Vec3::ZERO, UVec3::ZERO, Vec3::Y);
+        }
+        assert!(cell.normal().abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(cell
+            .face_mean(1)
+            .unwrap()
+            .abs_diff_eq(Vec3::new(0.25, 0.5, 0.75), 1e-6));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn bucket_sums_order_independent(samples in proptest::collection::vec(
+            (proptest::array::uniform3(0.0f32..=1.0), proptest::array::uniform3(-1.0f32..=1.0)), 1..100
+        )) {
+            let at = UVec3::ZERO;
+            let mut forward = CellColor::default();
+            let mut reverse = CellColor::default();
+            for (rgb, normal) in &samples {
+                let rgb = Vec3::from_array(*rgb);
+                let normal = Vec3::from_array(*normal).normalize_or_zero();
+                forward.add(rgb, Vec3::ZERO, at, normal);
+            }
+            for (rgb, normal) in samples.iter().rev() {
+                reverse.add(Vec3::from_array(*rgb), Vec3::ZERO, at, Vec3::from_array(*normal).normalize_or_zero());
+            }
+            proptest::prop_assert_eq!(forward.face_sum, reverse.face_sum);
+            proptest::prop_assert_eq!(forward.face_n, reverse.face_n);
+        }
+    }
 
     /// Asks to cancel on every poll, counting the polls.
     struct CancelNow(AtomicUsize);
