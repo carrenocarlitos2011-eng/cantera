@@ -3,7 +3,7 @@ use crate::error::{CanteraError, Result};
 use crate::fill::interior_cells;
 use crate::matching::Matcher;
 use crate::report::{Report, Stage, Warning};
-use crate::sample::SurfaceMap;
+use crate::sample::{exposed, SurfaceMap};
 use glam::UVec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -165,12 +165,24 @@ pub fn build_grid(
         let block = match (&force, matcher.as_mut()) {
             (Some(id), _) => names.get(id),
             (None, Some(m)) => {
-                let idx = if opts.dither {
-                    m.nearest_dithered(color.mean(), *cell)
+                if opts.dither {
+                    let idx = m.nearest_dithered(color.mean(), *cell);
+                    names.get(&palette.blocks[idx].id)
+                } else if m.has_face_colors() {
+                    let visible = exposed(*cell, surface);
+                    let faces =
+                        std::array::from_fn(|i| if visible[i] { color.face_mean(i) } else { None });
+                    if faces.iter().all(Option::is_none) {
+                        let idx = m.nearest(color.mean());
+                        names.get(&palette.blocks[idx].id)
+                    } else {
+                        let (idx, orientation) = m.nearest_faces(&faces);
+                        names.get(&orientation.state(&palette.blocks[idx].id))
+                    }
                 } else {
-                    m.nearest(color.mean())
-                };
-                names.get(&palette.blocks[idx].id)
+                    let idx = m.nearest(color.mean());
+                    names.get(&palette.blocks[idx].id)
+                }
             }
             (None, None) => unreachable!("matcher exists whenever no block is forced"),
         };
@@ -295,6 +307,47 @@ mod tests {
             build(false, &o, &CancelNow),
             Err(CanteraError::Cancelled)
         ));
+    }
+
+    #[test]
+    fn dithered_path_unchanged() {
+        let (dims, surface) = red_cube(false);
+        let t = table();
+        let plain = wool_palette(&t);
+        let mut with_faces = wool_palette(&t);
+        with_faces.blocks[0].faces = Some([[0; 3], [255; 3], [0; 3], [0; 3], [0; 3], [0; 3]]);
+        let mut options = opts(FillMode::Hollow, None, None);
+        options.dither = true;
+        assert_eq!(
+            build_grid(dims, &surface, &plain, &t, &options, &NoReport).unwrap(),
+            build_grid(dims, &surface, &with_faces, &t, &options, &NoReport).unwrap()
+        );
+    }
+
+    #[test]
+    fn grid_writes_selected_orientation() {
+        let mut p = wool_palette(&table());
+        p.blocks[0].id = "minecraft:oak_log".into();
+        p.blocks[0].rgb = [120; 3];
+        p.blocks[0].faces = Some([[220; 3], [220; 3], [50; 3], [50; 3], [50; 3], [50; 3]]);
+        let mut c = crate::sample::CellColor {
+            sum: glam::Vec3::splat(0.3),
+            n: 1,
+            ..Default::default()
+        };
+        c.face_n[5] = 1;
+        c.face_sum[5] = [183; 3];
+        let surface = SurfaceMap::from([(UVec3::ZERO, c)]);
+        let grid = build_grid(
+            UVec3::ONE,
+            &surface,
+            &p,
+            &table(),
+            &opts(FillMode::Hollow, None, None),
+            &NoReport,
+        )
+        .unwrap();
+        assert_eq!(grid.palette[1], "minecraft:oak_log[axis=x]");
     }
 
     #[test]

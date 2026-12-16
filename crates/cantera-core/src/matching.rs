@@ -1,4 +1,39 @@
 use crate::blocks::Palette;
+use crate::slopes::Facing;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation {
+    None,
+    Axis(Axis),
+    Facing(Facing),
+}
+
+impl Orientation {
+    pub fn state(self, id: &str) -> String {
+        let prop = match self {
+            Self::None => return id.to_string(),
+            Self::Axis(a) => match a {
+                Axis::X => "axis=x",
+                Axis::Y => "axis=y",
+                Axis::Z => "axis=z",
+            },
+            Self::Facing(f) => match f {
+                Facing::North => "facing=north",
+                Facing::South => "facing=south",
+                Facing::West => "facing=west",
+                Facing::East => "facing=east",
+            },
+        };
+        format!("{id}[{prop}]")
+    }
+}
+
 use crate::color::{linear_to_oklab, linear_to_srgb8, srgb8_to_linear};
 use glam::{UVec3, Vec3};
 use std::collections::HashMap;
@@ -27,6 +62,9 @@ fn bayer3d(cell: UVec3) -> f32 {
 pub struct Matcher {
     palette_lab: Vec<Vec3>,
     cache: HashMap<u32, usize>,
+    face_lab: Vec<[Vec3; 6]>,
+    orientations: Vec<Vec<Orientation>>,
+    has_distinct_faces: bool,
 }
 
 impl Matcher {
@@ -38,8 +76,52 @@ impl Matcher {
             .iter()
             .map(|b| linear_to_oklab(srgb_to_linear(b.rgb)))
             .collect();
+        let catalog = crate::catalog::active();
+        let mut has_distinct_faces = false;
+        let face_lab = palette
+            .blocks
+            .iter()
+            .map(|b| {
+                let faces = b.faces.unwrap_or([b.rgb; 6]);
+                has_distinct_faces |= faces.iter().any(|c| *c != faces[0]);
+                faces.map(|c| linear_to_oklab(srgb_to_linear(c)))
+            })
+            .collect();
+        let orientations = palette
+            .blocks
+            .iter()
+            .map(|b| {
+                let Some(info) = catalog.get(&b.id) else {
+                    return vec![Orientation::None];
+                };
+                let props = &info.info.properties;
+                if let Some(values) = props.get("axis") {
+                    [("y", Axis::Y), ("x", Axis::X), ("z", Axis::Z)]
+                        .into_iter()
+                        .filter(|(s, _)| values.iter().any(|v| v == s))
+                        .map(|(_, a)| Orientation::Axis(a))
+                        .collect()
+                } else if let Some(values) = props.get("facing") {
+                    [
+                        ("north", Facing::North),
+                        ("east", Facing::East),
+                        ("south", Facing::South),
+                        ("west", Facing::West),
+                    ]
+                    .into_iter()
+                    .filter(|(s, _)| values.iter().any(|v| v == s))
+                    .map(|(_, f)| Orientation::Facing(f))
+                    .collect()
+                } else {
+                    vec![Orientation::None]
+                }
+            })
+            .collect();
         Matcher {
             palette_lab,
+            face_lab,
+            orientations,
+            has_distinct_faces,
             cache: HashMap::new(),
         }
     }
@@ -67,6 +149,57 @@ impl Matcher {
         }
         self.cache.insert(key, best.0);
         best.0
+    }
+
+    pub fn has_face_colors(&self) -> bool {
+        self.has_distinct_faces
+    }
+
+    /// Match the exposed, sampled faces against up to eight mean-color candidates.
+    pub fn nearest_faces(&mut self, faces: &[Option<Vec3>; 6]) -> (usize, Orientation) {
+        let colors: Vec<Vec3> = faces.iter().flatten().copied().collect();
+        if colors.is_empty() {
+            return (self.nearest(Vec3::ZERO), Orientation::None);
+        }
+        let mean = colors.iter().copied().sum::<Vec3>() / colors.len() as f32;
+        if !self.has_distinct_faces {
+            return (self.nearest(mean), Orientation::None);
+        }
+        let lab = linear_to_oklab(mean);
+        let labs = faces.map(|c| c.map(linear_to_oklab));
+        let mut top: Vec<(usize, f32)> = self
+            .palette_lab
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, p.distance_squared(lab)))
+            .collect();
+        top.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        let mut best = (0, Orientation::None, f32::INFINITY);
+        for &(i, _) in top.iter().take(8) {
+            for &orientation in &self.orientations[i] {
+                let map = match orientation {
+                    Orientation::None
+                    | Orientation::Axis(Axis::Y)
+                    | Orientation::Facing(Facing::North) => [0, 1, 2, 3, 4, 5],
+                    Orientation::Axis(Axis::X) => [4, 5, 2, 3, 0, 1],
+                    Orientation::Axis(Axis::Z) => [2, 3, 0, 1, 4, 5],
+                    Orientation::Facing(Facing::East) => [0, 1, 4, 5, 3, 2],
+                    Orientation::Facing(Facing::South) => [0, 1, 3, 2, 5, 4],
+                    Orientation::Facing(Facing::West) => [0, 1, 5, 4, 2, 3],
+                };
+                let error: f32 = labs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(face, c)| {
+                        c.map(|c| c.distance_squared(self.face_lab[i][map[face]]))
+                    })
+                    .sum();
+                if error < best.2 || (error == best.2 && i < best.0) {
+                    best = (i, orientation, error);
+                }
+            }
+        }
+        (best.0, best.1)
     }
 
     /// Nearest palette block with deterministic 3D ordered dithering in OKLab
@@ -116,6 +249,71 @@ mod tests {
                     added: "1.20".into(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn log_axis_chosen_from_top_vs_side() {
+        let mut p = palette(&[[120, 120, 120], [90, 90, 90]]);
+        p.blocks[0].id = "minecraft:oak_log".into();
+        p.blocks[0].faces = Some([[220; 3], [220; 3], [50; 3], [50; 3], [50; 3], [50; 3]]);
+        let mut m = Matcher::new(&p);
+        let mut f = [Some(srgb_to_linear([50; 3])); 6];
+        f[0] = Some(srgb_to_linear([220; 3]));
+        f[1] = f[0];
+        assert_eq!(m.nearest_faces(&f), (0, Orientation::Axis(Axis::Y)));
+        f = [Some(srgb_to_linear([50; 3])); 6];
+        f[4] = Some(srgb_to_linear([220; 3]));
+        f[5] = f[4];
+        assert_eq!(m.nearest_faces(&f), (0, Orientation::Axis(Axis::X)));
+    }
+
+    #[test]
+    fn pumpkin_facing_follows_face() {
+        let mut p = palette(&[[120; 3]]);
+        p.blocks[0].id = "minecraft:carved_pumpkin".into();
+        p.blocks[0].faces = Some([[50; 3], [50; 3], [220; 3], [50; 3], [50; 3], [50; 3]]);
+        let mut f = [None; 6];
+        f[5] = Some(srgb_to_linear([220; 3]));
+        assert_eq!(
+            Matcher::new(&p).nearest_faces(&f),
+            (0, Orientation::Facing(Facing::East))
+        );
+    }
+
+    #[test]
+    fn single_exposed_face_ignores_hidden() {
+        let mut p = palette(&[[120; 3], [100; 3]]);
+        p.blocks[0].faces = Some([[0; 3], [0; 3], [200; 3], [0; 3], [0; 3], [0; 3]]);
+        let mut f = [None; 6];
+        f[2] = Some(srgb_to_linear([200; 3]));
+        assert_eq!(Matcher::new(&p).nearest_faces(&f).0, 0);
+    }
+
+    #[test]
+    fn uniform_faces_same_as_nearest() {
+        let mut p = palette(&[[20; 3], [200; 3]]);
+        for b in &mut p.blocks {
+            b.faces = Some([b.rgb; 6]);
+        }
+        let c = srgb_to_linear([100; 3]);
+        let mut m = Matcher::new(&p);
+        assert_eq!(m.nearest_faces(&[Some(c); 6]).0, m.nearest(c));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn prefilter_top8_keeps_optimum(colors in proptest::collection::vec(proptest::array::uniform3(proptest::num::u8::ANY), 1..=8), sample in proptest::array::uniform3(proptest::num::u8::ANY)) {
+            let mut p = palette(&colors);
+            for b in &mut p.blocks { b.faces = Some([b.rgb; 6]); }
+            let c = srgb_to_linear(sample);
+            let mut m = Matcher::new(&p);
+            let actual = m.nearest_faces(&[Some(c); 6]).0;
+            let lab = linear_to_oklab(srgb_to_linear(sample));
+            let optimum = p.blocks.iter().enumerate().min_by(|(ia,a),(ib,b)| {
+                linear_to_oklab(srgb_to_linear(a.rgb)).distance_squared(lab).total_cmp(&linear_to_oklab(srgb_to_linear(b.rgb)).distance_squared(lab)).then(ia.cmp(ib))
+            }).unwrap().0;
+            proptest::prop_assert_eq!(actual, optimum);
         }
     }
 
