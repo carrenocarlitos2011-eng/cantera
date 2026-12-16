@@ -40,6 +40,7 @@ use crate::view::atlas::{
     block_keys, block_tiles, flat_tile, model_keys, model_tiles, Atlas, Sprites,
 };
 use crate::view::camera::OrbitCamera;
+use crate::view::mesher::Voxels;
 use crate::view::mesher::{
     block_models, dirty_chunks, lod_level, mesh_all, mesh_chunk_lod, mesh_keys, remesh_is_big,
     Quad, Shaped, SIDE,
@@ -841,6 +842,7 @@ impl CanteraApp {
             if m.gen == self.mesh_gen {
                 self.meshing = false;
                 self.chunks = m.chunks;
+                self.rebuild_atlas(ctx);
                 self.chunk_lod.clear();
                 self.lod_cache.clear();
                 self.lod_pending.clear();
@@ -884,7 +886,14 @@ impl CanteraApp {
         let Some(world) = &self.project.world else {
             return;
         };
-        let shaped = Shaped::new(world);
+        let shaped = Shaped::with_version(
+            world,
+            self.project
+                .mc
+                .map_or(cantera_core::version::latest().data_version, |v| {
+                    v.data_version
+                }),
+        );
         for (chunk, quads) in mesh_keys(&shaped, dirty) {
             self.lod_cache.remove(&(chunk, 2));
             self.lod_cache.remove(&(chunk, 4));
@@ -897,7 +906,9 @@ impl CanteraApp {
                 self.chunks.insert(chunk, quads);
             }
         }
-        self.upload_chunks(dirty.iter().copied());
+        let ctx = self.ctx.clone();
+        self.rebuild_atlas(&ctx);
+        self.upload_all();
     }
 
     /// What an agent builds through the live link lands in the window, and
@@ -1365,6 +1376,61 @@ impl CanteraApp {
             return;
         };
         let mut tiles = vec![flat_tile(GRAY)];
+        // Entity textures are generated while meshing; add those models before
+        // rebuilding the atlas so every position has its own texture slot.
+        if let Some(world) = &self.project.world {
+            let dv = self
+                .project
+                .mc
+                .map_or(cantera_core::version::latest().data_version, |v| {
+                    v.data_version
+                });
+            let shaped = Shaped::with_version(world, dv);
+            let catalog = cantera_core::catalog::active();
+            let mut visited = std::collections::HashSet::new();
+            let mut library = cantera_core::TextureLibrary::open(&self.jars, &self.packs).ok();
+            for quad in self.chunks.values().flatten() {
+                if let Quad::Free { cell, block, .. } = *quad {
+                    if !visited.insert(cell) {
+                        continue;
+                    }
+                    if let Some(model) = shaped.model_at(block, cell) {
+                        if let Some(cache) = catalog.baked() {
+                            for q in &model.quads {
+                                if let Some(image) = cache.dynamic().get(&q.texture) {
+                                    let tex = cantera_core::mesh::Texture {
+                                        width: image.width(),
+                                        height: image.height(),
+                                        rgba: image.pixels().map(|p| p.0).collect(),
+                                    };
+                                    self.sprites.insert(
+                                        q.texture.clone(),
+                                        Arc::new(cantera_core::FaceTexture {
+                                            key: q.texture.to_string(),
+                                            image: tex,
+                                        }),
+                                    );
+                                } else if !self.sprites.contains_key(&q.texture) {
+                                    if let Some(sprite) = crate::jobs::entity_texture(
+                                        &self.jars,
+                                        &self.packs,
+                                        &q.texture,
+                                    )
+                                    .or_else(|| {
+                                        library.as_mut().and_then(|lib| lib.texture(&q.texture))
+                                    }) {
+                                        self.sprites.insert(q.texture.clone(), sprite);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(id) = cantera_world::BlockId::from_index(block) {
+                            tiles.extend(model_tiles(&id.name(), &model, &self.sprites));
+                        }
+                    }
+                }
+            }
+        }
         let names = interned_names();
         for (name, model) in names.iter().zip(block_models()) {
             if let Some(m) = model {
@@ -1457,8 +1523,14 @@ impl CanteraApp {
         let gen = self.mesh_gen;
         let tx = self.mesh_tx.clone();
         let ctx = self.ctx.clone();
+        let dv = self
+            .project
+            .mc
+            .map_or(cantera_core::version::latest().data_version, |v| {
+                v.data_version
+            });
         std::thread::spawn(move || {
-            let chunks = mesh_all(&Shaped::new(&grid));
+            let chunks = mesh_all(&Shaped::with_version(&grid, dv));
             let _ = tx.send(Meshed { gen, chunks });
             ctx.request_repaint();
         });
@@ -1495,15 +1567,50 @@ impl CanteraApp {
             }
             Quad::Free { cell, block, quad } => {
                 let (b, k) = (block as usize, quad as usize);
-                let model = self.models.get(b).and_then(Option::as_ref);
-                match model.and_then(|m| m.quads.get(k)) {
+                let dv = self
+                    .project
+                    .mc
+                    .map_or(cantera_core::version::latest().data_version, |v| {
+                        v.data_version
+                    });
+                let model = self
+                    .project
+                    .world
+                    .as_ref()
+                    .and_then(|world| world.entity(cell))
+                    .and_then(|nbt| {
+                        let id = cantera_world::BlockId::from_index(block)?;
+                        let name = id.name();
+                        cantera_core::entity_model::entity_kind(&name)?;
+                        let catalog = cantera_core::catalog::active();
+                        catalog.baked().map(|cache| {
+                            cache.get_entity(
+                                &name,
+                                &cantera_core::entity_model::EntityData::from_nbt(nbt, dv),
+                            )
+                        })
+                    })
+                    .or_else(|| self.models.get(b).cloned().flatten());
+                match model.as_ref().and_then(|m| m.quads.get(k)) {
                     Some(baked) => {
-                        let uv = self
-                            .free_uvs
+                        let default_texture = self
+                            .models
                             .get(b)
-                            .and_then(|u| u.get(k))
-                            .copied()
-                            .unwrap_or([0.0; 4]);
+                            .and_then(Option::as_ref)
+                            .and_then(|m| m.quads.get(k))
+                            .map(|q| &q.texture);
+                        let default_uv = || self.free_uvs.get(b).and_then(|u| u.get(k)).copied();
+                        let sprite_uv = || {
+                            self.sprites.get(&baked.texture).and_then(|sprite| {
+                                self.atlas.as_ref().and_then(|a| a.uv(&sprite.key))
+                            })
+                        };
+                        let uv = if default_texture == Some(&baked.texture) {
+                            default_uv().or_else(sprite_uv)
+                        } else {
+                            sprite_uv().or_else(default_uv)
+                        }
+                        .unwrap_or([0.0; 4]);
                         model_vertices(cell, block, baked, uv)
                     }
                     // Meshed against models that changed since: a remesh
@@ -2469,7 +2576,14 @@ impl CanteraApp {
         let Some(grid) = &self.project.world else {
             return;
         };
-        let shaped = Shaped::new(grid);
+        let shaped = Shaped::with_version(
+            grid,
+            self.project
+                .mc
+                .map_or(cantera_core::version::latest().data_version, |v| {
+                    v.data_version
+                }),
+        );
         let dirty = dirty_chunks(cells.iter().copied());
         for (chunk, quads) in mesh_keys(&shaped, &dirty) {
             self.lod_cache.remove(&(chunk, 2));
@@ -2483,7 +2597,9 @@ impl CanteraApp {
                 self.chunks.insert(chunk, quads);
             }
         }
-        self.upload_chunks(dirty.iter().copied());
+        let ctx = self.ctx.clone();
+        self.rebuild_atlas(&ctx);
+        self.upload_all();
         if let (Some(sess), Some(world)) = (&mut self.script_session, &self.project.world) {
             if let Err(e) = sess.save_edits(world) {
                 sess.push_log(format!("failed to save edits: {e}"), true);

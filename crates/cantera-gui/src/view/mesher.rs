@@ -54,6 +54,10 @@ pub trait Voxels {
     fn model(&self, _block: u32) -> Option<Arc<BakedModel>> {
         None
     }
+    /// A position-specific model, for block entities.
+    fn model_at(&self, block: u32, _pos: IVec3) -> Option<Arc<BakedModel>> {
+        self.model(block)
+    }
 }
 
 /// Blocks are their interned index, so air is 0.
@@ -83,7 +87,16 @@ pub fn block_models() -> Vec<Option<Arc<BakedModel>>> {
     let ids = (0..).map_while(BlockId::from_index);
     match catalog.baked() {
         Some(cache) => ids
-            .map(|id| (id != BlockId::AIR).then(|| cache.get(&id.name(), 0)))
+            .map(|id| {
+                (id != BlockId::AIR).then(|| {
+                    let name = id.name();
+                    if cantera_core::entity_model::entity_kind(&name).is_some() {
+                        cache.get_entity(&name, &Default::default())
+                    } else {
+                        cache.get(&name, 0)
+                    }
+                })
+            })
             .collect(),
         None => ids.map(|_| None).collect(),
     }
@@ -96,10 +109,15 @@ pub struct Shaped<'a> {
     /// Per interned block index.
     shapes: Vec<Shape>,
     models: Vec<Option<Arc<BakedModel>>>,
+    data_version: i32,
 }
 
 impl<'a> Shaped<'a> {
     pub fn new(world: &'a EditedWorld) -> Self {
+        Self::with_version(world, cantera_core::version::latest().data_version)
+    }
+
+    pub fn with_version(world: &'a EditedWorld, data_version: i32) -> Self {
         let shapes = (0..)
             .map_while(BlockId::from_index)
             .map(|id| shape_of(&id.name()))
@@ -108,6 +126,7 @@ impl<'a> Shaped<'a> {
             world,
             shapes,
             models: block_models(),
+            data_version,
         }
     }
 }
@@ -127,6 +146,29 @@ impl Voxels for Shaped<'_> {
     }
     fn model(&self, block: u32) -> Option<Arc<BakedModel>> {
         self.models.get(block as usize).cloned().flatten()
+    }
+    fn model_at(&self, block: u32, pos: IVec3) -> Option<Arc<BakedModel>> {
+        let default = self.model(block);
+        let Some(nbt) = self.world.entity(pos) else {
+            return default;
+        };
+        let Some(id) = BlockId::from_index(block) else {
+            return default;
+        };
+        let name = id.name();
+        if cantera_core::entity_model::entity_kind(&name).is_none() {
+            return default;
+        }
+        let catalog = cantera_core::catalog::active();
+        catalog
+            .baked()
+            .map(|cache| {
+                cache.get_entity(
+                    &name,
+                    &cantera_core::entity_model::EntityData::from_nbt(nbt, self.data_version),
+                )
+            })
+            .or(default)
     }
 }
 
@@ -353,7 +395,7 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         }
         let local = local_of(i);
         let cell = base + local;
-        if let Some(model) = &this.model {
+        if let Some(model) = v.model_at(block, cell).or(this.model) {
             for (k, q) in model.quads.iter().enumerate() {
                 if q.cull.is_some_and(|f| hidden(local, f.index(), &mut solid)) {
                     continue;
@@ -1109,6 +1151,72 @@ mod tests {
                 .any(|q| q.face == 2 && q.cell.y + i32::from(q.scale) == SIDE),
             "tower silhouette lost: {quads:?}"
         );
+    }
+
+    #[test]
+    fn section_with_sign_meshes_text_quad() {
+        struct SignVoxels {
+            model: Arc<BakedModel>,
+            text: Arc<BakedModel>,
+        }
+        impl Voxels for SignVoxels {
+            fn section_keys(&self) -> Vec<IVec3> {
+                vec![IVec3::ZERO]
+            }
+            fn read_section(&self, key: IVec3, out: &mut [u32; SECTION_CELLS]) -> bool {
+                if key != IVec3::ZERO {
+                    return false;
+                }
+                out.fill(0);
+                out[0] = 1;
+                true
+            }
+            fn block(&self, _: IVec3) -> u32 {
+                0
+            }
+            fn model(&self, _: u32) -> Option<Arc<BakedModel>> {
+                Some(self.model.clone())
+            }
+            fn model_at(&self, _: u32, _: IVec3) -> Option<Arc<BakedModel>> {
+                Some(self.text.clone())
+            }
+        }
+        let cache =
+            cantera_core::model::BakedCache::new(&[], &[], Arc::new(cantera_core::NoReport))
+                .unwrap();
+        let nbt = cantera_world::sign(&["HELLO"], false, "black", false, 4671).unwrap();
+        let text = cache.get_entity(
+            "minecraft:oak_sign[rotation=0]",
+            &cantera_core::entity_model::EntityData::from_nbt(&nbt, 4671),
+        );
+        let model = cache.get_entity("minecraft:oak_sign[rotation=0]", &Default::default());
+        let voxels = SignVoxels { model, text };
+        let quads = super::mesh_chunk(&voxels, IVec3::ZERO);
+        assert!(quads.iter().any(|q| match q {
+            Quad::Free { quad, .. } => voxels.text.quads[*quad as usize]
+                .texture
+                .starts_with("cantera:dyn/"),
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn chest_across_section_border() {
+        let mut world = cantera_world::World::new();
+        world.set(
+            IVec3::new(15, 0, 0),
+            BlockId::parse("chest[facing=north,type=left]").unwrap(),
+        );
+        world.set(
+            IVec3::new(16, 0, 0),
+            BlockId::parse("chest[facing=north,type=right]").unwrap(),
+        );
+        let edited = EditedWorld::new(Arc::new(world));
+        let left = super::mesh_chunk(&edited, IVec3::ZERO);
+        let right = super::mesh_chunk(&edited, IVec3::X);
+        assert!(!left.is_empty() && !right.is_empty());
+        assert!(left.iter().all(|q| q.cell().x == 15));
+        assert!(right.iter().all(|q| q.cell().x == 16));
     }
 
     #[test]

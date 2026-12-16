@@ -1,8 +1,5 @@
-//! Packs block face textures into one RGBA image for the GPU, with mipmaps
-//! so distant blocks do not shimmer. Each texture sits in the middle of a
-//! cell twice its size; the margin repeats the texture (it tiles), so
-//! filtering at a slot's edge never picks up a neighbor, and halving the
-//! cell for each mip level never mixes two textures.
+//! Packs native-size textures into a padded RGBA atlas with mipmaps.
+//! Wrapped margins and aligned rectangles prevent filtering across textures.
 
 use super::shape::tint_of;
 pub use cantera_core::mesh::Texture;
@@ -21,7 +18,7 @@ const FLAT_TILE: u32 = 16;
 
 pub struct Atlas {
     pub side: u32,
-    /// Texture side in pixels (a power of two).
+    /// Mipmap alignment in pixels (a power of two).
     pub tile: u32,
     /// Level 0.
     pub rgba: Vec<u8>,
@@ -53,51 +50,71 @@ fn pow2_floor(n: u32) -> u32 {
     1 << (u32::BITS - 1 - n.max(1).leading_zeros())
 }
 
-/// Width shared by most textures; ties go to the smaller one.
-fn most_common_width(tiles: &[(String, Texture)]) -> u32 {
-    let mut n: HashMap<u32, usize> = HashMap::new();
-    for (_, t) in tiles {
-        *n.entry(t.width).or_default() += 1;
-    }
-    n.into_iter()
-        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-        .map_or(FLAT_TILE, |(w, _)| w.max(1))
-}
-
 impl Atlas {
     pub fn build(tiles: Vec<(String, Texture)>) -> Atlas {
         Atlas::build_with_max(tiles, MAX_SIDE)
     }
 
-    /// One slot per distinct key (first texture wins). Every texture is
-    /// scaled (nearest) to the most common width (rounded down to a power of
-    /// two), halved until the atlas fits `max_side`.
+    /// Pack distinct keys at native size; the first texture for a key wins.
     pub fn build_with_max(tiles: Vec<(String, Texture)>, max_side: u32) -> Atlas {
         let mut seen = std::collections::HashSet::new();
-        let tiles: Vec<(String, Texture)> = tiles
+        let mut tiles: Vec<_> = tiles
             .into_iter()
             .filter(|(k, _)| seen.insert(k.clone()))
             .collect();
-        let n = tiles.len().max(1) as u32;
-        let cols = (n as f64).sqrt().ceil() as u32;
-        let mut tile = pow2_floor(most_common_width(&tiles));
-        while cols * tile * 2 > max_side && tile > 1 {
-            tile /= 2;
-        }
-        let cell = tile * 2;
-        let margin = tile / 2;
-        let side = (cols * cell).next_power_of_two();
+        assert!(
+            tiles.iter().all(|(_, t)| t.width > 0 && t.height > 0),
+            "empty atlas texture"
+        );
+        let tile = tiles
+            .iter()
+            .map(|(_, t)| pow2_floor(t.width.min(t.height)))
+            .max()
+            .unwrap_or(FLAT_TILE)
+            .min(FLAT_TILE);
+        let margin = (tile / 2).max(1);
+        let align = |n: u32| n.div_ceil(tile) * tile;
+        tiles.sort_by_key(|(_, t)| std::cmp::Reverse(align(t.height + 2 * margin)));
+        let limit = pow2_floor(max_side.min(MAX_SIDE));
+        assert!(limit >= 2, "atlas limit must be at least 2");
+        let mut side = tile.max(2).min(limit);
+        let positions = loop {
+            let mut positions = Vec::with_capacity(tiles.len());
+            let (mut x, mut y, mut shelf) = (0, 0, 0);
+            for (_, tex) in &tiles {
+                let w = align(tex.width + 2 * margin);
+                let h = align(tex.height + 2 * margin);
+                if w > side || h > side {
+                    break;
+                }
+                if x + w > side {
+                    x = 0;
+                    y += shelf;
+                    shelf = 0;
+                }
+                if y + h > side {
+                    break;
+                }
+                positions.push((x, y, w, h));
+                x += w;
+                shelf = shelf.max(h);
+            }
+            if positions.len() == tiles.len() {
+                break positions;
+            }
+            assert!(
+                side < limit,
+                "native textures do not fit in atlas limit {limit}"
+            );
+            side = (side * 2).min(limit);
+        };
         let mut rgba = vec![0u8; (side * side * 4) as usize];
         let mut slots = HashMap::new();
-        for (i, (key, tex)) in tiles.into_iter().enumerate() {
-            let (ox, oy) = ((i as u32 % cols) * cell, (i as u32 / cols) * cell);
-            for y in 0..cell {
-                for x in 0..cell {
-                    // The margin wraps around: textures tile seamlessly.
-                    let tx = (x + tile - margin) % tile;
-                    let ty = (y + tile - margin) % tile;
-                    let sx = (tx * tex.width / tile).min(tex.width.saturating_sub(1));
-                    let sy = (ty * tex.height / tile).min(tex.height.saturating_sub(1));
+        for ((key, tex), (ox, oy, w, h)) in tiles.into_iter().zip(positions) {
+            for y in 0..h {
+                for x in 0..w {
+                    let sx = (x + tex.width - margin % tex.width) % tex.width;
+                    let sy = (y + tex.height - margin % tex.height) % tex.height;
                     let p = tex
                         .rgba
                         .get((sy * tex.width + sx) as usize)
@@ -113,12 +130,11 @@ impl Atlas {
                 [
                     (ox + margin) as f32 / s,
                     (oy + margin) as f32 / s,
-                    (ox + margin + tile) as f32 / s,
-                    (oy + margin + tile) as f32 / s,
+                    (ox + margin + tex.width) as f32 / s,
+                    (oy + margin + tex.height) as f32 / s,
                 ],
             );
         }
-        // Down to 1 px textures in 2 px cells: a 2×2 box never spans cells.
         let mut mips: Vec<Vec<u8>> = Vec::new();
         let mut level_tile = tile;
         let mut level_side = side;
@@ -324,6 +340,37 @@ mod tests {
     }
 
     #[test]
+    fn atlas_accepts_entity_and_dynamic_textures() {
+        let rectangular = Texture {
+            width: 128,
+            height: 64,
+            rgba: vec![[4, 8, 12, 255]; 128 * 64],
+        };
+        let a = Atlas::build(vec![
+            ("entity/chest/normal".into(), rectangular),
+            ("cantera:dyn/test".into(), solid(64, [9, 8, 7, 255])),
+        ]);
+        for key in ["entity/chest/normal", "cantera:dyn/test"] {
+            let (x, y) = slot_origin(&a, key);
+            assert_eq!(px(&a, x, y)[3], 255);
+        }
+    }
+
+    #[test]
+    fn atlas_grows_when_full() {
+        let one = Atlas::build(vec![("0".into(), solid(16, [1; 4]))]);
+        let many = Atlas::build(
+            (0..25)
+                .map(|i| (i.to_string(), solid(16, [i as u8; 4])))
+                .collect(),
+        );
+        assert!(many.side > one.side);
+        for i in 0..25 {
+            assert!(many.uv(&i.to_string()).is_some());
+        }
+    }
+
+    #[test]
     fn identical_keys_share_one_slot() {
         let a = Atlas::build(vec![
             ("a".into(), solid(16, [1, 1, 1, 255])),
@@ -396,44 +443,69 @@ mod tests {
     }
 
     #[test]
-    fn odd_widths_round_down_to_a_power_of_two() {
-        let a = Atlas::build(vec![("a".into(), solid(24, [1, 2, 3, 255]))]);
-        assert_eq!(a.tile, 16);
-        assert_eq!(a.levels(), 5);
+    fn entity_texture_keeps_native_size() {
+        let mut wide = Texture {
+            width: 128,
+            height: 64,
+            rgba: vec![[0, 0, 255, 255]; 128 * 64],
+        };
+        wide.rgba[127] = [255, 0, 0, 255];
+        let a = Atlas::build(vec![
+            ("square".into(), solid(64, [1, 2, 3, 255])),
+            ("wide".into(), wide),
+        ]);
+        for (key, width, height) in [("square", 64, 64), ("wide", 128, 64)] {
+            let uv = a.uv(key).unwrap();
+            assert_eq!(((uv[2] - uv[0]) * a.side as f32) as u32, width);
+            assert_eq!(((uv[3] - uv[1]) * a.side as f32) as u32, height);
+        }
+        let (x, y) = slot_origin(&a, "wide");
+        assert_eq!(px(&a, x + 127, y), [255, 0, 0, 255]);
     }
 
     #[test]
-    fn mixed_sizes_scale_to_most_common() {
-        let mut big = solid(32, [255, 0, 0, 255]);
-        for y in 0..32 {
-            for x in 16..32 {
-                big.rgba[y * 32 + x] = [0, 0, 255, 255];
+    fn mixed_sizes_do_not_overlap() {
+        let sizes = [(16, 16), (64, 64), (128, 64), (64, 32), (24, 19)];
+        let a = Atlas::build(
+            sizes
+                .iter()
+                .enumerate()
+                .map(|(i, &(width, height))| {
+                    (
+                        i.to_string(),
+                        Texture {
+                            width,
+                            height,
+                            rgba: vec![[i as u8, 0, 0, 255]; (width * height) as usize],
+                        },
+                    )
+                })
+                .collect(),
+        );
+        for (i, &(w, h)) in sizes.iter().enumerate() {
+            let (x, y) = slot_origin(&a, &i.to_string());
+            for yy in y..y + h {
+                for xx in x..x + w {
+                    assert_eq!(px(&a, xx, yy), [i as u8, 0, 0, 255]);
+                }
+            }
+            let u = a.uv(&i.to_string()).unwrap();
+            for j in 0..i {
+                let v = a.uv(&j.to_string()).unwrap();
+                assert!(u[2] <= v[0] || v[2] <= u[0] || u[3] <= v[1] || v[3] <= u[1]);
             }
         }
-        let a = Atlas::build(vec![
-            ("x".into(), solid(16, [1, 1, 1, 255])),
-            ("y".into(), solid(16, [2, 2, 2, 255])),
-            ("z".into(), solid(16, [3, 3, 3, 255])),
-            ("big".into(), big),
-        ]);
-        assert_eq!(a.tile, 16);
-        let (x, y) = slot_origin(&a, "big");
-        assert_eq!(px(&a, x, y), [255, 0, 0, 255]);
-        assert_eq!(px(&a, x + 15, y), [0, 0, 255, 255]);
-        assert_eq!(px(&a, x + 7, y), [255, 0, 0, 255]);
-        assert_eq!(px(&a, x + 8, y), [0, 0, 255, 255]);
     }
 
     #[test]
-    fn huge_tiles_shrink_to_fit() {
-        let tiles = (0..40)
-            .map(|i| (format!("t{i}"), solid(64, [i as u8, 0, 0, 255])))
-            .collect();
-        let a = Atlas::build_with_max(tiles, 256);
-        assert!(a.side <= 256);
-        assert!(a.tile < 64);
-        assert_eq!(a.rgba.len(), (a.side * a.side * 4) as usize);
-        assert_eq!(a.len(), 40);
+    #[should_panic(expected = "native textures do not fit")]
+    fn atlas_fails_explicitly_when_full() {
+        Atlas::build_with_max(
+            (0..40)
+                .map(|i| (i.to_string(), solid(64, [1; 4])))
+                .collect(),
+            256,
+        );
     }
 
     #[test]

@@ -369,7 +369,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 let catalog = BlockCatalog::from_client(&jars, &packs, report)?;
                 state.library = Some((jars, packs, lib, catalog));
             }
-            let (_, _, lib, catalog) = state.library.as_mut().expect("opened above");
+            let (jars, packs, lib, catalog) = state.library.as_mut().expect("opened above");
             let total = ids.len() as u64;
             let mut out = Vec::with_capacity(ids.len());
             let mut sprites: HashMap<Arc<str>, Arc<FaceTexture>> = HashMap::new();
@@ -381,9 +381,16 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                     report.progress(Stage::Load, i as u64, total);
                 }
                 if let Some(cache) = catalog.baked() {
-                    for q in &cache.get(&id, 0).quads {
+                    let model = if cantera_core::entity_model::entity_kind(&id).is_some() {
+                        cache.get_entity(&id, &Default::default())
+                    } else {
+                        cache.get(&id, 0)
+                    };
+                    for q in &model.quads {
                         if !sprites.contains_key(&q.texture) {
-                            if let Some(t) = lib.texture(&q.texture) {
+                            if let Some(t) = entity_texture(jars, packs, &q.texture)
+                                .or_else(|| lib.texture(&q.texture))
+                            {
                                 sprites.insert(q.texture.clone(), t);
                             }
                         }
@@ -636,6 +643,49 @@ impl Worker {
             }
         }
     }
+}
+
+/// Read an entity skin whole: unlike animated block textures, its height is
+/// not a stack of square animation frames.
+pub(crate) fn entity_texture(
+    jars: &[PathBuf],
+    packs: &[PathBuf],
+    name: &str,
+) -> Option<Arc<FaceTexture>> {
+    use std::io::Read;
+    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    if !path.starts_with("entity/") {
+        return None;
+    }
+    let key = format!("assets/{namespace}/textures/{path}.png");
+    for archive in packs.iter().chain(jars) {
+        let Ok(file) = std::fs::File::open(archive) else {
+            continue;
+        };
+        let Ok(mut zip) = zip::ZipArchive::new(file) else {
+            continue;
+        };
+        let Ok(mut entry) = zip.by_name(&key) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let Ok(image) = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png) else {
+            continue;
+        };
+        let image = image.to_rgba8();
+        return Some(Arc::new(FaceTexture {
+            key,
+            image: cantera_core::mesh::Texture {
+                width: image.width(),
+                height: image.height(),
+                rgba: image.pixels().map(|p| p.0).collect(),
+            },
+        }));
+    }
+    None
 }
 
 /// Which block textures have been asked for. A new request supersedes the
