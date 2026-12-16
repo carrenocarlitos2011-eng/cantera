@@ -131,6 +131,7 @@ pub struct BlockCatalog {
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
     baked: Option<Arc<crate::model::BakedCache>>,
+    measured_colors: Arc<OnceLock<crate::blocks::BlockTable>>,
 }
 
 impl BlockCatalog {
@@ -229,6 +230,7 @@ impl BlockCatalog {
             jars: jars.to_vec(),
             packs: packs.to_vec(),
             baked,
+            measured_colors: Arc::new(OnceLock::new()),
         })
     }
 
@@ -248,6 +250,7 @@ impl BlockCatalog {
             jars,
             packs,
             baked: None,
+            measured_colors: Arc::new(OnceLock::new()),
         }
     }
 
@@ -270,6 +273,12 @@ impl BlockCatalog {
     }
     pub fn baked(&self) -> Option<&crate::model::BakedCache> {
         self.baked.as_deref()
+    }
+
+    /// Per-face measurements are computed once for this catalog instance.
+    pub fn measured_colors(&self) -> &crate::blocks::BlockTable {
+        self.measured_colors
+            .get_or_init(|| crate::colorgen::measure_catalog_uncached(self))
     }
 }
 

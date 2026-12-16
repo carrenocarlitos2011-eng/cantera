@@ -18,6 +18,7 @@ pub struct BakedCache {
     dynamic: crate::entity_model::dynamic::DynamicTextures,
     warned: Mutex<std::collections::HashSet<String>>,
     colors: RwLock<FxHashMap<String, Option<[u8; 4]>>>,
+    linear_colors: RwLock<FxHashMap<String, Option<(glam::Vec3, f32)>>>,
     bake_count: std::sync::atomic::AtomicUsize,
 }
 
@@ -51,6 +52,7 @@ impl BakedCache {
             dynamic: Default::default(),
             warned: Mutex::new(std::collections::HashSet::new()),
             colors: RwLock::new(FxHashMap::default()),
+            linear_colors: RwLock::new(FxHashMap::default()),
             bake_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
@@ -120,6 +122,49 @@ impl BakedCache {
             .unwrap()
             .insert(texture.to_owned(), color);
         color
+    }
+
+    /// Linear RGB mean weighted by source alpha, plus mean alpha coverage.
+    pub fn texture_linear_color(&self, texture: &str) -> Option<(glam::Vec3, f32)> {
+        if let Some(color) = self.linear_colors.read().unwrap().get(texture) {
+            return *color;
+        }
+        let name = texture.strip_prefix("minecraft:").unwrap_or(texture);
+        let measured = self
+            .layers
+            .lock()
+            .unwrap()
+            .read(&format!("assets/minecraft/textures/{name}.png"))
+            .and_then(|bytes| image::load_from_memory(&bytes).ok())
+            .and_then(|img| {
+                let img = img.to_rgba8();
+                let width = img.width();
+                let rows = img.height().min(width);
+                let total = u64::from(width) * u64::from(rows);
+                if total == 0 {
+                    return None;
+                }
+                let mut rgb = glam::Vec3::ZERO;
+                let mut alpha_sum = 0.0f32;
+                for y in 0..rows {
+                    for x in 0..width {
+                        let p = img.get_pixel(x, y).0;
+                        let alpha = p[3] as f32 / 255.0;
+                        alpha_sum += alpha;
+                        rgb += glam::Vec3::new(
+                            crate::color::srgb8_to_linear(p[0]),
+                            crate::color::srgb8_to_linear(p[1]),
+                            crate::color::srgb8_to_linear(p[2]),
+                        ) * alpha;
+                    }
+                }
+                (alpha_sum > 0.0).then_some((rgb / alpha_sum, alpha_sum / total as f32))
+            });
+        self.linear_colors
+            .write()
+            .unwrap()
+            .insert(texture.to_owned(), measured);
+        measured
     }
 
     pub fn dynamic(&self) -> &crate::entity_model::dynamic::DynamicTextures {

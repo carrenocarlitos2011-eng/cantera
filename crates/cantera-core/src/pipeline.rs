@@ -98,7 +98,14 @@ impl GridParams {
         };
         let table = match &self.colors {
             Some(path) => BlockTable::load(path)?,
-            None => BlockTable::bundled()?,
+            None => {
+                let catalog = crate::catalog::active();
+                if catalog.jars().is_empty() {
+                    BlockTable::bundled()?
+                } else {
+                    crate::colorgen::table_from_catalog(&catalog)
+                }
+            }
         };
         let palette = match self.block {
             Some(_) => Palette { blocks: Vec::new() },

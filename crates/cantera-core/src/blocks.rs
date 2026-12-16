@@ -18,6 +18,10 @@ pub const PRESETS: &[&str] = &["all", "survival", "wool", "concrete", "terracott
 pub struct BlockColor {
     pub id: String,
     pub rgb: [u8; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faces: Option<[[u8; 3]; 6]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
     /// Name of the first Minecraft version that has this block.
     pub added: String,
 }

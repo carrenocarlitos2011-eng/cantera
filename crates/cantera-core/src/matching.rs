@@ -111,6 +111,8 @@ mod tests {
                 .map(|(i, &rgb)| BlockColor {
                     id: format!("minecraft:b{i}"),
                     rgb,
+                    faces: None,
+                    opacity: None,
                     added: "1.20".into(),
                 })
                 .collect(),

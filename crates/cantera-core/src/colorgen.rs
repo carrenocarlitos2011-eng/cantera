@@ -10,6 +10,162 @@ use glam::Vec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
+/// Colors measured independently for the six faces of a baked block model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FaceColors {
+    pub faces: [[u8; 3]; 6],
+    pub mean: [u8; 3],
+    pub opacity: f32,
+}
+
+const FACE_ORDER: [crate::model::Face; 6] = [
+    crate::model::Face::Down,
+    crate::model::Face::Up,
+    crate::model::Face::North,
+    crate::model::Face::South,
+    crate::model::Face::West,
+    crate::model::Face::East,
+];
+
+/// Measure a full cube from its baked quads, weighting each texture sample by
+/// the quad's area and alpha. Tint indices use Minecraft's default biome tint.
+pub fn measure(cache: &crate::model::BakedCache, state: &str) -> Option<FaceColors> {
+    let model = cache.get(state, 0);
+    let mut sums = [Vec3::ZERO; 6];
+    let mut weights = [0.0f32; 6];
+    let mut areas = [0.0f32; 6];
+    let mut alpha_sum = 0.0f32;
+    let mut area_sum = 0.0f32;
+    for quad in &model.quads {
+        let normal = Vec3::from_array(quad.normal);
+        let face = FACE_ORDER.iter().position(|f| {
+            let d = match f {
+                crate::model::Face::Down => Vec3::NEG_Y,
+                crate::model::Face::Up => Vec3::Y,
+                crate::model::Face::North => Vec3::NEG_Z,
+                crate::model::Face::South => Vec3::Z,
+                crate::model::Face::West => Vec3::NEG_X,
+                crate::model::Face::East => Vec3::X,
+            };
+            normal.dot(d) > 0.999
+        })?;
+        let (mut color, alpha) = cache.texture_linear_color(&quad.texture)?;
+        if alpha == 0.0 {
+            continue;
+        }
+        let p = |i: usize| Vec3::from_array(quad.pos[i]);
+        let area = (p(1) - p(0)).cross(p(3) - p(0)).length().max(1e-8);
+        if quad.tint.is_some() {
+            let tint = default_tint(state);
+            color *= Vec3::new(
+                srgb8_to_linear(tint[0]),
+                srgb8_to_linear(tint[1]),
+                srgb8_to_linear(tint[2]),
+            );
+        }
+        let weighted = area * alpha;
+        areas[face] += area;
+        sums[face] += color * weighted;
+        weights[face] += weighted;
+        alpha_sum += area * alpha;
+        area_sum += area;
+    }
+    let cube_faces = (0..6).all(|i| weights[i] > 0.0);
+    if !cube_faces || (0..6).any(|i| (areas[i] - 1.0).abs() > 1e-4) {
+        return None;
+    }
+    let convert = |c: Vec3| {
+        [
+            linear_to_srgb8(c.x),
+            linear_to_srgb8(c.y),
+            linear_to_srgb8(c.z),
+        ]
+    };
+    let faces = std::array::from_fn(|i| convert(sums[i] / weights[i]));
+    let mean_lin = (0..6).fold(Vec3::ZERO, |s, i| s + sums[i]) / weights.iter().sum::<f32>();
+    Some(FaceColors {
+        faces,
+        mean: convert(mean_lin),
+        opacity: (alpha_sum / area_sum).clamp(0.0, 1.0),
+    })
+}
+
+fn default_tint(state: &str) -> [u8; 3] {
+    if state.contains("water") {
+        [0x3f, 0x76, 0xe4]
+    } else if state.contains("leaves") {
+        [0x48, 0xb5, 0x18]
+    } else {
+        [0x7c, 0xbd, 0x6b]
+    }
+}
+
+/// Build measured colors for every catalog block with a measurable default state.
+pub fn table_from_catalog(catalog: &crate::catalog::BlockCatalog) -> BlockTable {
+    catalog.measured_colors().clone()
+}
+
+pub(crate) fn measure_catalog_uncached(catalog: &crate::catalog::BlockCatalog) -> BlockTable {
+    use rayon::prelude::*;
+    let blocks: Vec<_> = catalog
+        .blocks()
+        .par_iter()
+        .filter_map(|block| {
+            let cache = catalog.baked()?;
+            let state = if block.info.properties.is_empty() {
+                block.info.id.clone()
+            } else {
+                format!(
+                    "{}[{}]",
+                    block.info.id,
+                    block
+                        .info
+                        .properties
+                        .iter()
+                        .filter_map(|(k, v)| { default_property(k, v).map(|x| format!("{k}={x}")) })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            };
+            let colors = measure(cache, &state)?;
+            Some(BlockColor {
+                id: block.info.id.clone(),
+                rgb: colors.mean,
+                faces: Some(colors.faces),
+                opacity: Some(colors.opacity),
+                added: block.info.added.clone(),
+            })
+        })
+        .collect();
+    BlockTable {
+        format: 1,
+        generated_from: catalog
+            .jars()
+            .iter()
+            .filter_map(|p| crate::textures::jar_version(p).ok().map(|v| v.0))
+            .collect(),
+        blocks,
+    }
+}
+
+fn default_property<'a>(name: &str, values: &'a [String]) -> Option<&'a str> {
+    let preferred = match name {
+        "axis" => "y",
+        "facing" => "north",
+        "rotation" | "age" | "distance" | "level" => "0",
+        "half" | "type" | "part" => "bottom",
+        "hinge" => "left",
+        "layers" => "1",
+        "shape" => "straight",
+        "waterlogged" | "powered" | "lit" | "open" | "extended" | "snowy" => "false",
+        _ => values.first()?.as_str(),
+    };
+    values
+        .iter()
+        .find(|value| value.as_str() == preferred)
+        .map(String::as_str)
+}
+
 const DENYLIST: &str = include_str!("../data/denylist.txt");
 
 /// Mean linear color of a texture's first frame (animated textures are
@@ -127,6 +283,8 @@ pub fn build_table(
             BlockColor {
                 id: id.clone(),
                 rgb,
+                faces: None,
+                opacity: None,
                 added: oldest.id.clone(),
             }
         })
@@ -145,6 +303,126 @@ mod tests {
     use crate::color::{linear_to_srgb8, srgb8_to_linear};
     use crate::error::CanteraError;
     use crate::report::NoReport;
+    use std::sync::Arc;
+
+    fn measured_cube(z: &mut Zip, name: &str, png: Vec<u8>) {
+        z.blockstate(
+            name,
+            &format!(r#"{{"variants":{{"":{{"model":"minecraft:block/{name}"}}}}}}"#),
+        );
+        z.file(&format!("assets/minecraft/models/block/{name}.json"), format!(r##"{{"textures":{{"all":"minecraft:block/{name}"}},"elements":[{{"from":[0,0,0],"to":[16,16,16],"faces":{{"down":{{"texture":"#all","cullface":"down"}},"up":{{"texture":"#all","cullface":"up"}},"north":{{"texture":"#all","cullface":"north"}},"south":{{"texture":"#all","cullface":"south"}},"west":{{"texture":"#all","cullface":"west"}},"east":{{"texture":"#all","cullface":"east"}}}}}}]}}"##).as_bytes());
+        z.file(&format!("assets/minecraft/textures/block/{name}.png"), &png);
+    }
+
+    fn measured_top_side(z: &mut Zip, name: &str, top: Vec<u8>, side: Vec<u8>) {
+        z.blockstate(
+            name,
+            &format!(r#"{{"variants":{{"":{{"model":"minecraft:block/{name}"}}}}}}"#),
+        );
+        z.file(&format!("assets/minecraft/models/block/{name}.json"), format!(r##"{{"textures":{{"top":"minecraft:block/{name}_top","bottom":"minecraft:block/{name}_top","side":"minecraft:block/{name}_side"}},"elements":[{{"from":[0,0,0],"to":[16,16,16],"faces":{{"down":{{"texture":"#bottom","cullface":"down"}},"up":{{"texture":"#top","cullface":"up"}},"north":{{"texture":"#side","cullface":"north"}},"south":{{"texture":"#side","cullface":"south"}},"west":{{"texture":"#side","cullface":"west"}},"east":{{"texture":"#side","cullface":"east"}}}}}}]}}"##).as_bytes());
+        z.file(
+            &format!("assets/minecraft/textures/block/{name}_top.png"),
+            &top,
+        );
+        z.file(
+            &format!("assets/minecraft/textures/block/{name}_side.png"),
+            &side,
+        );
+    }
+
+    #[test]
+    fn measure_uniform_cube() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        measured_cube(&mut z, "stone", solid(2, 2, [100, 100, 100, 255]));
+        let jar = z.finish(dir.path(), "stone.jar");
+        let cache = crate::model::BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+        let result = measure(&cache, "minecraft:stone").unwrap();
+        assert!(result.faces.iter().all(|c| *c == [100, 100, 100]));
+        assert_eq!(result.mean, [100, 100, 100]);
+        assert_eq!(result.opacity, 1.0);
+    }
+
+    #[test]
+    fn measure_log_top_differs_from_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        measured_top_side(
+            &mut z,
+            "test_log",
+            solid(2, 2, [200, 0, 0, 255]),
+            solid(2, 2, [0, 0, 200, 255]),
+        );
+        let jar = z.finish(dir.path(), "log.jar");
+        let cache = crate::model::BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+        let result = measure(&cache, "minecraft:test_log").unwrap();
+        assert_ne!(result.faces[1], result.faces[2]);
+    }
+
+    #[test]
+    fn measure_skips_non_cube() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = fake_jar(dir.path());
+        let cache = crate::model::BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+        assert!(measure(&cache, "minecraft:oak_stairs").is_none());
+    }
+
+    #[test]
+    fn opacity_of_half_alpha_texture_is_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        measured_cube(&mut z, "half", solid(2, 2, [90, 100, 110, 128]));
+        let jar = z.finish(dir.path(), "half.jar");
+        let cache = crate::model::BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+        let result = measure(&cache, "minecraft:half").unwrap();
+        assert!((result.opacity - 128.0 / 255.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn default_leaf_tint_matches_foliage_colormap() {
+        assert_eq!(default_tint("minecraft:oak_leaves"), [0x48, 0xb5, 0x18]);
+        assert_eq!(default_tint("minecraft:grass_block"), [0x7c, 0xbd, 0x6b]);
+        assert_eq!(default_tint("minecraft:water"), [0x3f, 0x76, 0xe4]);
+    }
+
+    #[test]
+    fn blocks_json_roundtrip_unchanged() {
+        let table = BlockTable::bundled().unwrap();
+        let source = include_str!("../data/blocks.json").replace("\r\n", "\n");
+        assert_eq!(table.to_json().unwrap(), source);
+    }
+
+    #[test]
+    fn client_block_enters_all_palette_with_version_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = Zip::new();
+        old.version("1.20", 3463);
+        measured_cube(&mut old, "stone", solid(2, 2, [110, 110, 110, 255]));
+        let old_jar = old.finish(dir.path(), "old.jar");
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        measured_cube(&mut z, "stone", solid(2, 2, [110, 110, 110, 255]));
+        measured_cube(&mut z, "future_cube", solid(2, 2, [30, 90, 140, 255]));
+        let jar = z.finish(dir.path(), "client.jar");
+        let catalog =
+            crate::catalog::BlockCatalog::from_client(&[old_jar, jar], &[], &NoReport).unwrap();
+        let table = table_from_catalog(&catalog);
+        assert!(table.get("minecraft:future_cube").unwrap().faces.is_some());
+        let filtered = crate::blocks::build_palette(
+            &table,
+            &crate::blocks::PaletteSource::Preset("all".into()),
+            crate::version::find("1.20.4").unwrap(),
+            &NoReport,
+        )
+        .unwrap();
+        assert!(!filtered
+            .blocks
+            .iter()
+            .any(|b| b.id == "minecraft:future_cube"));
+    }
 
     fn ids(t: &BlockTable) -> Vec<&str> {
         t.blocks.iter().map(|b| b.id.as_str()).collect()
