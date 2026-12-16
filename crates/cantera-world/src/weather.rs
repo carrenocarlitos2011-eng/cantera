@@ -8,7 +8,7 @@ use crate::geom::{local, IBox};
 use crate::terrain::skip_set;
 use crate::world::{SectionKind, World};
 use cantera_core::blockstate::{base_id, join, properties};
-use cantera_core::shape::{shape_of, Shape};
+use cantera_core::model::is_full_cube;
 use glam::IVec3;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -106,7 +106,7 @@ fn classify(id: BlockId) -> Class {
         water: name == "water",
         ..Class::default()
     };
-    c.snow = !NO_SNOW.contains(&name) && shape_of(&full) == Shape::Cube;
+    c.snow = !NO_SNOW.contains(&name) && is_full_cube(&full);
     let parse = |s: Option<String>| s.and_then(|s| BlockId::parse(&s).ok());
     c.mossy = MOSSY
         .iter()

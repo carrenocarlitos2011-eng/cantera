@@ -22,6 +22,7 @@ pub enum Warning {
     InteriorIgnored,
     BlockEntitiesDropped { count: usize },
     BlockNewerThanVersion { id: String, added: String },
+    ModelFallback { id: String },
     NoBedrockEquivalent { id: String },
 }
 
@@ -67,6 +68,12 @@ impl fmt::Display for Warning {
                 f,
                 "{id} was added in {added}; it may not exist in the target version"
             ),
+            Warning::ModelFallback { id } => {
+                write!(
+                    f,
+                    "could not bake the model for {id}; using its fallback shape"
+                )
+            }
         }
     }
 }

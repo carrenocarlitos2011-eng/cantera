@@ -27,6 +27,7 @@ pub struct BlockCatalog {
     blocks: Vec<CatalogBlock>,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
+    baked: Option<Arc<crate::model::BakedCache>>,
 }
 
 impl BlockCatalog {
@@ -115,10 +116,16 @@ impl BlockCatalog {
             };
             blocks.push(CatalogBlock { info, source });
         }
+        let baked = Some(Arc::new(crate::model::BakedCache::new(
+            jars,
+            packs,
+            Arc::new(crate::report::NoReport),
+        )?));
         Ok(BlockCatalog {
             blocks,
             jars: jars.to_vec(),
             packs: packs.to_vec(),
+            baked,
         })
     }
 
@@ -137,6 +144,7 @@ impl BlockCatalog {
                 .collect(),
             jars,
             packs,
+            baked: None,
         }
     }
 
@@ -156,6 +164,9 @@ impl BlockCatalog {
     }
     pub fn packs(&self) -> &[PathBuf] {
         &self.packs
+    }
+    pub fn baked(&self) -> Option<&crate::model::BakedCache> {
+        self.baked.as_deref()
     }
 }
 

@@ -9,7 +9,7 @@ use crate::geom::{local, section_key, IBox};
 use crate::section::{Section, SIDE};
 use crate::world::World;
 use cantera_core::blockstate::{base_id, join, properties};
-use cantera_core::shape::{shape_of, Shape};
+use cantera_core::model::is_full_cube;
 use glam::IVec3;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -131,7 +131,7 @@ fn solid_cube(name: &str) -> bool {
     !EXACT.contains(&name)
         && !SUFFIXES.iter().any(|s| name.ends_with(s))
         && !PREFIXES.iter().any(|p| name.starts_with(p))
-        && shape_of(name) == Shape::Cube
+        && is_full_cube(name)
 }
 
 impl Role {
@@ -407,6 +407,7 @@ mod tests {
     use super::*;
     use crate::pattern::Pattern;
     use crate::shape::Cuboid;
+    use std::io::Write;
 
     #[test]
     fn untouched_sections_keep_their_arc_and_stay_clean() {
@@ -425,5 +426,38 @@ mod tests {
         assert_eq!(w.connect(None), 2);
         assert_eq!(Arc::as_ptr(&w.sections[&key]), before);
         assert_eq!(w.take_dirty(), vec![IVec3::ZERO]);
+    }
+
+    #[test]
+    fn fence_does_not_join_a_baked_non_full_cube() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.jar");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            ("version.json", r#"{"id":"test","world_version":1}"#),
+            (
+                "assets/minecraft/blockstates/test_block.json",
+                r#"{"variants":{"":{"model":"block/test"}}}"#,
+            ),
+            ("assets/minecraft/models/block/test.json", "{}"),
+        ] {
+            zip.start_file(name, opts).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let catalog =
+            cantera_core::BlockCatalog::from_client(&[path], &[], &cantera_core::NoReport).unwrap();
+        cantera_core::install_catalog(catalog);
+
+        let mut world = World::new();
+        world.set(IVec3::ZERO, BlockId::parse("oak_fence").unwrap());
+        world.set(IVec3::X, BlockId::parse("test_block").unwrap());
+        world.connect(None);
+        let fence = world.get(IVec3::ZERO).name();
+        assert!(!fence.contains("east=true"), "{fence}");
+
+        cantera_core::install_catalog(cantera_core::BlockCatalog::bundled());
     }
 }

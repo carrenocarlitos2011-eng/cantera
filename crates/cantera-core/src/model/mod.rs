@@ -2,10 +2,21 @@
 // These internal building blocks are consumed by the subsequent baking task.
 #![allow(dead_code)]
 mod bake;
+mod cache;
 mod json;
 mod resolve;
 
 use std::sync::Arc;
+
+pub use cache::{fallback, BakedCache};
+
+/// Full-cube classification from the active baked catalog, with legacy shape fallback.
+pub fn is_full_cube(state: &str) -> bool {
+    crate::catalog::active().baked().map_or_else(
+        || crate::shape::shape_of(state) == crate::shape::Shape::Cube,
+        |cache| cache.get(state, 0).full_cube,
+    )
+}
 
 /// A textured face in block coordinates.
 #[derive(Debug, Clone, PartialEq)]
