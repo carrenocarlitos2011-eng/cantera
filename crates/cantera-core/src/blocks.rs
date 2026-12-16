@@ -113,6 +113,48 @@ pub fn parse_palette_txt(text: &str) -> Vec<String> {
         .collect()
 }
 
+pub type PaletteFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Membership rules for blocks, including partial blocks absent from color tables.
+pub fn palette_filter(
+    src: &PaletteSource,
+    exclude: &std::collections::BTreeSet<String>,
+) -> Result<PaletteFilter> {
+    let (include, denied) = match src {
+        PaletteSource::Preset(name) if name == "all" => (None, HashSet::new()),
+        PaletteSource::Preset(name) if name == "survival" => (
+            None,
+            parse_palette_txt(SURVIVAL_EXCLUDE).into_iter().collect(),
+        ),
+        PaletteSource::Preset(name) => {
+            let text = match name.as_str() {
+                "wool" => WOOL,
+                "concrete" => CONCRETE,
+                "terracotta" => TERRACOTTA,
+                _ => return Err(parse_err(format!("unknown palette preset {name:?}"))),
+            };
+            (
+                Some(parse_palette_txt(text).into_iter().collect::<HashSet<_>>()),
+                HashSet::new(),
+            )
+        }
+        PaletteSource::File(path) => (
+            Some(
+                parse_palette_txt(&std::fs::read_to_string(path)?)
+                    .into_iter()
+                    .collect(),
+            ),
+            HashSet::new(),
+        ),
+    };
+    let exclude = exclude.clone();
+    Ok(Box::new(move |id| {
+        !exclude.contains(id)
+            && !denied.contains(id)
+            && include.as_ref().is_none_or(|ids| ids.contains(id))
+    }))
+}
+
 /// Resolves a palette against a color table, dropping blocks newer than `mc`.
 pub fn build_palette(
     table: &BlockTable,

@@ -33,6 +33,7 @@ pub struct GridOptions<'a> {
     /// Glass in the cells only translucent samples reached.
     pub glass: Option<&'a SurfaceMap>,
     pub data_version: i32,
+    pub partial_allowed: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 /// Dense block grid; `palette[0]` is air.
@@ -226,7 +227,13 @@ pub fn build_grid(
 
     grid.palette = names.ids;
     if opts.slopes {
-        crate::slopes::apply_slopes(&mut grid, surface, opts.data_version);
+        crate::slopes::apply_slopes_filtered(
+            &mut grid,
+            surface,
+            opts.data_version,
+            opts.partial_allowed
+                .unwrap_or(&|id| palette.blocks.iter().any(|b| b.id == id)),
+        );
     }
     if let (Some(glass), None) = (opts.glass, opts.force_block) {
         crate::slopes::apply_glass(&mut grid, glass, surface);
@@ -281,6 +288,7 @@ mod tests {
             slopes: false,
             glass: None,
             data_version: i32::MAX,
+            partial_allowed: None,
         }
     }
 

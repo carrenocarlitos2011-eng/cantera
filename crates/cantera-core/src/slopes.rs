@@ -7,7 +7,7 @@
 use crate::color::{linear_to_oklab, srgb8_to_linear};
 use crate::grid::BlockGrid;
 use crate::registry::BlockRegistry;
-use crate::sample::{CellColor, SurfaceMap};
+use crate::sample::{exposed, CellColor, SurfaceMap};
 use crate::version;
 use glam::{IVec3, UVec3, Vec3};
 use std::collections::HashMap;
@@ -458,6 +458,74 @@ fn sorted(surface: &SurfaceMap) -> Vec<UVec3> {
 /// Turns surface cells into slabs and stairs of their material where the
 /// shape says so and the game has that block. Never adds a block.
 pub fn apply_slopes(grid: &mut BlockGrid, surface: &SurfaceMap, data_version: i32) {
+    apply_slopes_filtered(grid, surface, data_version, &|_| true);
+}
+
+pub fn apply_slopes_filtered(
+    grid: &mut BlockGrid,
+    surface: &SurfaceMap,
+    data_version: i32,
+    allowed: &dyn Fn(&str) -> bool,
+) {
+    let candidates = [
+        (CellShape::SlabBottom, "minecraft:stone_slab"),
+        (CellShape::SlabTop, "minecraft:stone_slab"),
+        (CellShape::Carpet, "minecraft:white_carpet"),
+        (CellShape::Fence, "minecraft:oak_fence"),
+        (CellShape::Wall, "minecraft:stone_brick_wall"),
+        (CellShape::Pane { axis: Axis::X }, "minecraft:glass_pane"),
+        (CellShape::Pane { axis: Axis::Z }, "minecraft:glass_pane"),
+        (CellShape::PressurePlate, "minecraft:oak_pressure_plate"),
+        (CellShape::Snow { layers: 1 }, "minecraft:snow"),
+        (
+            CellShape::Trapdoor {
+                half: Half::Bottom,
+                facing: Facing::North,
+                open: false,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+        (
+            CellShape::Trapdoor {
+                half: Half::Top,
+                facing: Facing::North,
+                open: false,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+        (
+            CellShape::Trapdoor {
+                half: Half::Bottom,
+                facing: Facing::North,
+                open: true,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+        (
+            CellShape::Trapdoor {
+                half: Half::Bottom,
+                facing: Facing::South,
+                open: true,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+        (
+            CellShape::Trapdoor {
+                half: Half::Bottom,
+                facing: Facing::East,
+                open: true,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+        (
+            CellShape::Trapdoor {
+                half: Half::Bottom,
+                facing: Facing::West,
+                open: true,
+            },
+            "minecraft:oak_trapdoor",
+        ),
+    ];
     let cells = sorted(surface);
     let mut shapes: HashMap<UVec3, CellShape> = cells
         .iter()
@@ -477,7 +545,24 @@ pub fn apply_slopes(grid: &mut BlockGrid, surface: &SurfaceMap, data_version: i3
     for &c in &cells {
         let at = grid.index(c);
         let current = grid.palette[grid.cells[at] as usize].clone();
-        let id = match shapes[&c] {
+        let original = shapes[&c];
+        let merged_slab = original == CellShape::Full
+            && shapes.get(&(c + UVec3::Y)) == Some(&CellShape::Empty)
+            && choose_shape(&surface[&c], &Neighbors::new(surface, c)) == CellShape::SlabTop;
+        if !merged_slab
+            && surface[&c].lo != surface[&c].hi
+            && !matches!(original, CellShape::Stairs { .. } | CellShape::Empty)
+        {
+            if let Some(shape) = choose_partial(&surface[&c], exposed(c, surface), &candidates) {
+                if !matches!(shape, CellShape::SlabBottom | CellShape::SlabTop) {
+                    if let Some(id) = partial_block(&current, &shape, data_version, allowed) {
+                        grid.cells[at] = intern(grid, &id);
+                    }
+                    continue;
+                }
+            }
+        }
+        let id = match original {
             CellShape::Full => continue,
             CellShape::Empty => {
                 grid.cells[at] = 0;

@@ -88,6 +88,7 @@ pub struct Resolved {
     pub dither: bool,
     pub slopes: bool,
     pub glass: bool,
+    pub partial_allowed: Box<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl GridParams {
@@ -128,6 +129,11 @@ impl GridParams {
             dither: self.dither,
             slopes: self.slopes,
             glass: self.glass,
+            partial_allowed: if self.slopes {
+                crate::blocks::palette_filter(&self.palette, &self.exclude)?
+            } else {
+                Box::new(|_| true)
+            },
         })
     }
 }
@@ -160,6 +166,7 @@ pub fn match_grid(s: &Sampled, r: &Resolved, report: &dyn Report) -> Result<Bloc
             slopes: r.slopes,
             glass: r.glass.then_some(&s.glass),
             data_version: r.mc.data_version,
+            partial_allowed: Some(&*r.partial_allowed),
         },
         report,
     )

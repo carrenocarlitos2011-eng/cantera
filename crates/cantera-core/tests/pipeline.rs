@@ -352,3 +352,107 @@ fn slopes_off_matches_current_output_byte_for_byte() {
         |g: &cantera_core::BlockGrid| g.cells.iter().map(|&x| x != 0).collect::<Vec<_>>();
     assert_eq!(occupied(&a), occupied(&c));
 }
+
+fn plate_grid(
+    dir: &Path,
+    height: f32,
+    params: cantera_core::GridParams,
+) -> cantera_core::BlockGrid {
+    let path = dir.join("plate.obj");
+    let mut obj = String::new();
+    for (x, y, z) in [
+        (0., 0., 0.),
+        (16., 0., 0.),
+        (16., 0., 16.),
+        (0., 0., 16.),
+        (0., height, 0.),
+        (16., height, 0.),
+        (16., height, 16.),
+        (0., height, 16.),
+    ] {
+        obj += &format!("v {x} {y} {z}\n");
+    }
+    obj += "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n";
+    std::fs::write(&path, obj).unwrap();
+    let mut pipeline = Pipeline::open(&path, &NoReport).unwrap();
+    let sampled = pipeline
+        .sample(
+            &cantera_core::ModelParams {
+                size: SizeSpec::Size(16),
+                up: Some(Up::Y),
+            },
+            &NoReport,
+        )
+        .unwrap();
+    pipeline.grid(&sampled, &params, &NoReport).unwrap()
+}
+
+fn block_fingerprint(grid: &cantera_core::BlockGrid) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &cell in &grid.cells {
+        for byte in grid.palette[cell as usize]
+            .bytes()
+            .chain(std::iter::once(0))
+        {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
+}
+
+#[test]
+fn slopes_off_matches_baseline_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let grid = ramp_grid(dir.path(), false);
+    assert_eq!(block_fingerprint(&grid), 7359026537893597733);
+}
+
+#[test]
+fn thin_plate_uses_carpet_and_respects_palette() {
+    let dir = tempfile::tempdir().unwrap();
+    let params = cantera_core::GridParams {
+        block: Some("white_wool".into()),
+        slopes: true,
+        ..Default::default()
+    };
+    let grid = plate_grid(dir.path(), 0.0625, params.clone());
+    assert!(
+        grid.counts()
+            .iter()
+            .any(|(id, _)| id == "minecraft:white_carpet"),
+        "{:?}",
+        grid.counts()
+    );
+    let excluded = cantera_core::GridParams {
+        palette: PaletteSource::Preset("wool".into()),
+        ..params
+    };
+    let grid = plate_grid(dir.path(), 0.0625, excluded);
+    assert_eq!(grid.counts(), vec![("minecraft:white_wool".into(), 256)]);
+}
+
+#[test]
+fn existing_slab_stairs_tests_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let grid = plate_grid(
+        dir.path(),
+        0.4999,
+        cantera_core::GridParams {
+            block: Some("stone".into()),
+            slopes: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        grid.counts()
+            .iter()
+            .any(|(id, _)| id.starts_with("minecraft:stone_slab[")),
+        "{:?}",
+        grid.counts()
+    );
+    let grid = ramp_grid(dir.path(), true);
+    assert!(grid
+        .counts()
+        .iter()
+        .any(|(id, _)| id.starts_with("minecraft:stone_stairs[")));
+}
