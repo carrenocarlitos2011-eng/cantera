@@ -63,6 +63,21 @@ enum BlocksCommand {
         #[arg(long)]
         force: bool,
     },
+    /// Regenerate both bundled block data tables from Minecraft client jars
+    Refresh {
+        /// Client jar (`.minecraft/versions/<v>/<v>.jar`); repeat for several versions
+        #[arg(long = "jar", required = true)]
+        jars: Vec<PathBuf>,
+        /// Resource pack zip layered on top of the jars; repeat, later ones win
+        #[arg(long = "resource-pack")]
+        resource_packs: Vec<PathBuf>,
+        /// Directory where `block_states.json` and `blocks.json` are written
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// Overwrite both output files if either exists
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -422,6 +437,57 @@ fn blocks_build(jars: &[PathBuf], output: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+fn blocks_refresh(
+    jars: &[PathBuf],
+    resource_packs: &[PathBuf],
+    data_dir: &Path,
+    force: bool,
+) -> Result<()> {
+    let states_path = data_dir.join("block_states.json");
+    let colors_path = data_dir.join("blocks.json");
+    if !force {
+        if states_path.exists() {
+            bail!(
+                "{} already exists (use --force to overwrite it)",
+                states_path.display()
+            );
+        }
+        if colors_path.exists() {
+            bail!(
+                "{} already exists (use --force to overwrite it)",
+                colors_path.display()
+            );
+        }
+    }
+
+    let report = CliReport::new();
+    let registry = cantera_core::registry::build_registry(jars, &report);
+    report.finish();
+    let registry = registry?;
+
+    let report = CliReport::new();
+    let table = cantera_core::colorgen::build_table(jars, resource_packs, &report);
+    report.finish();
+    let table = table?;
+
+    let states_json = registry.to_json()?;
+    let colors_json = table.to_json()?;
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("could not create {}", data_dir.display()))?;
+    std::fs::write(&states_path, states_json)
+        .with_context(|| format!("could not write {}", states_path.display()))?;
+    std::fs::write(&colors_path, colors_json)
+        .with_context(|| format!("could not write {}", colors_path.display()))?;
+    println!(
+        "✔ {} and {} — {} blocks and {} color entries",
+        states_path.display(),
+        colors_path.display(),
+        registry.blocks.len(),
+        table.blocks.len()
+    );
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Convert(args) => convert(args),
@@ -455,6 +521,15 @@ fn run(cli: Cli) -> Result<()> {
                     force,
                 },
         } => blocks_build(&jars, &output, force),
+        Command::Blocks {
+            command:
+                BlocksCommand::Refresh {
+                    jars,
+                    resource_packs,
+                    data_dir,
+                    force,
+                },
+        } => blocks_refresh(&jars, &resource_packs, &data_dir, force),
     }
 }
 

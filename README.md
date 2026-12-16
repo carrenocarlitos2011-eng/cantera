@@ -224,6 +224,19 @@ that has it, so `--mc-version` can filter correctly. Later `--resource-pack`s
 override earlier ones, and all override the jar. Only full opaque cubes are
 kept; glass, leaves, stairs, gravity blocks and similar are left out.
 
+To regenerate both bundled block data files (`block_states.json` and
+`blocks.json`) in one step, use `blocks refresh`. It refuses to overwrite either
+file unless `--force` is supplied:
+
+```sh
+cantera blocks refresh \
+  --jar ~/.minecraft/versions/1.21.4/1.21.4.jar \
+  --data-dir crates/cantera-core/data --force
+```
+
+Repeat `--jar` for additional client versions. Resource packs can be layered
+with repeatable `--resource-pack` options; they affect the color table.
+
 ## Limitations
 
 - Java Edition 1.20 and newer only. Converting a model places blocks with
