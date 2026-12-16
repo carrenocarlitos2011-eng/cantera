@@ -14,6 +14,8 @@ pub struct BakedCache {
     layers: Mutex<Layers>,
     report: Arc<dyn Report + Send + Sync>,
     baked: RwLock<BakeMap>,
+    entities: RwLock<BakeMap>,
+    dynamic: crate::entity_model::dynamic::DynamicTextures,
     warned: Mutex<std::collections::HashSet<String>>,
     bake_count: std::sync::atomic::AtomicUsize,
 }
@@ -44,6 +46,8 @@ impl BakedCache {
             layers: Mutex::new(Layers(layers)),
             report,
             baked: RwLock::new(FxHashMap::default()),
+            entities: RwLock::new(FxHashMap::default()),
+            dynamic: Default::default(),
             warned: Mutex::new(std::collections::HashSet::new()),
             bake_count: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -69,6 +73,59 @@ impl BakedCache {
             )
         };
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, seed))))
+    }
+
+    pub fn dynamic(&self) -> &crate::entity_model::dynamic::DynamicTextures {
+        &self.dynamic
+    }
+
+    pub fn get_entity(
+        &self,
+        state: &str,
+        data: &crate::entity_model::EntityData,
+    ) -> Arc<BakedModel> {
+        use std::hash::{Hash, Hasher};
+        if *data == crate::entity_model::EntityData::default() {
+            return self.get(state, 0);
+        }
+        let mut hasher = rustc_hash::FxHasher::default();
+        data.hash(&mut hasher);
+        let key = (state.to_owned(), hasher.finish());
+        let existing = self
+            .entities
+            .read()
+            .expect("entity cache lock poisoned")
+            .get(&key)
+            .cloned();
+        let slot = existing.unwrap_or_else(|| {
+            let mut cache = self.entities.write().expect("entity cache lock poisoned");
+            Arc::clone(
+                cache
+                    .entry(key)
+                    .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+            )
+        });
+        Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, 0))))
+    }
+
+    pub fn is_entity_rendered(&self, state: &str) -> bool {
+        let mut layers = self.layers.lock().expect("model layers lock poisoned");
+        let id = crate::blockstate::base_id(state);
+        let name = id.strip_prefix("minecraft:").unwrap_or(id);
+        let Some(bytes) = layers.read(&format!("assets/minecraft/blockstates/{name}.json")) else {
+            return false;
+        };
+        let Ok(blockstate) = serde_json::from_slice::<super::json::BlockState>(&bytes) else {
+            return false;
+        };
+        let refs = super::resolve::select(&blockstate, &crate::blockstate::properties(state), 0);
+        refs.iter().any(|r| {
+            super::resolve::resolve(&mut layers, &r.model).is_ok_and(|m| {
+                m.builtin.as_deref() == Some("builtin/entity")
+                    || (m.elements.is_empty()
+                        && super::resolve::texture_path(&m.textures, "#particle").is_some())
+            })
+        })
     }
 
     fn bake(&self, state: &str, seed: u64) -> BakedModel {
@@ -110,6 +167,20 @@ impl BakedCache {
             }
             parts
         };
+        if let Some((_, model)) = resolved.iter().find(|(_, model)| {
+            model.builtin.as_deref() == Some("builtin/entity")
+                || (model.elements.is_empty()
+                    && super::resolve::texture_path(&model.textures, "#particle").is_some())
+        }) {
+            self.warn_once(state);
+            let mut result = self::fallback("minecraft:stone");
+            if let Some(texture) = super::resolve::texture_path(&model.textures, "#particle") {
+                for quad in &mut result.quads {
+                    quad.texture = Arc::from(texture.as_str());
+                }
+            }
+            return result;
+        }
         super::bake::bake(&resolved)
     }
 
@@ -134,8 +205,10 @@ impl BakedCache {
 
     pub fn textures(&self) -> Vec<Arc<str>> {
         let cache = self.baked.read().expect("baked cache lock poisoned");
+        let entities = self.entities.read().expect("entity cache lock poisoned");
         let mut textures: Vec<_> = cache
             .values()
+            .chain(entities.values())
             .filter_map(|slot| slot.get())
             .flat_map(|m| m.quads.iter().map(|q| q.texture.clone()))
             .collect();
@@ -321,6 +394,54 @@ mod tests {
     }
     const CUBE: &str = r##"{"textures":{"all":"block/stone"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"east":{"texture":"#all","cullface":"east"},"west":{"texture":"#all","cullface":"west"},"up":{"texture":"#all","cullface":"up"},"down":{"texture":"#all","cullface":"down"},"south":{"texture":"#all","cullface":"south"},"north":{"texture":"#all","cullface":"north"}}}]}"##;
 
+    #[test]
+    fn get_entity_caches_by_data() {
+        let (_dir, c) = cache(
+            r#"{"variants":{"":{"model":"block/test"}}}"#,
+            Some(CUBE),
+            Arc::new(NoReport),
+        );
+        let data = crate::entity_model::EntityData {
+            custom_name: Some("one".into()),
+            ..Default::default()
+        };
+        let other = crate::entity_model::EntityData {
+            custom_name: Some("two".into()),
+            ..Default::default()
+        };
+        let a = c.get_entity("minecraft:test_block", &data);
+        assert!(Arc::ptr_eq(
+            &a,
+            &c.get_entity("minecraft:test_block", &data)
+        ));
+        assert!(!Arc::ptr_eq(
+            &a,
+            &c.get_entity("minecraft:test_block", &other)
+        ));
+        assert!(Arc::ptr_eq(
+            &c.get_entity("minecraft:test_block", &Default::default()),
+            &c.get("minecraft:test_block", 0)
+        ));
+        assert_eq!(c.bake_count(), 3);
+    }
+    #[test]
+    fn builtin_without_rust_model_uses_particle_box() {
+        let report = Arc::new(CollectReport::default());
+        let (_dir, c) = cache(
+            r#"{"variants":{"":{"model":"block/test"}}}"#,
+            Some(r#"{"parent":"builtin/entity","textures":{"particle":"block/example"}}"#),
+            report.clone(),
+        );
+        assert!(c.is_entity_rendered("minecraft:test_block"));
+        let a = c.get_entity("minecraft:test_block", &Default::default());
+        assert_eq!(a.quads.len(), 6);
+        assert!(a
+            .quads
+            .iter()
+            .all(|q| q.texture.as_ref() == "block/example"));
+        c.get("minecraft:test_block", 1);
+        assert_eq!(report.warnings().len(), 1);
+    }
     #[test]
     fn cache_returns_same_arc() {
         let (_dir, c) = cache(

@@ -125,4 +125,5 @@ pub fn convert(opts: &ConvertOptions, report: &dyn Report) -> Result<ConvertSumm
     })
 }
 
+pub mod entity_model;
 pub mod model;
