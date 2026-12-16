@@ -486,3 +486,72 @@ fn translucent_blocks_show_what_is_behind_them_in_proportion_to_their_alpha() {
     let of = |n: &str| spreads.iter().find(|(m, _)| *m == n).unwrap().1;
     assert!(dist(of("glass"), stone) < dist(of("tinted_glass"), stone));
 }
+
+#[test]
+fn render_water_is_translucent() {
+    let mut w = world_of(&[
+        (IVec3::ZERO, IVec3::new(0, 0, 0), "stone"),
+        (IVec3::Y, IVec3::Y, "water[level=7]"),
+    ]);
+    let image = render(&mut w, &cpu(View::Top)).unwrap().image;
+    let p = image.pixel(100, 100);
+    let water = look(block("water"));
+    let stone = shaded("stone", 2);
+    let expected = std::array::from_fn::<_, 3, _>(|k| {
+        ((u32::from(water.rgb[k]) * u32::from(water.alpha)
+            + u32::from(stone[k]) * (255 - u32::from(water.alpha))
+            + 127)
+            / 255) as u8
+    });
+    assert!(close(p, expected, 2), "{p:?} vs {expected:?}");
+    let mesh = mesh_section(&w, IVec3::ZERO, 0);
+    assert!(mesh
+        .free_clear
+        .iter()
+        .any(|q| q.corners.iter().all(|p| p[1] > 1.0 && p[1] < 1.2)));
+}
+
+#[test]
+fn render_two_stained_glass_back_to_front() {
+    let mut w = world_of(&[
+        (IVec3::ZERO, IVec3::ZERO, "stone"),
+        (
+            IVec3::new(0, 0, 2),
+            IVec3::new(0, 0, 2),
+            "red_stained_glass",
+        ),
+        (
+            IVec3::new(0, 0, 4),
+            IVec3::new(0, 0, 4),
+            "blue_stained_glass",
+        ),
+    ]);
+    let p = render(&mut w, &cpu(View::Side(Side::South)))
+        .unwrap()
+        .image
+        .pixel(99, 100);
+    let mut expected = shaded("stone", 4);
+    for name in ["red_stained_glass", "blue_stained_glass"] {
+        let l = look(block(name));
+        let c = shaded(name, 4);
+        expected = std::array::from_fn(|k| {
+            ((u32::from(c[k]) * u32::from(l.alpha)
+                + u32::from(expected[k]) * (255 - u32::from(l.alpha))
+                + 127)
+                / 255) as u8
+        });
+    }
+    assert!(close(p, expected, 2), "{p:?} vs {expected:?}");
+}
+
+#[test]
+fn render_waterlogged_stairs_has_water() {
+    let mut w = World::new();
+    w.set(IVec3::ZERO, block("oak_stairs[waterlogged=true]"));
+    let mesh = mesh_section(&w, IVec3::ZERO, 0);
+    assert!(
+        !mesh.free_clear.is_empty(),
+        "waterlogged stairs must emit water"
+    );
+    assert!(!mesh.opaque.is_empty() || !mesh.free_opaque.is_empty());
+}

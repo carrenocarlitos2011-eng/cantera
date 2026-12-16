@@ -49,12 +49,14 @@ fn free_quads_count_as_mesh_geometry() {
         corners: [[0.0; 3]; 4],
         normal: [0.0, 1.0, 0.0],
         rgba: [255, 0, 0, 255],
+        layer: cantera_core::model::RenderLayer::Solid,
     });
     assert_eq!(mesh.quad_count(), 1);
     mesh.free_clear.push(FreeQuad {
         corners: [[0.0; 3]; 4],
         normal: [0.0, 1.0, 0.0],
         rgba: [255, 0, 0, 128],
+        layer: cantera_core::model::RenderLayer::Translucent,
     });
     assert_eq!(mesh.quad_count(), 2);
 }

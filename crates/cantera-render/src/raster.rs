@@ -242,6 +242,18 @@ fn draw(
             if w0 < eps || w1 < eps || w2 < eps {
                 continue;
             }
+            if blend {
+                let top_left = |p: [f32; 3], q: [f32; 3]| {
+                    let (p, q) = if area > 0.0 { (p, q) } else { (q, p) };
+                    q[1] < p[1] || (q[1] == p[1] && q[0] > p[0])
+                };
+                if (w0.abs() < 1e-6 && !top_left(b, c))
+                    || (w1.abs() < 1e-6 && !top_left(c, a))
+                    || (w2.abs() < 1e-6 && !top_left(a, b))
+                {
+                    continue;
+                }
+            }
             let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
             if !(0.0..=1.0).contains(&z) {
                 continue;
@@ -262,7 +274,7 @@ fn draw(
                 let y = ((uv[1] * side as f32) as u32).min(side - 1);
                 let offset = ((y * side + x) * 4) as usize;
                 let pixel = &texture.atlas.rgba[offset..offset + 4];
-                if pixel[3] < 128 {
+                if (!blend && pixel[3] < 128) || (blend && pixel[3] == 0) {
                     continue;
                 }
                 for k in 0..4 {
@@ -300,13 +312,18 @@ pub fn render_cpu(
         .iter()
         .copied()
         .zip(textures.iter().copied())
-        .partition(|(q, texture)| texture.is_some() || !q.is_clear());
+        .partition(|(q, _)| !q.is_clear());
     let opaque_tris = triangles(&opaque, cam, scale);
     // Far to near, so each see-through face tints what is behind it.
     let mut clear_sorted = clear;
     let depth_of = |(q, _): &(&FreeQuad, Option<&TextureQuad>)| {
-        let c = q.corners()[0];
-        (cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0)).w
+        let c = q
+            .corners()
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .sum::<Vec3>()
+            / 4.0;
+        (c - cam.eye).dot(cam.forward)
     };
     clear_sorted.sort_by(|a, b| depth_of(b).total_cmp(&depth_of(a)));
     let clear_tris = triangles(&clear_sorted, cam, scale);

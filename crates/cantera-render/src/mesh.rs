@@ -3,6 +3,7 @@
 //! (`lod` 1, 2, 3 = cells of 2³, 4³, 8³ blocks) for far views.
 
 use crate::look::{look, Look};
+use cantera_core::model::{fluid_of, mesh_fluid, Fluid, RenderLayer};
 use cantera_core::shape::{shape_of, Box16, Shape};
 use cantera_world::{BlockId, SectionKind, World};
 use glam::IVec3;
@@ -16,6 +17,7 @@ pub struct Quad {
     /// 0:+x 1:-x 2:+y 3:-y 4:+z 5:-z
     pub face: u8,
     pub rgba: [u8; 4],
+    pub layer: RenderLayer,
 }
 
 impl Quad {
@@ -53,7 +55,7 @@ impl Quad {
     }
 
     pub fn is_clear(&self) -> bool {
-        self.rgba[3] < 255
+        self.layer == RenderLayer::Translucent
     }
 }
 
@@ -63,6 +65,7 @@ pub struct FreeQuad {
     pub corners: [[f32; 3]; 4],
     pub normal: [f32; 3],
     pub rgba: [u8; 4],
+    pub layer: RenderLayer,
 }
 
 impl FreeQuad {
@@ -70,7 +73,7 @@ impl FreeQuad {
         self.corners
     }
     pub fn is_clear(&self) -> bool {
-        self.rgba[3] < 255
+        self.layer == RenderLayer::Translucent
     }
     pub fn face(&self) -> usize {
         let n = self.normal;
@@ -92,6 +95,7 @@ impl From<&Quad> for FreeQuad {
             corners: q.corners(),
             normal,
             rgba: q.rgba,
+            layer: q.layer,
         }
     }
 }
@@ -255,6 +259,11 @@ fn push_box16(mesh: &mut Mesh, cell: IVec3, (lo, hi): Box16, color: [u8; 4]) {
             size,
             face,
             rgba: color,
+            layer: if color[3] < 255 {
+                RenderLayer::Translucent
+            } else {
+                RenderLayer::Solid
+            },
         });
     }
 }
@@ -331,7 +340,16 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     c[v] = b;
                     let here = grid.at(c[0], c[1], c[2]);
                     let lh = look_of(here);
-                    if lh.invisible || !is_cube_cached(&mut shapes, here) {
+                    if lh.invisible
+                        || (lod == 0
+                            && fluid_of(&here.name()).is_some()
+                            && matches!(
+                                cantera_core::blockstate::base_id(&here.name())
+                                    .trim_start_matches("minecraft:"),
+                                "water" | "lava"
+                            ))
+                        || !is_cube_cached(&mut shapes, here)
+                    {
                         mask[a + b * n] = None;
                         continue;
                     }
@@ -393,6 +411,22 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         min,
                         size,
                         face: face as u8,
+                        layer: baked
+                            .and_then(|cache| {
+                                cache
+                                    .get(&id.name(), 0)
+                                    .quads
+                                    .iter()
+                                    .find(|q| q.cull.is_some_and(|f| f.index() == face))
+                                    .map(|q| q.layer)
+                            })
+                            .unwrap_or_else(|| {
+                                if look_of(id).alpha < 255 {
+                                    RenderLayer::Translucent
+                                } else {
+                                    RenderLayer::Solid
+                                }
+                            }),
                         rgba: baked
                             .and_then(|cache| {
                                 let model = cache.get(&id.name(), 0);
@@ -468,6 +502,95 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                 for x in 0..n {
                     let here = grid.at(x, y, z);
                     let lh = look_of(here);
+                    let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
+                    let name = here.name();
+                    if let Some((fluid, level)) = fluid_of(&name) {
+                        for q in mesh_fluid(fluid, level, |offset| {
+                            let neighbor = world.get(cell + offset);
+                            let f = fluid_of(&neighbor.name());
+                            let solid = if let Some(cache) = baked {
+                                cache.get(&neighbor.name(), 0).occludes.iter().all(|v| *v)
+                                    && !look(neighbor).invisible
+                            } else {
+                                !look(neighbor).invisible
+                                    && look(neighbor).alpha == 255
+                                    && matches!(shape_of(&neighbor.name()), Shape::Cube)
+                                    && f.is_none()
+                            };
+                            f.map(|(f, l)| (f, l, solid)).or_else(|| {
+                                solid.then_some((
+                                    if fluid == Fluid::Water {
+                                        Fluid::Lava
+                                    } else {
+                                        Fluid::Water
+                                    },
+                                    0,
+                                    true,
+                                ))
+                            })
+                        }) {
+                            let fallback = look_of(
+                                BlockId::parse(if fluid == Fluid::Water {
+                                    "water"
+                                } else {
+                                    "lava"
+                                })
+                                .unwrap(),
+                            );
+                            let color = baked
+                                .and_then(|cache| cache.texture_color(&q.texture))
+                                .unwrap_or_else(|| rgba(&fallback));
+                            let free = FreeQuad {
+                                corners: q.pos.map(|p| {
+                                    [
+                                        p[0] + cell.x as f32,
+                                        p[1] + cell.y as f32,
+                                        p[2] + cell.z as f32,
+                                    ]
+                                }),
+                                normal: q.normal,
+                                rgba: color,
+                                layer: q.layer,
+                            };
+                            let clear = free.is_clear();
+                            let index = if clear {
+                                mesh.free_clear.len()
+                            } else {
+                                mesh.free_opaque.len()
+                            };
+                            if let Some(cache) = baked {
+                                let image = images
+                                    .entry(q.texture.to_string())
+                                    .or_insert_with(|| cache.texture_image(&q.texture));
+                                if image.is_some() {
+                                    pending.push((
+                                        true,
+                                        clear,
+                                        index,
+                                        q.texture.to_string(),
+                                        q.uv,
+                                        if q.tint.is_some() {
+                                            [fallback.rgb[0], fallback.rgb[1], fallback.rgb[2], 255]
+                                        } else {
+                                            [255; 4]
+                                        },
+                                    ));
+                                }
+                            }
+                            if clear {
+                                mesh.free_clear.push(free);
+                            } else {
+                                mesh.free_opaque.push(free);
+                            }
+                        }
+                        if matches!(
+                            cantera_core::blockstate::base_id(&name)
+                                .trim_start_matches("minecraft:"),
+                            "water" | "lava" | "bubble_column"
+                        ) {
+                            continue;
+                        }
+                    }
                     if lh.invisible {
                         continue;
                     }
@@ -504,7 +627,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         for q in &model.quads {
                             if let Some(face) = q.cull {
                                 let neighbor = world.get(cell + dirs[face.index()]);
-                                if !look_of(neighbor).invisible
+                                if !look(neighbor).invisible
                                     && cache.get(&neighbor.name(), 0).occludes[face.index() ^ 1]
                                 {
                                     continue;
@@ -527,12 +650,13 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                                 }),
                                 normal: q.normal,
                                 rgba: color,
+                                layer: q.layer,
                             };
                             let image = images
                                 .entry(q.texture.to_string())
                                 .or_insert_with(|| cache.texture_image(&q.texture));
                             let textured = image.is_some();
-                            let clear = color[3] < 255 && !textured;
+                            let clear = free.is_clear();
                             let index = if clear {
                                 mesh.free_clear.len()
                             } else {
@@ -729,12 +853,13 @@ mod tests {
             IVec3::new(1, 0, 0),
             BlockId::parse("water[level=3]").unwrap(),
         );
-        assert_eq!(mesh_section(&w, IVec3::ZERO, 0).clear.len(), 10);
+        assert_eq!(mesh_section(&w, IVec3::ZERO, 0).free_clear.len(), 10);
         // Water against glass: two different materials, both faces drawn.
         let mut w = World::new();
         w.set(IVec3::ZERO, BlockId::parse("water").unwrap());
         w.set(IVec3::new(1, 0, 0), BlockId::parse("glass").unwrap());
-        assert_eq!(mesh_section(&w, IVec3::ZERO, 0).clear.len(), 12);
+        let m = mesh_section(&w, IVec3::ZERO, 0);
+        assert_eq!(m.clear.len() + m.free_clear.len(), 12);
     }
 
     #[test]
@@ -809,6 +934,7 @@ mod tests {
             size: [0.0, 4.0, 5.0],
             face: 0,
             rgba: [0; 4],
+            layer: RenderLayer::Solid,
         };
         let c = q.corners();
         assert_eq!(c[0], [1.0, 2.0, 3.0]);

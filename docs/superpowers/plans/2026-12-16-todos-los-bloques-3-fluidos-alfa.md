@@ -166,7 +166,7 @@ sección 4.
     la textura;
   - ya no usa la tabla escrita a mano, salvo como respaldo sin `.jar`.
 
-- [ ] **Paso 1: pruebas que fallan:**
+- [x] **Paso 1: pruebas que fallan:**
   - GUI:
     - `mesher_splits_translucent_buffer`
     - `waterlogged_stairs_emit_water`
@@ -179,7 +179,7 @@ sección 4.
     - `ocean_surface_not_opaque`.
   - Atlas: `water_tile_keeps_alpha` (reemplaza a
     `water_tile_is_blue_and_opaque_even_with_transparent_source`).
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
   en verde.
 - [ ] **Paso 3:** commit
   `feat(gui,render): translucent pass with sorted sections and real fluids`.

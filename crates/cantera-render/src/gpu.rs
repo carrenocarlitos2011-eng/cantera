@@ -46,7 +46,7 @@ fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u
 fn fs(i: Out) -> @location(0) vec4<f32> {
     if i.textured != 0u {
         let texel = textureSample(atlas, atlas_sampler, i.uv);
-        if texel.a < 0.5 { discard; }
+        if (i.textured == 1u && texel.a < 0.5) || (i.textured == 2u && texel.a == 0.0) { discard; }
         return texel * i.color;
     }
     return i.color;
@@ -85,7 +85,7 @@ struct Cached {
     version: u64,
     region: Option<[i32; 6]>,
     chunks: Vec<Chunk>,
-    clear_quads: Vec<FreeQuad>,
+    clear_quads: Vec<(FreeQuad, Option<TextureQuad>)>,
 }
 
 #[derive(Default)]
@@ -103,7 +103,15 @@ fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
                 rgba: texture.map_or(q.rgba, |t| t.tint),
                 face: q.face() as u32,
                 uv: texture.map_or([0.0; 2], |t| t.uv[i]),
-                textured: u32::from(texture.is_some()),
+                textured: if texture.is_some() {
+                    if q.is_clear() {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                },
             });
         }
     }
@@ -410,33 +418,33 @@ impl GpuState {
                 });
                 (q, texture)
             });
-            let (opaque, clear): (Vec<_>, Vec<_>) =
-                pairs.partition(|(q, texture)| texture.is_some() || !q.is_clear());
+            let (opaque, clear): (Vec<_>, Vec<_>) = pairs.partition(|(q, _)| !q.is_clear());
             self.cached = Some(Cached {
                 version: scene.version(),
                 region: key,
                 chunks: upload(ctx, &opaque),
-                clear_quads: clear.into_iter().map(|(q, _)| *q).collect(),
+                clear_quads: clear.into_iter().map(|(q, t)| (*q, t.cloned())).collect(),
             });
         }
         let cached = self.cached.as_ref().unwrap();
 
-        // See-through quads go far to near, rebuilt for this camera.
+        // Sort globally before grouping consecutive quads by atlas.
+        let mut clear_refs: Vec<_> = cached
+            .clear_quads
+            .iter()
+            .map(|(q, t)| (q, t.as_ref()))
+            .collect();
         let depth_of = |q: &FreeQuad| {
-            let p = Vec3::from_array(q.corners()[0]);
-            if cam.ortho {
-                (p - cam.eye).dot(cam.forward)
-            } else {
-                (p - cam.eye).length()
-            }
+            let p = q
+                .corners()
+                .iter()
+                .map(|p| Vec3::from_array(*p))
+                .sum::<Vec3>()
+                / 4.0;
+            (p - cam.eye).dot(cam.forward)
         };
-        let mut order: Vec<usize> = (0..cached.clear_quads.len()).collect();
-        order.sort_by(|a, b| {
-            depth_of(&cached.clear_quads[*b]).total_cmp(&depth_of(&cached.clear_quads[*a]))
-        });
-        let clear_refs: Vec<_> = cached.clear_quads.iter().map(|q| (q, None)).collect();
-        let clear_vertices = vertices(&clear_refs);
-        let clear_indices = quad_indices(order.len(), order.iter().copied());
+        clear_refs.sort_by(|a, b| depth_of(b.0).total_cmp(&depth_of(a.0)));
+        let clear_chunks = upload(ctx, &clear_refs);
 
         let device = &ctx.device;
         let extent = wgpu::Extent3d {
@@ -478,22 +486,6 @@ impl GpuState {
                 resource: uniforms.as_entire_binding(),
             }],
         });
-        let clear_texture_group = texture_group(ctx, None);
-        let clear_buffers = (!order.is_empty()).then(|| {
-            (
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("cantera clear vertices"),
-                    contents: bytemuck::cast_slice(&clear_vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("cantera clear indices"),
-                    contents: bytemuck::cast_slice(&clear_indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-            )
-        });
-
         let row_bytes = w * 4;
         let padded = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -545,12 +537,12 @@ impl GpuState {
                 pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
-            if let Some((v, i)) = &clear_buffers {
-                pass.set_pipeline(&ctx.clear);
-                pass.set_bind_group(1, &clear_texture_group, &[]);
-                pass.set_vertex_buffer(0, v.slice(..));
-                pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..clear_indices.len() as u32, 0, 0..1);
+            pass.set_pipeline(&ctx.clear);
+            for chunk in &clear_chunks {
+                pass.set_bind_group(1, &chunk.texture_group, &[]);
+                pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
             }
         }
         encoder.copy_texture_to_buffer(
