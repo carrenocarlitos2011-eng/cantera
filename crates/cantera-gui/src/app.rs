@@ -144,6 +144,13 @@ struct LodMeshed {
     items: Vec<(IVec3, u32, Vec<Quad>)>,
 }
 
+struct ReplaceSearch {
+    catalog: Arc<cantera_core::catalog::BlockCatalog>,
+    query: String,
+    family: Option<cantera_core::catalog::Family>,
+    ids: Vec<String>,
+}
+
 pub struct CanteraApp {
     ctx: egui::Context,
     project: Project,
@@ -206,6 +213,7 @@ pub struct CanteraApp {
     replace_from: Option<String>,
     replace_query: String,
     replace_family: Option<cantera_core::catalog::Family>,
+    replace_search: Option<ReplaceSearch>,
     replace_editor: Option<crate::state::BlockEditor>,
     thumbs: crate::thumbs::Thumbs,
     materials_query: String,
@@ -400,6 +408,7 @@ impl CanteraApp {
             replace_from: None,
             replace_query: String::new(),
             replace_family: None,
+            replace_search: None,
             replace_editor: None,
             thumbs: crate::thumbs::Thumbs::default(),
             materials_query: String::new(),
@@ -2705,6 +2714,8 @@ impl CanteraApp {
         egui::Window::new(format!("Replace {}", short_id(&from)))
             .open(&mut open)
             .collapsible(false)
+            .default_width(420.0)
+            .max_width(480.0)
             .show(ctx, |ui| {
                 ui.label("Replace with:");
                 ui.text_edit_singleline(&mut self.replace_query);
@@ -2728,9 +2739,30 @@ impl CanteraApp {
                         );
                     }
                 });
-                let blocks =
-                    crate::state::picker_blocks(&catalog, &self.replace_query, self.replace_family);
-                let columns = ((ui.available_width() / 42.0) as usize).max(1);
+                if self.replace_search.as_ref().is_none_or(|search| {
+                    !Arc::ptr_eq(&search.catalog, &catalog)
+                        || search.query != self.replace_query
+                        || search.family != self.replace_family
+                }) {
+                    self.replace_search = Some(ReplaceSearch {
+                        ids: crate::state::picker_blocks(
+                            &catalog,
+                            &self.replace_query,
+                            self.replace_family,
+                        )
+                        .into_iter()
+                        .map(|block| block.info.id.clone())
+                        .collect(),
+                        catalog: Arc::clone(&catalog),
+                        query: self.replace_query.clone(),
+                        family: self.replace_family,
+                    });
+                }
+                let blocks = &self.replace_search.as_ref().unwrap().ids;
+                let spacing = ui.spacing().item_spacing.x;
+                let cell_width = 36.0_f32.max(32.0 + 2.0 * ui.spacing().button_padding.x);
+                let columns =
+                    (((ui.available_width() + spacing) / (cell_width + spacing)) as usize).max(1);
                 let rows = blocks.len().div_ceil(columns);
                 egui::ScrollArea::vertical().max_height(300.0).show_rows(
                     ui,
@@ -2739,15 +2771,17 @@ impl CanteraApp {
                     |ui, range| {
                         for row in range {
                             ui.horizontal(|ui| {
-                                for block in blocks.iter().skip(row * columns).take(columns) {
-                                    let id = &block.info.id;
+                                for id in blocks.iter().skip(row * columns).take(columns) {
                                     let response = if let Some(texture) = self.thumbs.get(ctx, id) {
-                                        ui.add(egui::Button::image(egui::Image::new((
-                                            texture.id(),
-                                            egui::vec2(32.0, 32.0),
-                                        ))))
+                                        ui.add_sized(
+                                            [cell_width, 36.0],
+                                            egui::Button::image(egui::Image::new((
+                                                texture.id(),
+                                                egui::vec2(32.0, 32.0),
+                                            ))),
+                                        )
                                     } else {
-                                        ui.add_sized([36.0, 36.0], egui::Button::new("?"))
+                                        ui.add_sized([cell_width, 36.0], egui::Button::new("?"))
                                     };
                                     if response.on_hover_text(short_id(id)).clicked() {
                                         self.replace_editor =
@@ -2791,6 +2825,7 @@ impl CanteraApp {
         }
         if !open {
             self.replace_from = None;
+            self.replace_search = None;
         }
     }
 
