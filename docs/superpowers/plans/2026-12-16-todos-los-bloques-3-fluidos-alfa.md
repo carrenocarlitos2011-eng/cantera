@@ -184,7 +184,7 @@ sección 4.
 - [ ] **Paso 3:** commit
   `feat(gui,render): translucent pass with sorted sections and real fluids`.
 
-### Tarea 3: mediciones y cobertura con `.jar` real — **luna**
+### Tarea 3: mediciones y cobertura con `.jar` real — **[x] luna**
 
 **Archivos:**
 

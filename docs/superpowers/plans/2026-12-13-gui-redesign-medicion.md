@@ -86,3 +86,20 @@ Tres corridas release GPU offscreen: océano, primer render 251,043 / 226,958 / 
 La prueba `water_merge_preserves_pixels` compara el raster CPU de una superficie plana sin textura con y sin fusión. No verifica texturas, perspectivas arbitrarias ni composición con otros objetos translúcidos.
 
 `big_world` release, tres corridas: 1,89 / 1,89 / 2,31 s, mediana 1,89 s; 81,6 MB en todas. La mediana cumple los límites de 1,96 s y 86 MB; la tercera corrida individual fue más lenta.
+
+### Medición de océano texturizado (2026-12-16)
+
+Cliente: `C:/Users/Usuario/Desktop/xddd/cantera/local/26.2.jar`. Bench release GPU offscreen, `-j 2`, procesos independientes para `water` y `stone`; misma escena, posiciones relativas de cámara y resolución 640×360. Añadí `CANTERA_OCEAN_BENCH_SIDE` al bench para poder reducir el lado y recentrar la cámara, sin tocar código de producción.
+
+256×256×32 produjo `wgpu error: Out of Memory` y el renderer cayó a CPU (agua: 6,773 ms primer render, 1,239 ms caliente; RAM libre antes: 10,05 GB). 192×192×32 también dio OOM y caída a CPU en dos intentos (agua: 2,539 y 2,410 s primer render; 1,169 y 1,159 ms caliente). El primer tamaño que completó en GPU para ambos materiales fue 128×128×32. Antes de las corridas comparativas había entre 10,64 y 10,98 GB de RAM del sistema libres; la reconfirmación del OOM a 192 tuvo 10,67 GB libres. La reducción fue por OOM de GPU, no por falta de RAM del sistema.
+
+| Material texturizado | Primer render (3 corridas) | Mediana primer render | Medianas calientes por corrida | Mediana caliente |
+|---|---:|---:|---:|---:|
+| Agua | 1,949 / 1,783 / 1,841 s | 1,841 s | 1,545 / 1,349 / 1,259 ms | 1,349 ms |
+| Piedra | 28,265 / 28,260 / 28,389 s | 28,265 s | 0,984 / 0,984 / 1,026 ms | 0,984 ms |
+
+Los cocientes agua/piedra entre medianas son 0,065× en primer render y **1,37× en frame caliente**; cumple el objetivo de ≤ 1,5× en frame caliente. Tres frames calientes internos por proceso se imprimieron para calcular la mediana de cada corrida.
+
+Pico observado del proceso de piedra: aproximadamente 866 MB de working set. Perfil adicional, fuera de las tres muestras: `mesh=28,330 s`, `geometry=41 µs`, `gpu_or_cpu=181 ms`; en llamadas calientes, mesh y geometría quedan en pocos microsegundos y GPU tarda ~0,9–1,8 ms. La demora se concentra en el recorrido/construcción del mesh durante `scene.update` (incluida la preparación de texturas/atlas); el perfil no desglosa cada asignación de memoria por separado. La geometría ya fusionada acaba en 192 quads y no explica los 28 s de GPU. No se corrigió en este encargo de medición.
+
+`big_world` release, `-j 2`, tres corridas: 1,86 / 1,85 / 1,86 s; mediana **1,86 s**. Memoria medida: **81,6 MB** en las tres; 43.710.529 bloques. Cumple ≤ 1,96 s y ≤ 86 MB.

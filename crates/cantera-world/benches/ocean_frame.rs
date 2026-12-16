@@ -6,30 +6,35 @@ use cantera_world::{BlockId, Cuboid, IBox, IVec3, World};
 use glam::Vec3;
 use std::time::{Duration, Instant};
 
-const WIDTH: u32 = 256;
-const DEPTH: u32 = 256;
 const HEIGHT: u32 = 32;
 const WARM_FRAMES: usize = 5;
 
-fn world(block: &str) -> World {
+fn side() -> u32 {
+    std::env::var("CANTERA_OCEAN_BENCH_SIDE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(256)
+}
+
+fn world(block: &str, side: u32) -> World {
     let mut world = World::new();
     world.fill(
         &Cuboid(IBox::new(
             IVec3::ZERO,
-            IVec3::new(WIDTH as i32 - 1, HEIGHT as i32 - 1, DEPTH as i32 - 1),
+            IVec3::new(side as i32 - 1, HEIGHT as i32 - 1, side as i32 - 1),
         )),
         &cantera_world::Pattern::Block(BlockId::parse(block).unwrap()),
     );
     world
 }
 
-fn options(backend: Backend) -> Options {
+fn options(backend: Backend, side: u32) -> Options {
     Options {
         width: 640,
         height: 360,
         view: View::Free {
-            eye: Vec3::new(128.0, 10.0, -80.0),
-            target: Vec3::new(128.0, 0.0, 128.0),
+            eye: Vec3::new(side as f32 / 2.0, 10.0, -80.0),
+            target: Vec3::new(side as f32 / 2.0, 0.0, side as f32 / 2.0),
             fov_deg: 60.0,
         },
         backend,
@@ -45,9 +50,10 @@ fn median(mut samples: Vec<Duration>) -> Duration {
 }
 
 fn measure(name: &str, block: &str, backend: Backend) -> (Duration, Duration, &'static str, usize) {
-    let mut world = world(block);
+    let side = side();
+    let mut world = world(block, side);
     let mut renderer = Renderer::new();
-    let opts = options(backend);
+    let opts = options(backend, side);
     let start = Instant::now();
     let first = renderer.render(&mut world, &opts).unwrap();
     let build_and_frame = start.elapsed();
@@ -62,7 +68,7 @@ fn measure(name: &str, block: &str, backend: Backend) -> (Duration, Duration, &'
     }
     let warm = median(frames.clone());
     println!(
-        "{name}: size={WIDTH}x{HEIGHT}x{DEPTH}, resolution=640x360, backend={used_backend}, quads={quads}, first_mesh_plus_frame={build_and_frame:.3?}, warm_frames={frames:?}, warm_median={warm:.3?}"
+        "{name}: size={side}x{HEIGHT}x{side}, resolution=640x360, backend={used_backend}, quads={quads}, first_mesh_plus_frame={build_and_frame:.3?}, warm_frames={frames:?}, warm_median={warm:.3?}"
     );
     (build_and_frame, warm, used_backend, quads)
 }
