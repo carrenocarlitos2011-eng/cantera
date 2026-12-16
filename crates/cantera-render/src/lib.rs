@@ -169,6 +169,41 @@ impl Renderer {
             }
         };
         let update = self.scene.update(world, &lod_of);
+        let mut texture_by_address = rustc_hash::FxHashMap::default();
+        for (_, mesh) in self.scene.meshes() {
+            for (free, clear, index, texture) in &mesh.textures {
+                let address = if *free {
+                    let quad = if *clear {
+                        &mesh.free_clear[*index]
+                    } else {
+                        &mesh.free_opaque[*index]
+                    };
+                    quad as *const FreeQuad as usize
+                } else {
+                    let quad = if *clear {
+                        &mesh.clear[*index]
+                    } else {
+                        &mesh.opaque[*index]
+                    };
+                    quad as *const Quad as usize
+                };
+                texture_by_address.insert(address, texture);
+            }
+        }
+        let textures: Vec<_> = self
+            .scene
+            .quads(opts.region)
+            .map(|q| {
+                texture_by_address
+                    .get(&(q as *const Quad as usize))
+                    .copied()
+            })
+            .chain(self.scene.free_quads(opts.region).map(|q| {
+                texture_by_address
+                    .get(&(q as *const FreeQuad as usize))
+                    .copied()
+            }))
+            .collect();
         let geometry: Vec<FreeQuad> = self
             .scene
             .quads(opts.region)
@@ -181,7 +216,7 @@ impl Renderer {
         }
         let (mut image, used) = match opts.backend {
             Backend::Cpu => (
-                raster::render_cpu(&quads, &cam, opts.background, opts.ssaa),
+                raster::render_cpu(&quads, &textures, &cam, opts.background, opts.ssaa),
                 "cpu",
             ),
             Backend::Gpu | Backend::Auto => {
@@ -189,7 +224,7 @@ impl Renderer {
                     Ok(img) => (img, "gpu"),
                     Err(e) if opts.backend == Backend::Gpu => return Err(RenderError::NoGpu(e)),
                     Err(_) => (
-                        raster::render_cpu(&quads, &cam, opts.background, opts.ssaa),
+                        raster::render_cpu(&quads, &textures, &cam, opts.background, opts.ssaa),
                         "cpu",
                     ),
                 }

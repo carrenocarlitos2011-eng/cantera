@@ -1,7 +1,7 @@
 //! A software rasterizer over the same quads the GPU draws: slower, but it
 //! needs no graphics adapter at all and gives the same picture.
 
-use crate::mesh::{FreeQuad, SHADE};
+use crate::mesh::{FreeQuad, TextureQuad, SHADE};
 use crate::view::Camera;
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
@@ -89,9 +89,12 @@ impl Image {
 
 /// A triangle in pixel coordinates with depth.
 #[derive(Clone, Copy)]
-struct Tri {
+struct Tri<'a> {
     p: [[f32; 3]; 3],
     rgba: [u8; 4],
+    uv: [[f32; 2]; 3],
+    inv_w: [f32; 3],
+    texture: Option<&'a TextureQuad>,
     y_min: f32,
     y_max: f32,
 }
@@ -118,56 +121,86 @@ fn facing_camera(q: &FreeQuad, cam: &Camera) -> bool {
 
 /// Clip-space polygon cut against the near plane (z >= 0 in the 0..1 depth
 /// convention); for a perspective camera that also drops what is behind it.
-fn clip_near(poly: &[Vec4]) -> Vec<Vec4> {
+fn clip_near(poly: &[(Vec4, [f32; 2])]) -> Vec<(Vec4, [f32; 2])> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
-        let (ain, bin) = (a.z >= 0.0, b.z >= 0.0);
+        let (ain, bin) = (a.0.z >= 0.0, b.0.z >= 0.0);
         if ain {
             out.push(a);
         }
         if ain != bin {
-            let t = a.z / (a.z - b.z);
-            out.push(a + (b - a) * t);
+            let t = a.0.z / (a.0.z - b.0.z);
+            out.push((
+                a.0 + (b.0 - a.0) * t,
+                [
+                    a.1[0] + (b.1[0] - a.1[0]) * t,
+                    a.1[1] + (b.1[1] - a.1[1]) * t,
+                ],
+            ));
         }
     }
     out
 }
 
-fn triangles(quads: &[&FreeQuad], cam: &Camera, scale: f32) -> Vec<Tri> {
+fn triangles<'a>(
+    quads: &[(&FreeQuad, Option<&'a TextureQuad>)],
+    cam: &Camera,
+    scale: f32,
+) -> Vec<Tri<'a>> {
     let (w, h) = (cam.width as f32 * scale, cam.height as f32 * scale);
     quads
         .par_iter()
-        .flat_map_iter(|q| {
+        .flat_map_iter(|(q, texture)| {
             let mut out = Vec::new();
             if !facing_camera(q, cam) {
                 return out.into_iter();
             }
-            let clip: Vec<Vec4> = q
+            let clip: Vec<_> = q
                 .corners()
                 .iter()
-                .map(|c| cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0))
+                .enumerate()
+                .map(|(i, c)| {
+                    (
+                        cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0),
+                        texture.map_or([0.0; 2], |t| t.uv[i]),
+                    )
+                })
                 .collect();
             let poly = clip_near(&clip);
             if poly.len() < 3 {
                 return out.into_iter();
             }
-            let pts: Vec<[f32; 3]> = poly
+            let pts: Vec<_> = poly
                 .iter()
-                .map(|c| {
+                .map(|(c, uv)| {
                     let n = c.truncate() / c.w;
-                    [(n.x * 0.5 + 0.5) * w, (1.0 - (n.y * 0.5 + 0.5)) * h, n.z]
+                    (
+                        [(n.x * 0.5 + 0.5) * w, (1.0 - (n.y * 0.5 + 0.5)) * h, n.z],
+                        *uv,
+                        1.0 / c.w,
+                    )
                 })
                 .collect();
-            let rgba = shaded(q);
+            let rgba = if let Some(t) = texture {
+                let mut q = **q;
+                q.rgba = t.tint;
+                shaded(&q)
+            } else {
+                shaded(q)
+            };
             for i in 1..pts.len() - 1 {
-                let p = [pts[0], pts[i], pts[i + 1]];
+                let vertices = [pts[0], pts[i], pts[i + 1]];
+                let p = vertices.map(|v| v.0);
                 let ys = [p[0][1], p[1][1], p[2][1]];
                 out.push(Tri {
                     p,
                     rgba,
-                    y_min: ys.iter().cloned().fold(f32::MAX, f32::min),
-                    y_max: ys.iter().cloned().fold(f32::MIN, f32::max),
+                    uv: vertices.map(|v| v.1),
+                    inv_w: vertices.map(|v| v.2),
+                    texture: *texture,
+                    y_min: ys.iter().copied().fold(f32::MAX, f32::min),
+                    y_max: ys.iter().copied().fold(f32::MIN, f32::max),
                 });
             }
             out.into_iter()
@@ -177,7 +210,7 @@ fn triangles(quads: &[&FreeQuad], cam: &Camera, scale: f32) -> Vec<Tri> {
 
 /// Draws one triangle into a band of rows `[y0, y1)`.
 fn draw(
-    t: &Tri,
+    t: &Tri<'_>,
     width: usize,
     y0: usize,
     y1: usize,
@@ -217,16 +250,35 @@ fn draw(
             if z > depth[i] {
                 continue;
             }
+            let mut rgba = t.rgba;
+            if let Some(texture) = t.texture {
+                let weights = [w0 * t.inv_w[0], w1 * t.inv_w[1], w2 * t.inv_w[2]];
+                let sum = weights.iter().sum::<f32>();
+                let uv = std::array::from_fn::<_, 2, _>(|c| {
+                    (0..3).map(|j| weights[j] * t.uv[j][c]).sum::<f32>() / sum
+                });
+                let side = texture.atlas.side;
+                let x = ((uv[0] * side as f32) as u32).min(side - 1);
+                let y = ((uv[1] * side as f32) as u32).min(side - 1);
+                let offset = ((y * side + x) * 4) as usize;
+                let pixel = &texture.atlas.rgba[offset..offset + 4];
+                if pixel[3] < 128 {
+                    continue;
+                }
+                for k in 0..4 {
+                    rgba[k] = ((u16::from(rgba[k]) * u16::from(pixel[k]) + 127) / 255) as u8;
+                }
+            }
             let o = i * 4;
             if blend {
-                let al = u32::from(t.rgba[3]);
+                let al = u32::from(rgba[3]);
                 for k in 0..3 {
                     let d = u32::from(color[o + k]);
-                    color[o + k] = ((u32::from(t.rgba[k]) * al + d * (255 - al) + 127) / 255) as u8;
+                    color[o + k] = ((u32::from(rgba[k]) * al + d * (255 - al) + 127) / 255) as u8;
                 }
             } else {
                 depth[i] = z;
-                color[o..o + 3].copy_from_slice(&t.rgba[..3]);
+                color[o..o + 3].copy_from_slice(&rgba[..3]);
             }
         }
     }
@@ -234,16 +286,25 @@ fn draw(
 
 /// Renders `quads` from `cam` into a `cam.width` x `cam.height` picture,
 /// drawing at `ssaa` times the size and averaging down for smooth edges.
-pub fn render_cpu(quads: &[&FreeQuad], cam: &Camera, background: [u8; 4], ssaa: u32) -> Image {
+pub fn render_cpu(
+    quads: &[&FreeQuad],
+    textures: &[Option<&TextureQuad>],
+    cam: &Camera,
+    background: [u8; 4],
+    ssaa: u32,
+) -> Image {
     let ssaa = ssaa.clamp(1, 4);
     let scale = ssaa as f32;
     let (w, h) = ((cam.width * ssaa) as usize, (cam.height * ssaa) as usize);
-    let (opaque, clear): (Vec<&FreeQuad>, Vec<&FreeQuad>) =
-        quads.iter().copied().partition(|q| !q.is_clear());
+    let (opaque, clear): (Vec<_>, Vec<_>) = quads
+        .iter()
+        .copied()
+        .zip(textures.iter().copied())
+        .partition(|(q, texture)| texture.is_some() || !q.is_clear());
     let opaque_tris = triangles(&opaque, cam, scale);
     // Far to near, so each see-through face tints what is behind it.
     let mut clear_sorted = clear;
-    let depth_of = |q: &FreeQuad| {
+    let depth_of = |(q, _): &(&FreeQuad, Option<&TextureQuad>)| {
         let c = q.corners()[0];
         (cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0)).w
     };

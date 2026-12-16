@@ -99,11 +99,25 @@ impl From<&Quad> for FreeQuad {
 /// What one section turns into.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
+    pub(crate) textures: Vec<(bool, bool, usize, TextureQuad)>,
     pub opaque: Vec<Quad>,
     pub clear: Vec<Quad>,
     pub free_opaque: Vec<FreeQuad>,
     pub free_clear: Vec<FreeQuad>,
     pub lod: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TextureAtlas {
+    pub side: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TextureQuad {
+    pub atlas: std::sync::Arc<TextureAtlas>,
+    pub uv: [[f32; 2]; 4],
+    pub tint: [u8; 4],
 }
 
 impl Mesh {
@@ -278,6 +292,8 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
             })
             .clone()
     };
+    let mut pending = Vec::new();
+    let mut images = FxHashMap::default();
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
     let is_cube_cached = |shapes: &mut FxHashMap<BlockId, Shape>, b: BlockId| -> bool {
         if lod > 0 {
@@ -388,6 +404,53 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                             })
                             .unwrap_or_else(|| rgba(&look_of(id))),
                     };
+                    if let Some(cache) = baked {
+                        let model = cache.get(&id.name(), 0);
+                        if let Some(q) = model
+                            .quads
+                            .iter()
+                            .find(|q| q.cull.is_some_and(|f| f.index() == face))
+                        {
+                            let image = images
+                                .entry(q.texture.to_string())
+                                .or_insert_with(|| cache.texture_image(&q.texture));
+                            if image.is_some() {
+                                let corners = quad.corners();
+                                let uv = corners.map(|corner| {
+                                    let u_high = corner[u] > quad.min[u];
+                                    let v_high = corner[v] > quad.min[v];
+                                    let vertex = q
+                                        .pos
+                                        .iter()
+                                        .position(|p| {
+                                            (p[u] > 0.5) == u_high && (p[v] > 0.5) == v_high
+                                        })
+                                        .unwrap_or(0);
+                                    q.uv[vertex]
+                                });
+                                let tint = if q.tint.is_some() {
+                                    let c = look_of(id).rgb;
+                                    [c[0], c[1], c[2], 255]
+                                } else {
+                                    [255; 4]
+                                };
+                                let clear = quad.is_clear();
+                                let index = if clear {
+                                    mesh.clear.len()
+                                } else {
+                                    mesh.opaque.len()
+                                };
+                                pending.push((
+                                    false,
+                                    clear,
+                                    index,
+                                    q.texture.to_string(),
+                                    uv,
+                                    tint,
+                                ));
+                            }
+                        }
+                    }
                     if quad.is_clear() {
                         mesh.clear.push(quad);
                     } else {
@@ -465,7 +528,31 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                                 normal: q.normal,
                                 rgba: color,
                             };
-                            if color[3] < 255 {
+                            let image = images
+                                .entry(q.texture.to_string())
+                                .or_insert_with(|| cache.texture_image(&q.texture));
+                            let textured = image.is_some();
+                            let clear = color[3] < 255 && !textured;
+                            let index = if clear {
+                                mesh.free_clear.len()
+                            } else {
+                                mesh.free_opaque.len()
+                            };
+                            if textured {
+                                pending.push((
+                                    true,
+                                    clear,
+                                    index,
+                                    q.texture.to_string(),
+                                    q.uv,
+                                    if q.tint.is_some() {
+                                        [lh.rgb[0], lh.rgb[1], lh.rgb[2], 255]
+                                    } else {
+                                        [255; 4]
+                                    },
+                                ));
+                            }
+                            if clear {
                                 mesh.free_clear.push(free);
                             } else {
                                 mesh.free_opaque.push(free);
@@ -494,6 +581,67 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                 }
             }
         }
+    }
+    if !pending.is_empty() {
+        let tiles: Vec<_> = images
+            .into_iter()
+            .filter_map(|(key, image)| {
+                image.map(|image| {
+                    let texture = cantera_core::mesh::Texture {
+                        width: image.width(),
+                        height: image.height(),
+                        rgba: image.pixels().map(|p| p.0).collect(),
+                    };
+                    (key, texture)
+                })
+            })
+            .collect();
+        let atlases = match cantera_core::atlas::Atlas::try_build_with_max(
+            tiles.clone(),
+            cantera_core::atlas::MAX_SIDE,
+        ) {
+            Ok(atlas) => vec![atlas],
+            Err(_) => tiles
+                .into_iter()
+                .map(|tile| cantera_core::atlas::Atlas::build(vec![tile]))
+                .collect(),
+        };
+        let mut slots = FxHashMap::default();
+        for atlas in atlases {
+            let keys: Vec<_> = pending
+                .iter()
+                .filter_map(|(_, _, _, key, _, _)| atlas.uv(key).map(|rect| (key.clone(), rect)))
+                .collect();
+            let image = std::sync::Arc::new(TextureAtlas {
+                side: atlas.side,
+                rgba: atlas.rgba,
+            });
+            for (key, rect) in keys {
+                slots.insert(key, (image.clone(), rect));
+            }
+        }
+        mesh.textures = pending
+            .into_iter()
+            .map(|(free, clear, index, key, uv, tint)| {
+                let (atlas, rect) = &slots[&key];
+                let uv = uv.map(|p| {
+                    [
+                        rect[0] + p[0] * (rect[2] - rect[0]),
+                        rect[1] + p[1] * (rect[3] - rect[1]),
+                    ]
+                });
+                (
+                    free,
+                    clear,
+                    index,
+                    TextureQuad {
+                        atlas: atlas.clone(),
+                        uv,
+                        tint,
+                    },
+                )
+            })
+            .collect();
     }
     mesh
 }
