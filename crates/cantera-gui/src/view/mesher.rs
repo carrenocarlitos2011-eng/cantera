@@ -2,10 +2,12 @@
 //! face is visible when its neighbor is air or not a full cube.
 
 use super::shape::{shape_of, Box16, Shape, CUBE};
+use cantera_core::model::BakedModel;
 use cantera_world::{BlockId, EditedWorld};
 use glam::IVec3;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Side of a section, in blocks.
 pub const SIDE: i32 = 16;
@@ -47,6 +49,11 @@ pub trait Voxels {
     fn shape(&self, _block: u32) -> &Shape {
         &CUBE
     }
+    /// The client model of a block, when a game jar is loaded; it wins over
+    /// [`Voxels::shape`].
+    fn model(&self, _block: u32) -> Option<Arc<BakedModel>> {
+        None
+    }
 }
 
 /// Blocks are their interned index, so air is 0.
@@ -69,11 +76,26 @@ impl Voxels for EditedWorld {
     }
 }
 
-/// A world whose blocks are drawn with the shapes their ids ask for.
+/// The client model of every interned block, by index; all `None` without
+/// a game jar.
+pub fn block_models() -> Vec<Option<Arc<BakedModel>>> {
+    let catalog = cantera_core::catalog::active();
+    let ids = (0..).map_while(BlockId::from_index);
+    match catalog.baked() {
+        Some(cache) => ids
+            .map(|id| (id != BlockId::AIR).then(|| cache.get(&id.name(), 0)))
+            .collect(),
+        None => ids.map(|_| None).collect(),
+    }
+}
+
+/// A world whose blocks are drawn with the shapes (or client models) their
+/// ids ask for.
 pub struct Shaped<'a> {
     world: &'a EditedWorld,
     /// Per interned block index.
     shapes: Vec<Shape>,
+    models: Vec<Option<Arc<BakedModel>>>,
 }
 
 impl<'a> Shaped<'a> {
@@ -82,7 +104,11 @@ impl<'a> Shaped<'a> {
             .map_while(BlockId::from_index)
             .map(|id| shape_of(&id.name()))
             .collect();
-        Shaped { world, shapes }
+        Shaped {
+            world,
+            shapes,
+            models: block_models(),
+        }
     }
 }
 
@@ -99,6 +125,9 @@ impl Voxels for Shaped<'_> {
     fn shape(&self, block: u32) -> &Shape {
         self.shapes.get(block as usize).unwrap_or(&CUBE)
     }
+    fn model(&self, block: u32) -> Option<Arc<BakedModel>> {
+        self.models.get(block as usize).cloned().flatten()
+    }
 }
 
 /// Faces of the two crossed planes of a plant, after the six box faces.
@@ -113,7 +142,7 @@ pub fn face_axes(face: u8) -> (usize, usize, usize) {
 /// One visible face of one cell (or a greedy-merged rectangle of full cubes),
 /// or one plane of a plant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quad {
+pub struct BoxQuad {
     pub cell: IVec3,
     /// Index into [`FACE_DIRS`], or one of [`CROSS_FACES`].
     pub face: u8,
@@ -127,15 +156,21 @@ pub struct Quad {
     pub scale: u8,
 }
 
-impl Quad {
+impl BoxQuad {
     /// A face of the full cube of `cell`.
-    pub fn cube_face(cell: IVec3, face: u8, block: u32) -> Quad {
-        Quad::merged_cube_face(cell, face, block, [1, 1], 1)
+    pub fn cube_face(cell: IVec3, face: u8, block: u32) -> BoxQuad {
+        BoxQuad::merged_cube_face(cell, face, block, [1, 1], 1)
     }
 
     /// A greedy-merged rectangle of full-cube faces starting at `cell`.
-    pub fn merged_cube_face(cell: IVec3, face: u8, block: u32, span: [u16; 2], scale: u8) -> Quad {
-        Quad {
+    pub fn merged_cube_face(
+        cell: IVec3,
+        face: u8,
+        block: u32,
+        span: [u16; 2],
+        scale: u8,
+    ) -> BoxQuad {
+        BoxQuad {
             cell,
             face,
             block,
@@ -146,8 +181,8 @@ impl Quad {
         }
     }
 
-    pub fn boxed(cell: IVec3, face: u8, block: u32, (min, max): Box16) -> Quad {
-        Quad {
+    pub fn boxed(cell: IVec3, face: u8, block: u32, (min, max): Box16) -> BoxQuad {
+        BoxQuad {
             cell,
             face,
             block,
@@ -155,6 +190,65 @@ impl Quad {
             max,
             span: [1, 1],
             scale: 1,
+        }
+    }
+}
+
+/// Something to draw: a box face, or quad `quad` of the client model of
+/// `block` placed at `cell`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quad {
+    Box(BoxQuad),
+    Free { cell: IVec3, block: u32, quad: u16 },
+}
+
+impl Quad {
+    pub fn block(&self) -> u32 {
+        match self {
+            Quad::Box(q) => q.block,
+            Quad::Free { block, .. } => *block,
+        }
+    }
+
+    pub fn cell(&self) -> IVec3 {
+        match self {
+            Quad::Box(q) => q.cell,
+            Quad::Free { cell, .. } => *cell,
+        }
+    }
+
+    pub fn as_box(&self) -> Option<&BoxQuad> {
+        match self {
+            Quad::Box(q) => Some(q),
+            Quad::Free { .. } => None,
+        }
+    }
+}
+
+/// How a block meets its neighbors in [`mesh_chunk`].
+#[derive(Clone)]
+struct Solid {
+    /// Drawn by the greedy full-cube pass.
+    cube: bool,
+    /// Hides the neighbor face touching each of its sides.
+    occludes: [bool; 6],
+    model: Option<Arc<BakedModel>>,
+}
+
+fn solid_of(v: &impl Voxels, block: u32) -> Solid {
+    match v.model(block) {
+        Some(m) => Solid {
+            cube: m.full_cube,
+            occludes: m.occludes,
+            model: Some(m),
+        },
+        None => {
+            let cube = matches!(v.shape(block), Shape::Cube);
+            Solid {
+                cube,
+                occludes: [cube; 6],
+                model: None,
+            }
         }
     }
 }
@@ -169,10 +263,27 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     }
     let base = key * SIDE;
     let mut quads = Vec::new();
+    let mut solids: HashMap<u32, Solid> = HashMap::new();
+    let mut solid = |block: u32| -> Solid {
+        solids
+            .entry(block)
+            .or_insert_with(|| solid_of(v, block))
+            .clone()
+    };
+    // Whether the neighbor across face `face` of the cell at `local` hides it.
+    let hidden = |local: IVec3, face: usize, solid: &mut dyn FnMut(u32) -> Solid| -> bool {
+        let n = local + FACE_DIRS[face];
+        let next = if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
+            cells[index_of(n)]
+        } else {
+            v.block(base + n)
+        };
+        next != 0 && solid(next).occludes[face ^ 1]
+    };
 
     // Greedy-merge full-cube faces per layer along each of the six directions.
     let mut mask = [0u32; (SIDE * SIDE) as usize];
-    for (face, &dir) in FACE_DIRS.iter().enumerate() {
+    for face in 0..FACE_DIRS.len() {
         let (d, u, v_axis) = face_axes(face as u8);
         for s in 0..SIDE {
             for b in 0..SIDE {
@@ -183,18 +294,8 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     l[v_axis] = b;
                     let local = IVec3::from_array(l);
                     let block = cells[index_of(local)];
-                    let visible = if block != 0 && matches!(v.shape(block), Shape::Cube) {
-                        let n = local + dir;
-                        let next =
-                            if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
-                                cells[index_of(n)]
-                            } else {
-                                v.block(base + n)
-                            };
-                        next == 0 || !matches!(v.shape(next), Shape::Cube)
-                    } else {
-                        false
-                    };
+                    let visible =
+                        block != 0 && solid(block).cube && !hidden(local, face, &mut solid);
                     mask[(a + b * SIDE) as usize] = if visible { block } else { 0 };
                 }
             }
@@ -228,35 +329,55 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     l[d] = s;
                     l[u] = a;
                     l[v_axis] = b;
-                    quads.push(Quad::merged_cube_face(
+                    quads.push(Quad::Box(BoxQuad::merged_cube_face(
                         base + IVec3::from_array(l),
                         face as u8,
                         block,
                         [w as u16, h as u16],
                         1,
-                    ));
+                    )));
                     a += w;
                 }
             }
         }
     }
 
-    // Non-cube shapes and crossed planes are emitted unmerged.
+    // Client models, non-cube shapes and crossed planes are emitted unmerged.
     for (i, &block) in cells.iter().enumerate() {
         if block == 0 {
+            continue;
+        }
+        let this = solid(block);
+        if this.cube {
+            continue;
+        }
+        let local = local_of(i);
+        let cell = base + local;
+        if let Some(model) = &this.model {
+            for (k, q) in model.quads.iter().enumerate() {
+                if q.cull.is_some_and(|f| hidden(local, f.index(), &mut solid)) {
+                    continue;
+                }
+                quads.push(Quad::Free {
+                    cell,
+                    block,
+                    quad: k as u16,
+                });
+            }
             continue;
         }
         match v.shape(block) {
             Shape::Cube => {}
             Shape::Boxes(boxes) => {
-                let cell = base + local_of(i);
                 for b in boxes {
-                    quads.extend((0..6).map(|f| Quad::boxed(cell, f, block, *b)));
+                    quads.extend((0..6).map(|f| Quad::Box(BoxQuad::boxed(cell, f, block, *b))));
                 }
             }
             Shape::Cross => {
-                let cell = base + local_of(i);
-                quads.extend(CROSS_FACES.map(|f| Quad::boxed(cell, f, block, ([0; 3], [16; 3]))));
+                quads.extend(
+                    CROSS_FACES
+                        .map(|f| Quad::Box(BoxQuad::boxed(cell, f, block, ([0; 3], [16; 3])))),
+                );
             }
         }
     }
@@ -426,13 +547,13 @@ pub fn mesh_chunk_lod(v: &impl Voxels, key: IVec3, step: u32) -> Vec<Quad> {
                     l[d] = s * step_i;
                     l[u] = a * step_i;
                     l[v_axis] = b * step_i;
-                    quads.push(Quad::merged_cube_face(
+                    quads.push(Quad::Box(BoxQuad::merged_cube_face(
                         base + IVec3::from_array(l),
                         face as u8,
                         block,
                         [w as u16, h as u16],
                         step as u8,
-                    ));
+                    )));
                     a += w;
                 }
             }
@@ -498,6 +619,29 @@ pub fn remesh_is_big(cells: usize) -> bool {
 mod tests {
     use super::*;
 
+    // These worlds have no client models: every quad is a box face.
+    fn boxes(quads: Vec<Quad>) -> Vec<BoxQuad> {
+        quads
+            .into_iter()
+            .map(|q| *q.as_box().expect("no client models here"))
+            .collect()
+    }
+
+    fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<BoxQuad> {
+        boxes(super::mesh_chunk(v, key))
+    }
+
+    fn mesh_chunk_lod(v: &impl Voxels, key: IVec3, step: u32) -> Vec<BoxQuad> {
+        boxes(super::mesh_chunk_lod(v, key, step))
+    }
+
+    fn mesh_all(v: &(impl Voxels + Sync)) -> HashMap<IVec3, Vec<BoxQuad>> {
+        super::mesh_all(v)
+            .into_iter()
+            .map(|(k, q)| (k, boxes(q)))
+            .collect()
+    }
+
     /// Blocks in a map; every section holding a stored cell (even air)
     /// exists. Block 1 is a cube, 2 a slab, 3 a plant.
     #[derive(Default)]
@@ -555,7 +699,7 @@ mod tests {
         }
     }
 
-    fn covered_area(quads: &[Quad]) -> usize {
+    fn covered_area(quads: &[BoxQuad]) -> usize {
         quads
             .iter()
             .map(|q| usize::from(q.span[0]) * usize::from(q.span[1]))
@@ -842,7 +986,7 @@ mod tests {
     }
 
     /// Expands merged quads into the unit `(cell, face, block)` faces they cover.
-    fn expand_quads(quads: &[Quad]) -> HashSet<(IVec3, u8, u32)> {
+    fn expand_quads(quads: &[BoxQuad]) -> HashSet<(IVec3, u8, u32)> {
         let mut out = HashSet::new();
         for q in quads {
             if q.face >= 6 {

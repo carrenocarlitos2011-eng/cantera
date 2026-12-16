@@ -36,15 +36,21 @@ use crate::tools::{
     MAX_RADIUS,
 };
 use crate::ui_kit;
-use crate::view::atlas::{block_keys, block_tiles, flat_tile, Atlas};
+use crate::view::atlas::{
+    block_keys, block_tiles, flat_tile, model_keys, model_tiles, Atlas, Sprites,
+};
 use crate::view::camera::OrbitCamera;
 use crate::view::mesher::{
-    dirty_chunks, lod_level, mesh_all, mesh_chunk_lod, mesh_keys, remesh_is_big, Quad, Shaped, SIDE,
+    block_models, dirty_chunks, lod_level, mesh_all, mesh_chunk_lod, mesh_keys, remesh_is_big,
+    Quad, Shaped, SIDE,
 };
 use crate::view::pick::{neighbor, pick, Hit};
-use crate::view::render::{SceneCallback, SceneResources, NO_HIGHLIGHT};
+use crate::view::render::{
+    model_vertices, quad_vertices, SceneCallback, SceneResources, Vertex, NO_HIGHLIGHT,
+};
 use crate::view::shape::texture_sources;
 use crate::world_ops;
+use cantera_core::model::BakedModel;
 use cantera_core::{
     format_count, python::find_python, version, BlockFaces, BlockTable, FillMode, ModelParams,
     PaletteSource, SizeSpec, Stage, Up, PRESETS,
@@ -165,6 +171,12 @@ pub struct CanteraApp {
     atlas_texture: Option<egui::TextureHandle>,
     /// Atlas UVs of each face, per block ref of the edited grid.
     uvs: Vec<[[f32; 4]; 6]>,
+    /// Textures of client models, by model texture name.
+    sprites: Sprites,
+    /// Client model per block ref; what [`Quad::Free`] indexes.
+    models: Vec<Option<Arc<BakedModel>>>,
+    /// Atlas UVs of each client-model quad, per block ref.
+    free_uvs: Vec<Vec<[f32; 4]>>,
     chunks: HashMap<IVec3, Vec<Quad>>,
     chunk_lod: HashMap<IVec3, u32>,
     lod_cache: HashMap<(IVec3, u32), Vec<Quad>>,
@@ -355,6 +367,9 @@ impl CanteraApp {
             atlas: None,
             atlas_texture: None,
             uvs: Vec::new(),
+            sprites: Sprites::new(),
+            models: Vec::new(),
+            free_uvs: Vec::new(),
             chunks: HashMap::new(),
             chunk_lod: HashMap::new(),
             lod_cache: HashMap::new(),
@@ -460,6 +475,10 @@ impl CanteraApp {
             }
         }
         self.faces.clear();
+        self.sprites.clear();
+        if self.jars.is_empty() {
+            cantera_core::catalog::install(cantera_core::catalog::BlockCatalog::bundled());
+        }
         self.texture_requests.reset();
         self.request_textures();
     }
@@ -482,6 +501,7 @@ impl CanteraApp {
             .blocks
             .iter()
             .map(|b| b.id.clone())
+            .chain(names.iter().map(|n| n.to_string()))
             .chain(names.iter().flat_map(|n| texture_sources(n)))
             .collect();
         if let Some(ids) = self
@@ -727,12 +747,29 @@ impl CanteraApp {
                             Applied::Ignored => {}
                         }
                     }
-                    Ok(Output::Textures(faces)) => {
+                    Ok(Output::Textures(faces, sprites, catalog)) => {
+                        if gen != self.assets_gen || self.jars.is_empty() {
+                            continue;
+                        }
+                        cantera_core::catalog::install(catalog);
                         self.texture_requests
                             .received(faces.iter().map(|(id, _)| id.as_str()));
                         self.faces.extend(faces);
+                        self.sprites.extend(sprites);
+                        let before = self.models.clone();
                         self.rebuild_atlas(ctx);
-                        self.upload_all();
+                        let changed = before.len() != self.models.len()
+                            || before.iter().zip(&self.models).any(|(a, b)| match (a, b) {
+                                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                                (None, None) => false,
+                                _ => true,
+                            });
+                        if changed {
+                            // The jar's client models just arrived.
+                            self.remesh_all();
+                        } else {
+                            self.upload_all();
+                        }
                     }
                     Ok(Output::ColorsBuilt(path)) => self.colors_built(path),
                     Ok(Output::Exported { revision, .. }) => {
@@ -1299,6 +1336,10 @@ impl CanteraApp {
         if textures_changed {
             self.settings_error = None;
             self.load_textures();
+            if self.jars.is_empty() {
+                self.rebuild_atlas(ctx);
+                self.remesh_all();
+            }
         }
         if generate {
             if let Some(output) = rfd::FileDialog::new()
@@ -1325,6 +1366,11 @@ impl CanteraApp {
         };
         let mut tiles = vec![flat_tile(GRAY)];
         let names = interned_names();
+        for (name, model) in names.iter().zip(block_models()) {
+            if let Some(m) = model {
+                tiles.extend(model_tiles(name, &m, &self.sprites));
+            }
+        }
         let ids = table
             .blocks
             .iter()
@@ -1332,7 +1378,10 @@ impl CanteraApp {
             .chain(names.iter().map(|n| &**n));
         for id in ids {
             match resolve(&self.faces, id, &table) {
-                (Some(f), _) => tiles.extend(block_tiles(id, f)),
+                (Some(f), rgb) => {
+                    tiles.extend(block_tiles(id, f));
+                    tiles.push(flat_tile(rgb));
+                }
                 (None, rgb) => tiles.push(flat_tile(rgb)),
             }
         }
@@ -1357,13 +1406,30 @@ impl CanteraApp {
             return;
         };
         let gray = atlas.uv(&flat_tile(GRAY).0).unwrap_or([0.0; 4]);
-        self.uvs = interned_names()
+        let names = interned_names();
+        let models = block_models();
+        self.uvs = names
             .iter()
             .map(|name| {
                 let (faces, rgb) = resolve(&self.faces, name, table);
                 block_keys(name, faces, rgb).map(|k| atlas.uv(&k).unwrap_or(gray))
             })
             .collect();
+        self.free_uvs = names
+            .iter()
+            .zip(&models)
+            .map(|(name, model)| match model {
+                Some(m) => {
+                    let (_, rgb) = resolve(&self.faces, name, table);
+                    model_keys(name, m, &self.sprites, rgb)
+                        .iter()
+                        .map(|k| atlas.uv(k).unwrap_or(gray))
+                        .collect()
+                }
+                None => Vec::new(),
+            })
+            .collect();
+        self.models = models;
     }
 
     /// Gives the GPU the model's triangles (none for a schematic).
@@ -1398,10 +1464,54 @@ impl CanteraApp {
         });
     }
 
-    fn uv_of(&self, q: &Quad) -> [f32; 4] {
-        // The planes of a plant show the side texture.
-        let face = if q.face >= 6 { 4 } else { q.face as usize };
-        self.uvs.get(q.block as usize).map_or([0.0; 4], |f| f[face])
+    fn vertices_of(&self, q: &Quad) -> [Vertex; 4] {
+        match *q {
+            Quad::Box(ref b) => {
+                // The planes of a plant show the side texture.
+                let face = if b.face >= 6 { 4 } else { b.face as usize };
+                let uv = self.uvs.get(b.block as usize).map_or([0.0; 4], |f| f[face]);
+                if b.face < 6 {
+                    if let Some(model) = self.models.get(b.block as usize).and_then(Option::as_ref)
+                    {
+                        if model.full_cube {
+                            if let Some((i, baked)) = model
+                                .quads
+                                .iter()
+                                .enumerate()
+                                .find(|(_, q)| q.cull.is_some_and(|f| f.index() == face))
+                            {
+                                if let Some(&slot) =
+                                    self.free_uvs.get(b.block as usize).and_then(|u| u.get(i))
+                                {
+                                    return crate::view::render::cube_model_vertices(
+                                        b, baked, slot,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                quad_vertices(b, uv)
+            }
+            Quad::Free { cell, block, quad } => {
+                let (b, k) = (block as usize, quad as usize);
+                let model = self.models.get(b).and_then(Option::as_ref);
+                match model.and_then(|m| m.quads.get(k)) {
+                    Some(baked) => {
+                        let uv = self
+                            .free_uvs
+                            .get(b)
+                            .and_then(|u| u.get(k))
+                            .copied()
+                            .unwrap_or([0.0; 4]);
+                        model_vertices(cell, block, baked, uv)
+                    }
+                    // Meshed against models that changed since: a remesh
+                    // is on its way, draw nothing meanwhile.
+                    None => [bytemuck::Zeroable::zeroed(); 4],
+                }
+            }
+        }
     }
 
     fn active_quads(&self, chunk: IVec3) -> &[Quad] {
@@ -1475,7 +1585,8 @@ impl CanteraApp {
         let mut limited = false;
         for &chunk in self.chunks.keys() {
             let quads = self.active_quads(chunk);
-            limited |= !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.uv_of(q));
+            limited |=
+                !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.vertices_of(q));
         }
         self.preview_limited = limited;
     }
@@ -1494,7 +1605,7 @@ impl CanteraApp {
         let mut limited = self.preview_limited;
         for chunk in keys {
             let quads = self.active_quads(chunk);
-            if !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.uv_of(q)) {
+            if !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.vertices_of(q)) {
                 limited = true;
             }
         }

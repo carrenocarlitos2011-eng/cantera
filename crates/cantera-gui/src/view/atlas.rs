@@ -6,8 +6,13 @@
 
 use super::shape::tint_of;
 pub use cantera_core::mesh::Texture;
-use cantera_core::BlockFaces;
+use cantera_core::model::{BakedModel, BakedQuad};
+use cantera_core::{BlockFaces, FaceTexture};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Model textures by the name model files give them.
+pub type Sprites = HashMap<Arc<str>, Arc<FaceTexture>>;
 
 /// Largest atlas side; wgpu's default limit for 2D textures.
 pub const MAX_SIDE: u32 = 8192;
@@ -239,6 +244,48 @@ fn multiply(texture: &Texture, rgb: [u8; 3]) -> Texture {
     }
 }
 
+/// The texture of a client-model quad of block `id`, and its atlas key:
+/// tinted quads get their own slot, like tinted faces.
+fn model_sprite<'a>(
+    id: &str,
+    q: &BakedQuad,
+    sprites: &'a Sprites,
+) -> Option<(String, &'a FaceTexture, Option<[u8; 3]>)> {
+    let sprite = sprites.get(&q.texture)?;
+    let tint = q.tint.and(preview_tint(id)).map(|(rgb, _)| rgb);
+    let key = match tint {
+        Some(rgb) => format!("{}{}", sprite.key, hex(rgb)),
+        None => sprite.key.clone(),
+    };
+    Some((key, sprite, tint))
+}
+
+/// Atlas key of each quad of a block's client model; `rgb` flat when its
+/// texture is missing.
+pub fn model_keys(id: &str, model: &BakedModel, sprites: &Sprites, rgb: [u8; 3]) -> Vec<String> {
+    model
+        .quads
+        .iter()
+        .map(|q| model_sprite(id, q, sprites).map_or_else(|| hex(rgb), |(key, ..)| key))
+        .collect()
+}
+
+/// The tiles [`model_keys`] names, tints applied.
+pub fn model_tiles(id: &str, model: &BakedModel, sprites: &Sprites) -> Vec<(String, Texture)> {
+    model
+        .quads
+        .iter()
+        .filter_map(|q| model_sprite(id, q, sprites))
+        .map(|(key, sprite, tint)| {
+            let texture = match tint {
+                Some(rgb) => multiply(&sprite.image, rgb),
+                None => sprite.image.clone(),
+            };
+            (key, texture)
+        })
+        .collect()
+}
+
 /// A solid tile for a flat color, keyed `#rrggbb`.
 pub fn flat_tile(rgb: [u8; 3]) -> (String, Texture) {
     let n = FLAT_TILE;
@@ -453,5 +500,27 @@ mod tests {
         assert_eq!(keys, std::array::from_fn(|i| format!("t{i}")));
         let tiles = block_tiles("minecraft:stone", &faces);
         assert!(tiles.iter().all(|t| t.1.rgba[0] == [50, 50, 50, 255]));
+    }
+
+    #[test]
+    fn atlas_contains_each_baked_model_texture() {
+        let model = cantera_core::model::fallback("minecraft:oak_slab[type=bottom]");
+        let sprites: Sprites = model
+            .quads
+            .iter()
+            .map(|q| {
+                (
+                    q.texture.clone(),
+                    Arc::new(FaceTexture {
+                        key: q.texture.to_string(),
+                        image: solid(2, [120, 130, 140, 255]),
+                    }),
+                )
+            })
+            .collect();
+        let atlas = Atlas::build(model_tiles("minecraft:oak_slab", &model, &sprites));
+        for key in model_keys("minecraft:oak_slab", &model, &sprites, [0; 3]) {
+            assert!(atlas.uv(&key).is_some(), "missing {key}");
+        }
     }
 }

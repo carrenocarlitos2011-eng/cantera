@@ -104,27 +104,35 @@ impl TextureLibrary {
         self.load(paths)
     }
 
+    /// A texture named as in model files (`block/stone`,
+    /// `minecraft:block/stone`); the key is its path inside the archives.
+    pub fn texture(&mut self, name: &str) -> Option<Arc<FaceTexture>> {
+        let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
+        self.read(format!("assets/{ns}/textures/{path}.png"))
+    }
+
+    fn read(&mut self, path: String) -> Option<Arc<FaceTexture>> {
+        if let Some(cached) = self.cache.get(&path) {
+            return cached.clone();
+        }
+        let loaded = self
+            .layers
+            .read(&path)
+            .and_then(|b| first_frame(&b))
+            .map(|image| {
+                Arc::new(FaceTexture {
+                    key: path.clone(),
+                    image,
+                })
+            });
+        self.cache.insert(path, loaded.clone());
+        loaded
+    }
+
     fn load(&mut self, paths: [String; 6]) -> Option<BlockFaces> {
         let mut faces = Vec::with_capacity(6);
         for path in paths {
-            let texture = match self.cache.get(&path) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let loaded =
-                        self.layers
-                            .read(&path)
-                            .and_then(|b| first_frame(&b))
-                            .map(|image| {
-                                Arc::new(FaceTexture {
-                                    key: path.clone(),
-                                    image,
-                                })
-                            });
-                    self.cache.insert(path, loaded.clone());
-                    loaded
-                }
-            }?;
-            faces.push(texture);
+            faces.push(self.read(path)?);
         }
         Some(BlockFaces {
             faces: faces.try_into().ok()?,
@@ -406,6 +414,18 @@ mod tests {
             lib.preview_faces("minecraft:oak_planks").unwrap().faces[0].key
         );
         assert!(lib.preview_faces("minecraft:nope").is_none());
+    }
+
+    #[test]
+    fn texture_by_model_name_shares_the_face_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let jar = shapes_jar(dir.path());
+        let mut lib = TextureLibrary::open(&[jar], &[]).unwrap();
+        let named = lib.texture("block/oak_planks").expect("planks texture");
+        assert_eq!(named.key, "assets/minecraft/textures/block/oak_planks.png");
+        let prefixed = lib.texture("minecraft:block/oak_planks").unwrap();
+        assert!(Arc::ptr_eq(&named, &prefixed));
+        assert!(lib.texture("block/nope").is_none());
     }
 
     #[test]

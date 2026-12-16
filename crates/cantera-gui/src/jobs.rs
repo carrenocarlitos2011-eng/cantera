@@ -5,18 +5,19 @@
 //! `Report::is_cancelled`.
 
 use crate::project_file::{self, ProjectFile};
+use cantera_core::catalog::BlockCatalog;
 use cantera_core::colorgen::build_table;
 use cantera_core::import;
 use cantera_core::version::{self, McVersion};
 use cantera_core::{
-    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, GridParams, ModelParams, Pipeline,
-    Report, Stage, TextureLibrary, Warning,
+    match_grid, BlockFaces, BlockGrid, BlockTable, CanteraError, FaceTexture, GridParams,
+    ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
 };
 use cantera_world::{
     CheckOptions, CheckReport, EditedWorld, IBox, Template, UVec3, World, WorldOptions,
 };
 use glam::Vec3;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -178,7 +179,13 @@ pub struct Converted {
 
 pub enum Output {
     Converted(Box<Converted>),
-    Textures(Vec<(String, Option<BlockFaces>)>),
+    /// Preview faces per block id, and the textures their client models
+    /// name (by model texture name), when a game jar is loaded.
+    Textures(
+        Vec<(String, Option<BlockFaces>)>,
+        Vec<(Arc<str>, Arc<FaceTexture>)>,
+        BlockCatalog,
+    ),
     ColorsBuilt(PathBuf),
     Exported {
         path: PathBuf,
@@ -253,7 +260,7 @@ impl Report for JobReport {
 #[derive(Default)]
 struct LaneState {
     pipeline: Option<Pipeline>,
-    library: Option<(Vec<PathBuf>, Vec<PathBuf>, TextureLibrary)>,
+    library: Option<(Vec<PathBuf>, Vec<PathBuf>, TextureLibrary, BlockCatalog)>,
 }
 
 fn dedup(all: impl IntoIterator<Item = Warning>) -> Vec<Warning> {
@@ -353,15 +360,19 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             })))
         }
         Job::Textures { jars, packs, ids } => {
-            let same = matches!(&state.library, Some((j, p, _)) if *j == jars && *p == packs);
+            let same = matches!(&state.library, Some((j, p, _, _)) if *j == jars && *p == packs);
             if !same {
                 state.library = None;
                 let lib = TextureLibrary::open(&jars, &packs)?;
-                state.library = Some((jars, packs, lib));
+                // The same jars give the client models the viewport draws;
+                // without them the hand-written shapes stay in use.
+                let catalog = BlockCatalog::from_client(&jars, &packs, report)?;
+                state.library = Some((jars, packs, lib, catalog));
             }
-            let (_, _, lib) = state.library.as_mut().expect("opened above");
+            let (_, _, lib, catalog) = state.library.as_mut().expect("opened above");
             let total = ids.len() as u64;
             let mut out = Vec::with_capacity(ids.len());
+            let mut sprites: HashMap<Arc<str>, Arc<FaceTexture>> = HashMap::new();
             for (i, id) in ids.into_iter().enumerate() {
                 if i % 64 == 0 {
                     if report.is_cancelled() {
@@ -369,11 +380,24 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                     }
                     report.progress(Stage::Load, i as u64, total);
                 }
+                if let Some(cache) = catalog.baked() {
+                    for q in &cache.get(&id, 0).quads {
+                        if !sprites.contains_key(&q.texture) {
+                            if let Some(t) = lib.texture(&q.texture) {
+                                sprites.insert(q.texture.clone(), t);
+                            }
+                        }
+                    }
+                }
                 let faces = lib.preview_faces(&id);
                 out.push((id, faces));
             }
             report.progress(Stage::Load, total, total);
-            Ok(Output::Textures(out))
+            Ok(Output::Textures(
+                out,
+                sprites.into_iter().collect(),
+                catalog.clone(),
+            ))
         }
         Job::BuildColors {
             jars,
@@ -820,7 +844,7 @@ mod tests {
             ids: vec!["minecraft:stone".into(), "minecraft:nope".into()],
         });
         match done(&mut w).1.unwrap() {
-            Output::Textures(t) => {
+            Output::Textures(t, _, _) => {
                 assert_eq!(t.len(), 2);
                 assert_eq!(t[0].0, "minecraft:stone");
                 assert!(t[0].1.is_some());

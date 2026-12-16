@@ -4,8 +4,9 @@
 
 use super::atlas::Atlas;
 use super::camera::aabb_visible;
-use super::mesher::{face_axes, Quad, SIDE};
+use super::mesher::{face_axes, BoxQuad, Quad, SIDE};
 use bytemuck::{Pod, Zeroable};
+use cantera_core::model::BakedQuad;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use glam::{IVec3, Mat4, Vec3};
@@ -58,7 +59,7 @@ const CROSS_UVS: [[[f32; 2]; 4]; 4] = [
 const CROSS_SHADE: f32 = 0.9;
 
 /// The four vertices of a quad (draw as triangles 0-1-2 and 0-2-3).
-pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
+pub fn quad_vertices(q: &BoxQuad, uv: [f32; 4]) -> [Vertex; 4] {
     let base = q.cell.as_vec3();
     let slot = [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]];
     if q.face >= 6 {
@@ -116,6 +117,68 @@ pub fn quad_vertices(q: &Quad, uv: [f32; 4]) -> [Vertex; 4] {
             block: q.block,
         }
     })
+}
+
+/// Largest texture coordinate of a model quad: the shader repeats tiles
+/// with `fract`, so a corner at exactly 1 would wrap to the far edge.
+const MAX_MODEL_UV: f32 = 1.0 - 1.0 / 1024.0;
+
+/// The vertices of quad `q` of a block's client model placed at `cell`,
+/// textured from the atlas slot `uv`.
+pub fn model_vertices(cell: IVec3, block: u32, q: &BakedQuad, uv: [f32; 4]) -> [Vertex; 4] {
+    let base = cell.as_vec3();
+    let slot = [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]];
+    // Each axis lit like the box face it faces, blended for slanted quads.
+    let [x, y, z] = q.normal;
+    let shade = if q.shade {
+        x * x * SHADE[0] + z * z * SHADE[4] + y * y * if y > 0.0 { SHADE[2] } else { SHADE[3] }
+    } else {
+        1.0
+    };
+    std::array::from_fn(|i| Vertex {
+        pos: (base + Vec3::from(q.pos[i])).into(),
+        uv: q.uv[i].map(|t| t.clamp(0.0, MAX_MODEL_UV)),
+        slot,
+        shade,
+        block,
+    })
+}
+
+/// Preserve the baked face's UV rotation and orientation over greedy repeats.
+pub fn cube_model_vertices(face: &BoxQuad, model: &BakedQuad, slot: [f32; 4]) -> [Vertex; 4] {
+    let mut vertices = quad_vertices(face, slot);
+    if face.scale > 1 {
+        return vertices;
+    }
+    let origin = Vec3::from(model.pos[0]);
+    let a = Vec3::from(model.pos[1]) - origin;
+    let b = Vec3::from(model.pos[3]) - origin;
+    for vertex in &mut vertices {
+        let p = Vec3::from(vertex.pos) - face.cell.as_vec3() - origin;
+        let u = p.dot(a) / a.length_squared();
+        let v = p.dot(b) / b.length_squared();
+        vertex.uv = std::array::from_fn(|i| {
+            model.uv[0][i]
+                + u * (model.uv[1][i] - model.uv[0][i])
+                + v * (model.uv[3][i] - model.uv[0][i])
+        });
+        if !model.shade {
+            vertex.shade = 1.0;
+        }
+    }
+    // Negative U signals LOD in the shader. Integer offsets preserve repeat
+    // sampling while keeping reversed, merged texture coordinates positive.
+    for axis in 0..2 {
+        let min = vertices
+            .iter()
+            .map(|v| v.uv[axis])
+            .fold(f32::INFINITY, f32::min);
+        let offset = (-min).max(0.0).ceil();
+        for vertex in &mut vertices {
+            vertex.uv[axis] += offset;
+        }
+    }
+    vertices
 }
 
 #[repr(C)]
@@ -529,7 +592,7 @@ impl SceneResources {
         queue: &wgpu::Queue,
         chunk: IVec3,
         quads: &[Quad],
-        uv: impl Fn(&Quad) -> [f32; 4],
+        vertices: impl Fn(&Quad) -> [Vertex; 4],
     ) -> bool {
         let old_faces = self.chunks.get(&chunk).map_or(0, |c| c.faces);
         if quads.is_empty() {
@@ -545,7 +608,7 @@ impl SceneResources {
             }
             return false;
         }
-        let vertices: Vec<Vertex> = quads.iter().flat_map(|q| quad_vertices(q, uv(q))).collect();
+        let vertices: Vec<Vertex> = quads.iter().flat_map(vertices).collect();
         let indices: Vec<u32> = (0..quads.len() as u32)
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
@@ -709,6 +772,24 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greedy_cube_uses_baked_rotated_uvs() {
+        let face = BoxQuad::merged_cube_face(IVec3::ZERO, 2, 1, [2, 3], 1);
+        let baked = BakedQuad {
+            pos: CORNERS[2],
+            uv: [[1., 0.], [0., 0.], [0., 1.], [1., 1.]],
+            texture: "block/test".into(),
+            tint: None,
+            cull: Some(cantera_core::model::Face::Up),
+            normal: [0., 1., 0.],
+            shade: true,
+        };
+        let vertices = cube_model_vertices(&face, &baked, [0., 0., 1., 1.]);
+        assert!(vertices.iter().all(|v| v.uv[0] >= 0.));
+        assert_eq!((vertices[1].uv[0] - vertices[0].uv[0]).abs(), 2.);
+        assert_eq!((vertices[3].uv[1] - vertices[0].uv[1]).abs(), 3.);
+    }
     use crate::view::mesher::FACE_DIRS;
     #[test]
     fn shader_is_valid_wgsl() {
@@ -772,23 +853,23 @@ mod tests {
     fn a_half_box_shows_half_the_texture() {
         // Top half of the cell: the side faces cover the upper part of the
         // texture, the top keeps its full area.
-        let q = Quad::boxed(IVec3::ZERO, 0, 1, ([0, 8, 0], [16, 16, 16]));
+        let q = BoxQuad::boxed(IVec3::ZERO, 0, 1, ([0, 8, 0], [16, 16, 16]));
         let v = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0]);
         let ts: Vec<f32> = v.iter().map(|v| v.uv[1]).collect();
         assert!(ts.iter().all(|t| *t <= 0.5 + 1e-6), "{ts:?}");
         let ys: Vec<f32> = v.iter().map(|v| v.pos[1]).collect();
         assert!(ys.iter().all(|y| *y >= 0.5 - 1e-6));
-        let bottom_half = Quad::boxed(IVec3::ZERO, 0, 1, ([0, 0, 0], [16, 8, 16]));
+        let bottom_half = BoxQuad::boxed(IVec3::ZERO, 0, 1, ([0, 0, 0], [16, 8, 16]));
         let v = quad_vertices(&bottom_half, [0.0, 0.0, 1.0, 1.0]);
         assert!(v.iter().all(|v| v.uv[1] >= 0.5 - 1e-6));
-        let top = Quad::boxed(IVec3::ZERO, 2, 1, ([0, 0, 0], [16, 8, 16]));
+        let top = BoxQuad::boxed(IVec3::ZERO, 2, 1, ([0, 0, 0], [16, 8, 16]));
         let v = quad_vertices(&top, [0.0, 0.0, 1.0, 1.0]);
         assert!(v.iter().all(|v| (v.pos[1] - 0.5).abs() < 1e-6));
     }
 
     #[test]
     fn a_box_face_points_outward_from_the_box() {
-        let q = Quad::boxed(IVec3::ZERO, 1, 1, ([4, 0, 4], [12, 16, 12]));
+        let q = BoxQuad::boxed(IVec3::ZERO, 1, 1, ([4, 0, 4], [12, 16, 12]));
         let p: Vec<Vec3> = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
             .iter()
             .map(|v| Vec3::from(v.pos))
@@ -805,7 +886,7 @@ mod tests {
     fn plant_planes_are_flat_cover_the_cell_and_face_opposite_ways() {
         let planes: Vec<Vec<Vec3>> = (6..=9u8)
             .map(|face| {
-                let q = Quad::boxed(IVec3::ZERO, face, 1, ([0; 3], [16; 3]));
+                let q = BoxQuad::boxed(IVec3::ZERO, face, 1, ([0; 3], [16; 3]));
                 quad_vertices(&q, [0.0, 0.0, 1.0, 1.0])
                     .iter()
                     .map(|v| Vec3::from(v.pos))
@@ -831,7 +912,7 @@ mod tests {
         let cell = IVec3::new(3, 4, 5);
         let shades = [0.8, 0.8, 1.0, 0.5, 0.6, 0.6];
         for face in 0..6u8 {
-            let q = Quad::cube_face(cell, face, 9);
+            let q = BoxQuad::cube_face(cell, face, 9);
             let v = quad_vertices(&q, [0.0, 0.0, 1.0, 1.0]);
             let p: Vec<Vec3> = v.iter().map(|v| Vec3::from(v.pos)).collect();
             let normal = FACE_DIRS[face as usize].as_vec3();
@@ -865,7 +946,7 @@ mod tests {
     #[test]
     fn merged_quad_uv_repeats_and_keeps_slot() {
         // +Y face: d=1, u=Z(2), v=X(0); span=[3, 2] means 3 along Z, 2 along X.
-        let q = Quad::merged_cube_face(IVec3::new(1, 2, 3), 2, 7, [3, 2], 1);
+        let q = BoxQuad::merged_cube_face(IVec3::new(1, 2, 3), 2, 7, [3, 2], 1);
         let v = quad_vertices(&q, [0.25, 0.5, 0.5, 0.75]);
         for vert in &v {
             assert_eq!(vert.slot, [0.25, 0.5, 0.25, 0.25]);
