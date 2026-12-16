@@ -135,13 +135,20 @@ pub fn model_vertices(cell: IVec3, block: u32, q: &BakedQuad, uv: [f32; 4]) -> [
     } else {
         1.0
     };
-    std::array::from_fn(|i| Vertex {
+    let mut vertices = std::array::from_fn(|i| Vertex {
         pos: (base + Vec3::from(q.pos[i])).into(),
         uv: q.uv[i].map(|t| t.clamp(0.0, MAX_MODEL_UV)),
         slot,
         shade,
         block,
-    })
+    });
+    // The preview culls back faces. Match the normal supplied by the model,
+    // keeping each position and its UV together when reversing the quad.
+    let [a, b, c, _] = q.pos.map(Vec3::from);
+    if (b - a).cross(c - a).dot(Vec3::from(q.normal)) < 0.0 {
+        vertices.swap(1, 3);
+    }
+    vertices
 }
 
 /// Preserve the baked face's UV rotation and orientation over greedy repeats.
@@ -1007,6 +1014,29 @@ mod tests {
         assert_eq!((vertices[3].uv[1] - vertices[0].uv[1]).abs(), 3.);
     }
     use crate::view::mesher::FACE_DIRS;
+    #[test]
+    fn model_vertices_face_outward_with_their_original_uvs() {
+        let mut positions = CORNERS[2];
+        positions.swap(1, 3);
+        let model = BakedQuad {
+            pos: positions,
+            uv: [[0., 0.], [0.5, 0.], [0.5, 0.5], [0., 0.5]],
+            texture: "block/test".into(),
+            tint: None,
+            cull: None,
+            normal: [0., 1., 0.],
+            layer: cantera_core::model::RenderLayer::Solid,
+            shade: true,
+        };
+        let vertices = model_vertices(IVec3::ZERO, 0, &model, [0., 0., 1., 1.]);
+        let [a, b, c, _] = vertices.map(|v| Vec3::from(v.pos));
+        assert!((b - a).cross(c - a).dot(Vec3::Y) > 0.);
+        for v in vertices {
+            let index = positions.iter().position(|p| *p == v.pos).unwrap();
+            assert_eq!(v.uv, model.uv[index]);
+        }
+    }
+
     #[test]
     fn shader_is_valid_wgsl() {
         use wgpu::naga;
