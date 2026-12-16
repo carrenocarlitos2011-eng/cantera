@@ -452,6 +452,7 @@ pub(crate) fn bake(
                 .transform_vector3(if back { Vec3::Z } else { -Vec3::Z })
                 .to_array(),
             shade: false,
+            layer: crate::model::RenderLayer::Cutout,
         });
     }
     model

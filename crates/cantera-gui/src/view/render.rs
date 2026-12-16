@@ -783,6 +783,7 @@ mod tests {
             tint: None,
             cull: Some(cantera_core::model::Face::Up),
             normal: [0., 1., 0.],
+            layer: cantera_core::model::RenderLayer::Solid,
             shade: true,
         };
         let vertices = cube_model_vertices(&face, &baked, [0., 0., 1., 1.]);

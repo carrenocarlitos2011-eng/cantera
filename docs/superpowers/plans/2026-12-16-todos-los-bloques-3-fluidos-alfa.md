@@ -112,7 +112,7 @@ sección 4.
       defecto `0x3F76E4`.
     - **Capas:** agua → `Translucent`, lava → `Solid`.
 
-- [ ] **Paso 1: pruebas que fallan:**
+- [x] **Paso 1: pruebas que fallan:**
   - `source_block_height_is_8_over_9`
   - `falling_water_full_height`
   - `corner_height_averages_neighbors` (valores escritos)
@@ -129,7 +129,7 @@ sección 4.
     (con texturas sintéticas)
   - proptest `fluid_quads_in_cell`: nivel y vecinos aleatorios; todo vértice
     en [0,1]³ y alturas en [0,1].
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
   en verde.
 - [ ] **Paso 3:** commit
   `feat(core): fluid mesher, waterlogging and render layers`.

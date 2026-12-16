@@ -56,6 +56,7 @@ pub(crate) struct Model {
     pub textures: HashMap<String, String>,
     pub elements: Option<Vec<Element>>,
     pub ambientocclusion: Option<bool>,
+    pub render_type: Option<String>,
 }
 
 fn textures<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>

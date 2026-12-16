@@ -3,7 +3,16 @@
 #![allow(dead_code)]
 mod bake;
 mod cache;
+pub mod fluid;
 mod json;
+pub use fluid::{fluid_of, mesh_fluid, Fluid};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenderLayer {
+    Solid,
+    Cutout,
+    Translucent,
+}
 mod resolve;
 
 use std::sync::Arc;
@@ -28,6 +37,7 @@ pub struct BakedQuad {
     pub cull: Option<Face>,
     pub normal: [f32; 3],
     pub shade: bool,
+    pub layer: RenderLayer,
 }
 
 /// The geometry and neighbor-occlusion information for a block state.

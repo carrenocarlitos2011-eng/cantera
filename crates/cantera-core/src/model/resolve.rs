@@ -15,6 +15,7 @@ pub(crate) struct ResolvedModel {
     pub textures: HashMap<String, String>,
     pub ambient_occlusion: bool,
     pub builtin: Option<String>,
+    pub render_type: Option<String>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ModelError {
@@ -89,6 +90,7 @@ pub(crate) fn resolve(layers: &mut Layers, model: &str) -> Result<ResolvedModel,
     let mut elements = None;
     let mut ambient = None;
     let mut builtin = None;
+    let mut render_type = None;
     loop {
         let (namespace, path) = identifier(&current);
         let canonical = format!("{namespace}:{path}");
@@ -117,6 +119,9 @@ pub(crate) fn resolve(layers: &mut Layers, model: &str) -> Result<ResolvedModel,
         if ambient.is_none() {
             ambient = parsed.ambientocclusion;
         }
+        if render_type.is_none() {
+            render_type = parsed.render_type;
+        }
         match parsed.parent {
             Some(parent) => current = parent,
             None => break,
@@ -127,6 +132,7 @@ pub(crate) fn resolve(layers: &mut Layers, model: &str) -> Result<ResolvedModel,
         textures,
         ambient_occlusion: ambient.unwrap_or(true),
         builtin,
+        render_type,
     })
 }
 pub(crate) fn texture_path(textures: &HashMap<String, String>, reference: &str) -> Option<String> {

@@ -173,6 +173,7 @@ pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
                     cull,
                     normal: normal.to_array(),
                     shade: element.shade,
+                    layer: super::RenderLayer::Solid,
                 });
                 if element.rotation.is_none()
                     && covers(element, face)
@@ -236,6 +237,7 @@ mod tests {
                 textures: [("all".into(), "block/test".into())].into_iter().collect(),
                 ambient_occlusion: true,
                 builtin: None,
+                render_type: None,
             },
         )
     }

@@ -76,6 +76,7 @@ impl Cuboid {
                     tint: None,
                     cull: None,
                     shade: true,
+                    layer: crate::model::RenderLayer::Solid,
                 }
             })
             .collect()

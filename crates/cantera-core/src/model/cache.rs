@@ -1,4 +1,4 @@
-use super::{BakedModel, BakedQuad, Face};
+use super::{BakedModel, BakedQuad, Face, RenderLayer};
 use crate::assets::{open_zip, Layers};
 use crate::report::{Report, Warning};
 use rayon::prelude::*;
@@ -21,6 +21,7 @@ pub struct BakedCache {
     warned_entity_textures: Mutex<std::collections::HashSet<String>>,
     colors: RwLock<FxHashMap<String, Option<[u8; 4]>>>,
     linear_colors: RwLock<FxHashMap<String, Option<(glam::Vec3, f32)>>>,
+    alpha_layers: RwLock<FxHashMap<String, RenderLayer>>,
     bake_count: std::sync::atomic::AtomicUsize,
 }
 
@@ -57,6 +58,7 @@ impl BakedCache {
             warned_entity_textures: Mutex::new(std::collections::HashSet::new()),
             colors: RwLock::new(FxHashMap::default()),
             linear_colors: RwLock::new(FxHashMap::default()),
+            alpha_layers: RwLock::new(FxHashMap::default()),
             bake_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
@@ -516,7 +518,60 @@ impl BakedCache {
             }
             return result;
         }
-        super::bake::bake(&resolved)
+        let mut result = super::bake::bake(&resolved);
+        // Bake each part separately to retain its inherited render type.
+        let mut offset = 0;
+        for part in &resolved {
+            let count: usize = part
+                .1
+                .elements
+                .iter()
+                .map(|element| {
+                    ["east", "west", "up", "down", "south", "north"]
+                        .iter()
+                        .filter(|face| element.faces.contains_key(**face))
+                        .count()
+                })
+                .sum();
+            let explicit = part.1.render_type.as_deref().and_then(|s| {
+                match s.strip_prefix("minecraft:").unwrap_or(s) {
+                    "solid" => Some(RenderLayer::Solid),
+                    "cutout" | "cutout_mipped" => Some(RenderLayer::Cutout),
+                    "translucent" => Some(RenderLayer::Translucent),
+                    _ => None,
+                }
+            });
+            for quad in &mut result.quads[offset..offset + count] {
+                quad.layer = explicit.unwrap_or_else(|| self.texture_layer(&quad.texture));
+            }
+            offset += count;
+        }
+        result
+    }
+
+    fn texture_layer(&self, texture: &str) -> RenderLayer {
+        if let Some(layer) = self.alpha_layers.read().unwrap().get(texture) {
+            return *layer;
+        }
+        let layer = self
+            .texture_image(texture)
+            .map_or(RenderLayer::Solid, |image| {
+                let mut layer = RenderLayer::Solid;
+                for pixel in image.pixels() {
+                    match pixel[3] {
+                        1..=254 => return RenderLayer::Translucent,
+                        0 => layer = RenderLayer::Cutout,
+                        _ => (),
+                    }
+                }
+                layer
+            });
+        *self
+            .alpha_layers
+            .write()
+            .unwrap()
+            .entry(texture.to_owned())
+            .or_insert(layer)
     }
 
     fn warn_once(&self, state: &str) {
@@ -571,6 +626,7 @@ pub fn fallback(state: &str) -> BakedModel {
             cull: None,
             normal,
             shade: true,
+            layer: RenderLayer::Cutout,
         };
         return BakedModel {
             quads: vec![
@@ -709,6 +765,7 @@ pub fn fallback(state: &str) -> BakedModel {
                 cull: None,
                 normal,
                 shade: true,
+                layer: RenderLayer::Solid,
             });
         }
     }
@@ -944,5 +1001,56 @@ mod tests {
             c.textures().iter().map(AsRef::as_ref).collect::<Vec<_>>(),
             vec!["block/stone"]
         );
+    }
+}
+
+#[cfg(test)]
+mod layer_task_tests {
+    use super::*;
+    use crate::assets::test_jar::Zip;
+    use crate::NoReport;
+    fn layer(alpha: u8, render_type: Option<&str>) -> RenderLayer {
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip = Zip::new();
+        zip.blockstate("test_block", r#"{"variants":{"":{"model":"block/test"}}}"#);
+        let rt = render_type
+            .map(|v| format!(r#", "render_type":"{v}""#))
+            .unwrap_or_default();
+        let model = format!(
+            r##"{{"textures":{{"all":"block/test"}},"elements":[{{"from":[0,0,0],"to":[16,16,16],"faces":{{"up":{{"texture":"#all"}}}}}}]{rt}}}"##
+        );
+        zip.file("assets/minecraft/models/block/test.json", model.as_bytes());
+        zip.file(
+            "assets/minecraft/textures/block/test.png",
+            &crate::assets::test_jar::png(1, 1, &[[1, 2, 3, alpha]]),
+        );
+        let path = zip.finish(dir.path(), "test.jar");
+        BakedCache::new(&[path], &[], Arc::new(NoReport))
+            .unwrap()
+            .get("minecraft:test_block", 0)
+            .quads[0]
+            .layer
+    }
+    #[test]
+    fn render_type_parsed_with_and_without_prefix() {
+        for value in ["translucent", "minecraft:translucent"] {
+            assert_eq!(layer(255, Some(value)), RenderLayer::Translucent);
+        }
+    }
+    #[test]
+    fn alpha_measured_when_no_render_type() {
+        assert_eq!(layer(127, None), RenderLayer::Translucent);
+    }
+    #[test]
+    fn ice_and_stained_glass_translucent() {
+        assert_eq!(layer(128, None), RenderLayer::Translucent);
+    }
+    #[test]
+    fn leaves_cutout() {
+        assert_eq!(layer(0, None), RenderLayer::Cutout);
+    }
+    #[test]
+    fn stone_solid() {
+        assert_eq!(layer(255, None), RenderLayer::Solid);
     }
 }
