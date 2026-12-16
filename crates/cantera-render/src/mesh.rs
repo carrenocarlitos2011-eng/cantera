@@ -358,6 +358,16 @@ fn push_box16(mesh: &mut Mesh, cell: IVec3, (lo, hi): Box16, color: [u8; 4]) {
     }
 }
 
+fn texture_tint(name: &str) -> [u8; 4] {
+    let rgb = if cantera_core::blockstate::base_id(name).trim_start_matches("minecraft:") == "water"
+    {
+        [63, 118, 228]
+    } else {
+        cantera_core::shape::tint_of(name).map_or([255; 3], |(rgb, _)| rgb)
+    };
+    [rgb[0], rgb[1], rgb[2], 255]
+}
+
 /// Meshes the section at `key`. `lod` 0 is every block (including non-cubic
 /// shapes like stairs, slabs, doors, fences and plants).
 pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
@@ -388,7 +398,26 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
             .or_insert_with(|| {
                 let name = b.name();
                 if cantera_core::entity_model::entity_kind(&name).is_some() {
-                    cache.get_entity(&name, &Default::default())
+                    let model = cache.get_entity(&name, &Default::default());
+                    if model.full_cube
+                        && matches!(
+                            cantera_core::entity_model::entity_kind(&name),
+                            Some(
+                                cantera_core::entity_model::EntityKind::Sign
+                                    | cantera_core::entity_model::EntityKind::HangingSign
+                            )
+                        )
+                    {
+                        std::sync::Arc::new(cantera_core::model::BakedModel {
+                            quads: Vec::new(),
+                            boxes: Vec::new(),
+                            occludes: [false; 6],
+                            full_cube: false,
+                            translucent_hint: false,
+                        })
+                    } else {
+                        model
+                    }
                 } else {
                     cache.get(&name, 0)
                 }
@@ -403,7 +432,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
             .or_insert_with(|| {
                 #[cfg(test)]
                 OCCLUSION_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                cache.get(&b.name(), 0)
+                default_model(cache, b)
             })
             .clone()
     };
@@ -577,9 +606,27 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                         .unwrap_or(0);
                                     q.uv[vertex]
                                 });
+                                let repeat =
+                                    q.uv.iter()
+                                        .all(|p| p.iter().all(|v| *v == 0.0 || *v == 1.0));
+                                let uv = if repeat {
+                                    let base = uv[0];
+                                    let du = [uv[1][0] - base[0], uv[1][1] - base[1]];
+                                    let dv = [uv[3][0] - base[0], uv[3][1] - base[1]];
+                                    [
+                                        base,
+                                        [base[0] + du[0] * w as f32, base[1] + du[1] * w as f32],
+                                        [
+                                            base[0] + du[0] * w as f32 + dv[0] * h as f32,
+                                            base[1] + du[1] * w as f32 + dv[1] * h as f32,
+                                        ],
+                                        [base[0] + dv[0] * h as f32, base[1] + dv[1] * h as f32],
+                                    ]
+                                } else {
+                                    uv
+                                };
                                 let tint = if q.tint.is_some() {
-                                    let c = look_of(id).rgb;
-                                    [c[0], c[1], c[2], 255]
+                                    texture_tint(&id.name())
                                 } else {
                                     [255; 4]
                                 };
@@ -596,7 +643,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     q.texture.to_string(),
                                     uv,
                                     tint,
-                                    false,
+                                    repeat,
                                 ));
                             }
                         }
@@ -653,7 +700,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                 .or_insert_with(|| {
                                     let f = fluid_of(&neighbor.name());
                                     let solid = if let Some(cache) = baked {
-                                        cache.get(&neighbor.name(), 0).occludes.iter().all(|v| *v)
+                                        default_model(cache, neighbor).occludes.iter().all(|v| *v)
                                             && !look(neighbor).invisible
                                     } else {
                                         !look(neighbor).invisible
@@ -711,7 +758,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     .or_insert_with(|| cache.texture_image(&q.texture));
                                 if image.is_some() {
                                     let tint = if q.tint.is_some() {
-                                        [fallback.rgb[0], fallback.rgb[1], fallback.rgb[2], 255]
+                                        texture_tint("minecraft:water")
                                     } else {
                                         [255; 4]
                                     };
@@ -792,7 +839,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                             if let Some(face) = q.cull {
                                 let neighbor = world.get(cell + dirs[face.index()]);
                                 if !look(neighbor).invisible
-                                    && cache.get(&neighbor.name(), 0).occludes[face.index() ^ 1]
+                                    && default_model(cache, neighbor).occludes[face.index() ^ 1]
                                 {
                                     continue;
                                 }
@@ -800,7 +847,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                             let mut color =
                                 cache.texture_color(&q.texture).unwrap_or_else(|| rgba(&lh));
                             if q.tint.is_some() {
-                                for (c, tint) in color[..3].iter_mut().zip(lh.rgb) {
+                                for (c, tint) in color[..3].iter_mut().zip(texture_tint(&name)) {
                                     *c = (u16::from(*c) * u16::from(tint) / 255) as u8;
                                 }
                             }
@@ -834,7 +881,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     q.texture.to_string(),
                                     q.uv,
                                     if q.tint.is_some() {
-                                        [lh.rgb[0], lh.rgb[1], lh.rgb[2], 255]
+                                        texture_tint(&name)
                                     } else {
                                         [255; 4]
                                     },
@@ -1268,6 +1315,72 @@ mod tests {
                 (q.size[u] * q.size[v]).round() as i64
             })
             .sum()
+    }
+
+    #[test]
+    fn biome_texture_multipliers_are_not_block_average_colors() {
+        assert_eq!(texture_tint("minecraft:oak_leaves"), [119, 171, 47, 255]);
+        assert_eq!(texture_tint("minecraft:fern"), [145, 189, 89, 255]);
+        assert_eq!(
+            texture_tint("minecraft:water[level=0]"),
+            [63, 118, 228, 255]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CANTERA_TEST_JAR"]
+    fn real_client_water_sign_and_stone_geometry() {
+        let jar = std::env::var_os("CANTERA_TEST_JAR").expect("CANTERA_TEST_JAR");
+        let catalog = cantera_core::catalog::BlockCatalog::from_client(
+            &[std::path::PathBuf::from(jar)],
+            &[],
+            &cantera_core::NoReport,
+        )
+        .unwrap();
+        cantera_core::catalog::install(catalog);
+        let mut world = World::new();
+        cube(&mut world, IVec3::ZERO, IVec3::new(3, 0, 3), "stone");
+        cube(
+            &mut world,
+            IVec3::new(0, 1, 0),
+            IVec3::new(0, 1, 0),
+            "water[level=0]",
+        );
+        cube(
+            &mut world,
+            IVec3::new(1, 1, 0),
+            IVec3::new(1, 1, 0),
+            "oak_stairs[facing=east,half=bottom,waterlogged=true]",
+        );
+        cube(
+            &mut world,
+            IVec3::new(3, 1, 3),
+            IVec3::new(3, 1, 3),
+            "oak_sign[rotation=0]",
+        );
+        let mesh = mesh_section(&world, IVec3::ZERO, 0);
+        assert!(mesh.free_clear.iter().any(|q| q
+            .corners
+            .iter()
+            .any(|p| (p[1] - (1.0 + 8.0 / 9.0)).abs() < 0.001)));
+        assert!(mesh.free_opaque.iter().any(|q| q
+            .corners
+            .iter()
+            .any(|p| p[0] > 1.0 && p[0] <= 2.0 && p[1] > 1.0)));
+        assert!(!mesh
+            .opaque
+            .iter()
+            .any(|q| q.min[0] >= 3.0 && q.min[1] >= 1.0 && q.min[2] >= 3.0));
+        assert!(mesh.opaque.iter().any(|q| q.face == 2
+            && q.min[1] == 1.0
+            && q.min[0] <= 3.0
+            && q.max()[0] >= 4.0
+            && q.min[2] <= 3.0
+            && q.max()[2] >= 4.0));
+        assert!(mesh
+            .textures
+            .iter()
+            .any(|(free, _, _, t)| !free && t.repeat_rect.is_some()));
     }
 
     #[test]

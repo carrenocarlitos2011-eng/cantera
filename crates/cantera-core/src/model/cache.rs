@@ -523,7 +523,12 @@ impl BakedCache {
                 self.warn_once(state);
                 return fallback();
             };
-            let props = crate::blockstate::properties(state);
+            let mut props = crate::blockstate::properties(state);
+            if name.ends_with("_stairs") {
+                props
+                    .entry("shape".to_owned())
+                    .or_insert_with(|| "straight".to_owned());
+            }
             let refs = super::resolve::select(&blockstate, &props, seed);
             if refs.is_empty() {
                 drop(layers);
