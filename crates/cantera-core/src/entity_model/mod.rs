@@ -7,10 +7,14 @@ pub mod chest;
 pub mod conduit;
 pub mod dynamic;
 pub mod part;
+pub mod pot;
 pub mod shulker;
+pub mod skull;
 use std::sync::Arc;
 #[cfg(test)]
 mod task2_tests;
+#[cfg(test)]
+mod task5_tests;
 
 pub(crate) fn model(
     boxes: &[(part::Cuboid, Arc<str>)],

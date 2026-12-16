@@ -69,6 +69,8 @@ impl BakedCache {
                     crate::entity_model::EntityKind::Sign
                         | crate::entity_model::EntityKind::HangingSign
                         | crate::entity_model::EntityKind::Banner
+                        | crate::entity_model::EntityKind::Skull
+                        | crate::entity_model::EntityKind::DecoratedPot
                 )
             )
         {
@@ -266,6 +268,45 @@ impl BakedCache {
         data: &crate::entity_model::EntityData,
     ) -> Arc<BakedModel> {
         use std::hash::{Hash, Hasher};
+        if matches!(
+            crate::entity_model::entity_kind(state),
+            Some(
+                crate::entity_model::EntityKind::Skull
+                    | crate::entity_model::EntityKind::DecoratedPot
+            )
+        ) {
+            let mut hasher = rustc_hash::FxHasher::default();
+            data.hash(&mut hasher);
+            let key = (state.to_owned(), hasher.finish());
+            let slot = {
+                let mut cache = self.entities.write().expect("entity cache lock poisoned");
+                Arc::clone(
+                    cache
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+                )
+            };
+            return Arc::clone(slot.get_or_init(|| {
+                let model = if crate::entity_model::entity_kind(state)
+                    == Some(crate::entity_model::EntityKind::Skull)
+                {
+                    crate::entity_model::skull::bake(
+                        state,
+                        data,
+                        &crate::entity_model::skull::data_dir(),
+                        &self.dynamic,
+                    )
+                } else {
+                    let mut layers = self.layers.lock().expect("model layers lock poisoned");
+                    crate::entity_model::pot::bake(state, data, |texture| {
+                        layers
+                            .read(&format!("assets/minecraft/textures/{texture}.png"))
+                            .is_some()
+                    })
+                };
+                Arc::new(model)
+            }));
+        }
         if crate::entity_model::entity_kind(state) == Some(crate::entity_model::EntityKind::Banner)
         {
             let mut hasher = rustc_hash::FxHasher::default();
