@@ -362,6 +362,45 @@ mod tests {
     }
 
     #[test]
+    fn tinted_leaves_use_default_foliage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut z = Zip::new();
+        z.version("1.21.4", 4189);
+        z.blockstate(
+            "oak_leaves",
+            r#"{"variants":{"":{"model":"minecraft:block/oak_leaves"}}}"#,
+        );
+        let faces = ["down", "up", "north", "south", "west", "east"]
+            .into_iter()
+            .map(|face| {
+                (
+                    face.to_string(),
+                    serde_json::json!({"texture":"#all", "tintindex":0}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let model = serde_json::json!({
+            "textures": {"all":"minecraft:block/oak_leaves"},
+            "elements": [{"from":[0,0,0],"to":[16,16,16],"faces":faces}]
+        });
+        z.file(
+            "assets/minecraft/models/block/oak_leaves.json",
+            model.to_string().as_bytes(),
+        );
+        z.file(
+            "assets/minecraft/textures/block/oak_leaves.png",
+            &solid(2, 2, [255, 255, 255, 255]),
+        );
+        let jar = z.finish(dir.path(), "leaves.jar");
+        let cache = crate::model::BakedCache::new(&[jar], &[], Arc::new(NoReport)).unwrap();
+        let result = measure(&cache, "minecraft:oak_leaves").unwrap();
+        assert!(result
+            .faces
+            .iter()
+            .all(|color| *color == [0x48, 0xb5, 0x18]));
+    }
+
+    #[test]
     fn measure_skips_non_cube() {
         let dir = tempfile::tempdir().unwrap();
         let jar = fake_jar(dir.path());

@@ -23,3 +23,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 tempfile = "3"
 proptest = "1"
+
+[[bench]]
+name = "convert_helmet"
+harness = false
