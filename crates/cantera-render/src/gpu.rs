@@ -318,14 +318,25 @@ fn texture_group(ctx: &Context, texture: Option<&TextureQuad>) -> wgpu::BindGrou
 
 fn upload(ctx: &Context, quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Chunk> {
     let mut chunks = Vec::new();
+    let mut atlas_ids = rustc_hash::FxHashMap::default();
+    let mut pointers = rustc_hash::FxHashMap::default();
+    let mut ids = Vec::with_capacity(quads.len());
+    for (_, texture) in quads {
+        let id = texture.map(|t| {
+            let pointer = std::sync::Arc::as_ptr(&t.atlas);
+            *pointers.entry(pointer).or_insert_with(|| {
+                let next = atlas_ids.len();
+                *atlas_ids.entry(t.atlas.as_ref()).or_insert(next)
+            })
+        });
+        ids.push(id);
+    }
+    let mut groups = rustc_hash::FxHashMap::default();
     let mut start = 0;
     while start < quads.len() {
-        let atlas = quads[start].1.map(|t| std::sync::Arc::as_ptr(&t.atlas));
+        let atlas = ids[start];
         let mut end = start + 1;
-        while end < quads.len()
-            && end - start < CHUNK_QUADS
-            && quads[end].1.map(|t| std::sync::Arc::as_ptr(&t.atlas)) == atlas
-        {
+        while end < quads.len() && end - start < CHUNK_QUADS && ids[end] == atlas {
             end += 1;
         }
         let part = &quads[start..end];
@@ -347,7 +358,10 @@ fn upload(ctx: &Context, quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Chu
                     usage: wgpu::BufferUsages::INDEX,
                 }),
             index_count: i.len() as u32,
-            texture_group: texture_group(ctx, part[0].1),
+            texture_group: groups
+                .entry(atlas)
+                .or_insert_with(|| texture_group(ctx, part[0].1))
+                .clone(),
         });
         start = end;
     }
@@ -617,5 +631,78 @@ impl GpuState {
             rgba,
         };
         Ok(if ssaa > 1 { big.downsample(ssaa) } else { big })
+    }
+}
+
+#[cfg(test)]
+mod atlas_reuse_tests {
+    use super::*;
+    use crate::mesh::TextureAtlas;
+    use cantera_core::model::RenderLayer;
+    use std::sync::Arc;
+
+    #[test]
+    fn sharing_identical_synthetic_atlases_preserves_cpu_pixels() {
+        use cantera_world::{IBox, IVec3};
+        let quad = FreeQuad {
+            corners: [
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 0.0, 2.0],
+                [0.0, 0.0, 2.0],
+            ],
+            normal: [0.0, 1.0, 0.0],
+            rgba: [255; 4],
+            layer: RenderLayer::Solid,
+        };
+        let texture = || TextureQuad {
+            atlas: Arc::new(TextureAtlas {
+                side: 2,
+                rgba: vec![
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+                ],
+            }),
+            uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            tint: [255; 4],
+            repeat_rect: None,
+        };
+        let a = texture();
+        let b = texture();
+        let cam = crate::view::camera(
+            &crate::view::View::Top,
+            &IBox::new(IVec3::ZERO, IVec3::splat(2)),
+            32,
+            32,
+        );
+        let quads = [&quad, &quad];
+        let before =
+            crate::raster::render_cpu(&quads, &[Some(&a), Some(&b)], &cam, [0, 0, 0, 255], 1);
+        let after =
+            crate::raster::render_cpu(&quads, &[Some(&a), Some(&a)], &cam, [0, 0, 0, 255], 1);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn equal_atlases_from_distinct_sections_share_one_gpu_chunk() {
+        let Ok(ctx) = create_context() else { return };
+        let quad = FreeQuad {
+            corners: [[0.0; 3]; 4],
+            normal: [0.0, 1.0, 0.0],
+            rgba: [255; 4],
+            layer: RenderLayer::Translucent,
+        };
+        let texture = || TextureQuad {
+            atlas: Arc::new(TextureAtlas {
+                side: 2,
+                rgba: vec![255; 16],
+            }),
+            uv: [[0.0; 2]; 4],
+            tint: [255; 4],
+            repeat_rect: None,
+        };
+        let a = texture();
+        let b = texture();
+        let chunks = upload(&ctx, &[(&quad, Some(&a)), (&quad, Some(&b))]);
+        assert_eq!(chunks.len(), 1);
     }
 }

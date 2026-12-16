@@ -14,6 +14,7 @@ pub struct BakedCache {
     layers: Mutex<Layers>,
     report: Arc<dyn Report + Send + Sync>,
     baked: RwLock<BakeMap>,
+    seed_periods: RwLock<FxHashMap<String, Option<u64>>>,
     entities: RwLock<BakeMap>,
     dynamic: crate::entity_model::dynamic::DynamicTextures,
     sign_font: std::sync::OnceLock<crate::entity_model::sign::Font>,
@@ -51,6 +52,7 @@ impl BakedCache {
             layers: Mutex::new(Layers(layers)),
             report,
             baked: RwLock::new(FxHashMap::default()),
+            seed_periods: RwLock::new(FxHashMap::default()),
             entities: RwLock::new(FxHashMap::default()),
             dynamic: Default::default(),
             sign_font: Default::default(),
@@ -78,6 +80,7 @@ impl BakedCache {
         {
             return self.get_entity(state, &Default::default());
         }
+        let seed = self.seed_period(state).map_or(seed, |period| seed % period);
         let key = (state.to_string(), seed);
         let existing = {
             self.baked
@@ -97,6 +100,50 @@ impl BakedCache {
             )
         };
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, seed))))
+    }
+
+    fn seed_period(&self, state: &str) -> Option<u64> {
+        if let Some(&period) = self.seed_periods.read().unwrap().get(state) {
+            return period;
+        }
+        let id = crate::blockstate::base_id(state);
+        let name = id.strip_prefix("minecraft:").unwrap_or(id);
+        let path = format!("assets/minecraft/blockstates/{name}.json");
+        let blockstate = self
+            .layers
+            .lock()
+            .unwrap()
+            .read(&path)
+            .and_then(|bytes| serde_json::from_slice::<super::json::BlockState>(&bytes).ok());
+        let mut period = Some(1u64);
+        if let Some(blockstate) = blockstate {
+            let choices = blockstate
+                .variants
+                .values()
+                .chain(blockstate.multipart.iter().map(|part| &part.apply));
+            for choice in choices {
+                let total = match choice {
+                    super::json::Choices::One(c) => u64::from(c.weight),
+                    super::json::Choices::Many(items) => {
+                        items.iter().map(|c| u64::from(c.weight)).sum()
+                    }
+                }
+                .max(1);
+                period = period.and_then(|p| {
+                    let (mut a, mut b) = (p, total);
+                    while b != 0 {
+                        (a, b) = (b, a % b);
+                    }
+                    (p / a).checked_mul(total)
+                });
+            }
+        }
+        *self
+            .seed_periods
+            .write()
+            .unwrap()
+            .entry(state.to_string())
+            .or_insert(period)
     }
 
     /// Loads a native-size texture from the active resource layers or dynamic cache.
@@ -861,6 +908,43 @@ mod tests {
             &c.get("minecraft:test_block", 0)
         ));
     }
+    #[test]
+    fn seed_independent_block_is_baked_once() {
+        let (_dir, c) = cache(
+            r#"{"variants":{"":{"model":"block/test"}}}"#,
+            Some(CUBE),
+            Arc::new(NoReport),
+        );
+        let first = c.get("minecraft:test_block", 0);
+        for seed in 1..100 {
+            assert_eq!(*first, *c.get("minecraft:test_block", seed));
+        }
+        assert_eq!(c.bake_count(), 1);
+    }
+
+    #[test]
+    fn weighted_variants_repeat_without_rebaking() {
+        let (_dir, c) = cache(
+            r#"{"variants":{"": [{"model":"block/test","weight":1},{"model":"block/missing","weight":1}]}}"#,
+            Some(CUBE),
+            Arc::new(NoReport),
+        );
+        let a = c.get("minecraft:test_block", 0);
+        let b = c.get("minecraft:test_block", 1);
+        assert_ne!(*a, *b);
+        for seed in 2..100 {
+            assert_eq!(
+                c.get("minecraft:test_block", seed).as_ref(),
+                if seed % 2 == 0 {
+                    a.as_ref()
+                } else {
+                    b.as_ref()
+                }
+            );
+        }
+        assert_eq!(c.bake_count(), 2);
+    }
+
     #[test]
     fn broken_model_falls_back_and_warns_once() {
         let report = Arc::new(CollectReport::default());
