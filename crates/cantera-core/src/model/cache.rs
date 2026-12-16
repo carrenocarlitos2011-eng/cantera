@@ -68,6 +68,7 @@ impl BakedCache {
                 Some(
                     crate::entity_model::EntityKind::Sign
                         | crate::entity_model::EntityKind::HangingSign
+                        | crate::entity_model::EntityKind::Banner
                 )
             )
         {
@@ -265,6 +266,36 @@ impl BakedCache {
         data: &crate::entity_model::EntityData,
     ) -> Arc<BakedModel> {
         use std::hash::{Hash, Hasher};
+        if crate::entity_model::entity_kind(state) == Some(crate::entity_model::EntityKind::Banner)
+        {
+            let mut hasher = rustc_hash::FxHasher::default();
+            data.hash(&mut hasher);
+            let key = (state.to_owned(), hasher.finish());
+            let slot = {
+                let mut cache = self.entities.write().expect("entity cache lock poisoned");
+                Arc::clone(
+                    cache
+                        .entry(key)
+                        .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+                )
+            };
+            return Arc::clone(slot.get_or_init(|| {
+                let model = {
+                    let mut layers = self.layers.lock().expect("model layers lock poisoned");
+                    crate::entity_model::banner::bake(
+                        state,
+                        data,
+                        &mut layers,
+                        &self.dynamic,
+                        |id| self.warn_once(&id),
+                    )
+                };
+                Arc::new(model.unwrap_or_else(|| {
+                    self.warn_once(state);
+                    self.entity_particle_box(state)
+                }))
+            }));
+        }
         if matches!(
             crate::entity_model::entity_kind(state),
             Some(

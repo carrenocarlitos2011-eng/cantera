@@ -1,4 +1,5 @@
 //! Infrastructure for block entity models.
+pub mod banner;
 pub mod bed;
 pub mod bell;
 pub mod book;
@@ -592,4 +593,6 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod banner_tests;
 pub mod sign;
