@@ -9,6 +9,109 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
+mod family;
+pub use family::{family, Family};
+
+/// Search catalog ids by normalized name, ordered by exact, prefix, suffix,
+/// then substring matches. Results within each rank are alphabetical.
+pub fn search<'a>(
+    catalog: &'a BlockCatalog,
+    query: &str,
+    family_filter: Option<Family>,
+    limit: usize,
+) -> Vec<&'a CatalogBlock> {
+    let query = normalize_name(query);
+    let mut matches: Vec<_> = catalog
+        .blocks()
+        .iter()
+        .filter_map(|block| {
+            if family_filter.is_some_and(|filter| family(&block.info.id) != filter) {
+                return None;
+            }
+            let name = normalize_name(&block.info.id);
+            let rank = match_name(&name, &query)?;
+            Some((rank, block))
+        })
+        .collect();
+    matches.sort_by(|(rank_a, a), (rank_b, b)| {
+        rank_a.cmp(rank_b).then_with(|| a.info.id.cmp(&b.info.id))
+    });
+    matches
+        .into_iter()
+        .take(limit)
+        .map(|(_, block)| block)
+        .collect()
+}
+
+/// Return the closest catalog ids, combining edit distance and search rank.
+pub fn suggest(catalog: &BlockCatalog, name: &str, n: usize) -> Vec<String> {
+    let query = normalize_name(name);
+    let mut candidates: Vec<_> = catalog
+        .blocks()
+        .iter()
+        .map(|block| {
+            let candidate = normalize_name(&block.info.id);
+            let edit = damerau_levenshtein(&query, &candidate);
+            let ranked_search = match_name(&candidate, &query).unwrap_or(4);
+            let distance = edit.min(ranked_search);
+            let length_delta = candidate.len().abs_diff(query.len());
+            (distance, length_delta, block.info.id.clone())
+        })
+        .collect();
+    candidates.sort();
+    candidates
+        .into_iter()
+        .take(n)
+        .map(|(_, _, id)| id)
+        .collect()
+}
+
+fn normalize_name(name: &str) -> String {
+    name.trim()
+        .to_ascii_lowercase()
+        .strip_prefix("minecraft:")
+        .unwrap_or(&name.trim().to_ascii_lowercase())
+        .replace(' ', "_")
+}
+
+fn match_name(candidate: &str, query: &str) -> Option<usize> {
+    if candidate == query {
+        Some(0)
+    } else if candidate.starts_with(query) {
+        Some(1)
+    } else if candidate.ends_with(query) {
+        Some(2)
+    } else if candidate.contains(query) {
+        Some(3)
+    } else {
+        None
+    }
+}
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut matrix = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, value) in matrix[0].iter_mut().enumerate() {
+        *value = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            matrix[i][j] = (matrix[i - 1][j] + 1)
+                .min(matrix[i][j - 1] + 1)
+                .min(matrix[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                matrix[i][j] = matrix[i][j].min(matrix[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    matrix[a.len()][b.len()]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockSource {
     Bundled,
@@ -196,6 +299,73 @@ mod tests {
     use std::sync::Mutex;
 
     static INSTALL_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn search_normalizes() {
+        let catalog = BlockCatalog::bundled();
+        for query in ["Oak Stairs", "oak_stairs", "minecraft:oak_stairs"] {
+            let results = search(&catalog, query, None, 1);
+            assert_eq!(results[0].info.id, "minecraft:oak_stairs");
+        }
+    }
+
+    #[test]
+    fn search_ranks_exact_prefix_suffix_contains() {
+        let catalog = BlockCatalog::bundled();
+        let ids: Vec<_> = search(&catalog, "stone", None, usize::MAX)
+            .iter()
+            .map(|b| b.info.id.as_str())
+            .collect();
+        assert_eq!(ids[0], "minecraft:stone");
+        let rank = |id: &str| ids.iter().position(|candidate| *candidate == id).unwrap();
+        assert!(rank("minecraft:stone_bricks") < rank("minecraft:sandstone"));
+        assert!(rank("minecraft:sandstone") < rank("minecraft:redstone_block"));
+    }
+
+    #[test]
+    fn search_filters_by_family() {
+        let catalog = BlockCatalog::bundled();
+        let results = search(&catalog, "oak", Some(Family::Wood), 20);
+        assert!(!results.is_empty());
+        assert!(results.iter().all(|b| family(&b.info.id) == Family::Wood));
+    }
+
+    #[test]
+    fn suggest_typos() {
+        let catalog = BlockCatalog::bundled();
+        for (typo, expected) in [
+            ("oak_stair", "minecraft:oak_stairs"),
+            ("stone_brick", "minecraft:stone_bricks"),
+            ("glas", "minecraft:glass"),
+            ("redstone_torh", "minecraft:redstone_torch"),
+            ("diamon_ore", "minecraft:diamond_ore"),
+        ] {
+            assert_eq!(suggest(&catalog, typo, 5).first().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn client_only_block_is_searchable_with_source_jar() {
+        let (_dir, path) = jar();
+        let catalog = BlockCatalog::from_client(&[path], &[], &NoReport).unwrap();
+        let found = search(&catalog, "copper lantern new", None, 10);
+        assert!(found
+            .iter()
+            .any(|b| b.info.id == "minecraft:copper_lantern_new" && b.source == BlockSource::Jar));
+    }
+
+    #[test]
+    fn search_2000_under_1ms() {
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let catalog = BlockCatalog::bundled();
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            let _ = search(&catalog, "stone", None, 40);
+        }
+        assert!(start.elapsed().as_micros() / 20 < 1_000);
+    }
 
     fn jar() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
