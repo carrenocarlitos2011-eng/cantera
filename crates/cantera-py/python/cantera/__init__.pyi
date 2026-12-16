@@ -198,6 +198,7 @@ class Issue:
     kind: str
     """``"unsupported"``, ``"broken_door"``, ``"broken_bed"``, ``"broken_plant"``,
     ``"loose_fluid"``, ``"falling_block"``, ``"blocked_access"`` (only with
+    ``gameplay=True``), ``"spawnable"`` (dark roofed floor, only with
     ``gameplay=True``), ``"floating"`` or ``"too_new"``."""
     pos: Optional[Tuple[int, int, int]]
     """Where it is: the block itself, or for ``"floating"`` the lowest corner of the loose group."""
@@ -734,7 +735,7 @@ class World:
         the world's Minecraft version. Sand, gravel, concrete powder, anvils and
         dragon eggs over nothing, and scaffolding more than 6 blocks from a
         supported column, are ``"falling_block"``. With ``gameplay=True`` it also
-        reports ``"blocked_access"``: doors with a solid block in front or behind
+        reports ``"blocked_access"`` and ``"spawnable"`` (dark roofed floor): doors with a solid block in front or behind
         and stairs with less than 2 blocks of headroom.
 
         Looks in ``region`` (default: the whole build); ``limit`` caps how many of

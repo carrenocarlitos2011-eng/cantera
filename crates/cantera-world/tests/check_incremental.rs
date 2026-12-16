@@ -139,7 +139,15 @@ fn sections_union_equals_full_check() {
             .collect();
         parts.extend(w.check_too_new(&o));
         parts.extend(w.check_floating(bounds, &o, &never).unwrap().unwrap());
-        assert_eq!(rows(&parts), rows(&full.issues), "seed {seed}");
+        assert_eq!(
+            rows(&parts),
+            rows(
+                full.issues
+                    .iter()
+                    .filter(|i| i.kind != IssueKind::Spawnable)
+            ),
+            "seed {seed}"
+        );
         assert!(full.issues.iter().any(|i| i.kind == IssueKind::TooNew));
         assert!(full.issues.iter().any(|i| i.kind == IssueKind::Unsupported));
     }

@@ -31,6 +31,8 @@ pub enum IssueKind {
     /// A door with a solid block in the way, or stairs with less than 2 blocks
     /// of headroom (only with `CheckOptions::gameplay`).
     BlockedAccess,
+    /// A dark, roofed floor where hostile mobs can spawn.
+    Spawnable,
     /// A group of blocks that does not touch the ground layer.
     Floating,
     /// A block that does not exist in the target Minecraft version.
@@ -47,6 +49,7 @@ impl IssueKind {
             IssueKind::LooseFluid => "loose_fluid",
             IssueKind::FallingBlock => "falling_block",
             IssueKind::BlockedAccess => "blocked_access",
+            IssueKind::Spawnable => "spawnable",
             IssueKind::Floating => "floating",
             IssueKind::TooNew => "too_new",
         }
@@ -529,6 +532,169 @@ fn rules(ids: impl IntoIterator<Item = BlockId>) -> FxHashMap<BlockId, Rule> {
         .collect()
 }
 
+const LIGHT_SOURCES: &[(&str, u8)] = &[
+    ("torch", 14),
+    ("wall_torch", 14),
+    ("end_rod", 14),
+    ("soul_torch", 10),
+    ("soul_wall_torch", 10),
+    ("lantern", 15),
+    ("soul_lantern", 10),
+    ("glowstone", 15),
+    ("sea_lantern", 15),
+    ("shroomlight", 15),
+    ("jack_o_lantern", 15),
+    ("lava", 15),
+    ("redstone_lamp", 15),
+    ("campfire", 15),
+    ("soul_campfire", 10),
+];
+
+fn spawnable_issues(world: &World, region: IBox, limit: usize) -> Vec<Issue> {
+    let Some(bounds) = world.bounds() else {
+        return Vec::new();
+    };
+    // Bound work for sparse/extreme worlds. The ordinary checker also guards
+    // its flood fill; this derived grid must not allocate an unbounded volume.
+    let area = IBox::new(bounds.min - IVec3::splat(15), bounds.max + IVec3::splat(15));
+    if area.volume() > 8_000_000 {
+        return Vec::new();
+    }
+    let mut light: FxHashMap<IVec3, u8> = FxHashMap::default();
+    let mut queue = std::collections::VecDeque::new();
+    for y in area.min.y..=area.max.y {
+        for z in area.min.z..=area.max.z {
+            for x in area.min.x..=area.max.x {
+                let p = IVec3::new(x, y, z);
+                let name = world.get(p).name();
+                let short = base_id(&name)
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(base_id(&name));
+                let props = properties(&name);
+                let mut level = LIGHT_SOURCES
+                    .iter()
+                    .find(|(n, _)| *n == short)
+                    .map_or(0, |(_, v)| *v);
+                if (short.ends_with("_candle") || short == "candle")
+                    && props.get("lit").is_some_and(|v| v == "true")
+                {
+                    level = 3 * props
+                        .get("candles")
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .unwrap_or(1);
+                }
+                if matches!(short, "campfire" | "soul_campfire" | "redstone_lamp")
+                    && props.get("lit").is_some_and(|v| v == "false")
+                {
+                    level = 0;
+                }
+                if level > 0 {
+                    light.insert(p, level);
+                    queue.push_back(p);
+                }
+            }
+        }
+    }
+    while let Some(p) = queue.pop_front() {
+        let level = light[&p];
+        if level <= 1 {
+            continue;
+        }
+        for d in [
+            IVec3::X,
+            -IVec3::X,
+            IVec3::Y,
+            -IVec3::Y,
+            IVec3::Z,
+            -IVec3::Z,
+        ] {
+            let q = p + d;
+            if !area.contains(q) {
+                continue;
+            }
+            let name = world.get(q).name();
+            if opaque_full(&name) {
+                continue;
+            }
+            let next = level - 1;
+            if light.get(&q).copied().unwrap_or(0) < next {
+                light.insert(q, next);
+                queue.push_back(q);
+            }
+        }
+    }
+    let mut cells = FxHashSet::default();
+    let Some(scan) = region.intersect(&bounds) else {
+        return Vec::new();
+    };
+    for y in scan.min.y..=scan.max.y {
+        for z in scan.min.z..=scan.max.z {
+            for x in scan.min.x..=scan.max.x {
+                let p = IVec3::new(x, y, z);
+                let floor = world.get(p - IVec3::Y).name();
+                if world.get(p).is_air()
+                    && world.get(p + IVec3::Y).is_air()
+                    && opaque_full(&floor)
+                    && light.get(&p).copied().unwrap_or(0) == 0
+                    && light.get(&(p + IVec3::Y)).copied().unwrap_or(0) == 0
+                    && (p.y + 2..=bounds.max.y)
+                        .any(|yy| opaque_full(&world.get(IVec3::new(x, yy, z)).name()))
+                {
+                    cells.insert(p);
+                }
+            }
+        }
+    }
+    let mut issues = Vec::new();
+    while let Some(&seed) = cells.iter().next() {
+        let mut zone = vec![seed];
+        cells.remove(&seed);
+        let mut i = 0;
+        while i < zone.len() {
+            let p = zone[i];
+            i += 1;
+            for d in [IVec3::X, -IVec3::X, IVec3::Z, -IVec3::Z] {
+                let q = p + d;
+                if cells.remove(&q) {
+                    zone.push(q);
+                }
+            }
+        }
+        if issues.len() < limit {
+            let mid = zone[zone.len() / 2];
+            issues.push(Issue {
+                kind: IssueKind::Spawnable,
+                pos: Some(mid),
+                block: Some(world.get(mid)),
+                message: format!("{} spawnable floor cells (light 0)", zone.len()),
+            });
+        }
+    }
+    issues
+}
+
+fn opaque_full(name: &str) -> bool {
+    let b = base_id(name);
+    if matches!(
+        b,
+        "minecraft:air"
+            | "minecraft:cave_air"
+            | "minecraft:void_air"
+            | "minecraft:water"
+            | "minecraft:lava"
+    ) {
+        return false;
+    }
+    if !cantera_core::model::is_full_cube(name) {
+        return false;
+    }
+    !(b.contains("glass")
+        || b.ends_with("_leaves")
+        || b.ends_with("_pane")
+        || b == "minecraft:ice"
+        || b == "minecraft:barrier")
+}
+
 impl World {
     /// Looks for the mistakes listed in [`IssueKind`] inside `region`:
     /// [`World::check_sections`], [`World::check_too_new`] and
@@ -556,6 +722,9 @@ impl World {
             );
         }
         issues.extend(self.too_new(region, opts, &counts));
+        if opts.gameplay {
+            issues.extend(spawnable_issues(self, region, opts.limit));
+        }
         if opts.floating {
             match self.check_floating(region, opts, &AtomicBool::new(false)) {
                 Some(Ok(found)) => issues.extend(found),
@@ -844,6 +1013,134 @@ mod tests {
 
     fn area() -> IBox {
         IBox::new(IVec3::splat(-5), IVec3::splat(40))
+    }
+
+    fn dark_room() -> World {
+        let mut w = World::new();
+        for x in 0..=6 {
+            for z in 0..=6 {
+                w.set(at(x, 0, z), block("stone"));
+            }
+        }
+        for y in 1..=4 {
+            for n in 0..=6 {
+                w.set(at(n, y, 0), block("stone"));
+                w.set(at(n, y, 6), block("stone"));
+                w.set(at(0, y, n), block("stone"));
+                w.set(at(6, y, n), block("stone"));
+            }
+        }
+        for x in 1..=5 {
+            for z in 1..=5 {
+                w.set(at(x, 4, z), block("stone"));
+            }
+        }
+        w
+    }
+
+    #[test]
+    fn dark_enclosed_room_is_spawnable_only_with_gameplay() {
+        let w = dark_room();
+        assert_eq!(
+            gameplay_kinds(&w)
+                .iter()
+                .filter(|(k, _)| *k == IssueKind::Spawnable)
+                .count(),
+            1,
+            "{:?}",
+            gameplay_kinds(&w)
+        );
+        assert!(!kinds(&w).iter().any(|(k, _)| *k == IssueKind::Spawnable));
+        assert_eq!(IssueKind::Spawnable.name(), "spawnable");
+    }
+
+    #[test]
+    fn torch_lights_small_room_not_spawnable() {
+        let mut w = dark_room();
+        w.set(at(3, 1, 3), block("torch"));
+        assert!(!gameplay_kinds(&w)
+            .iter()
+            .any(|(k, _)| *k == IssueKind::Spawnable));
+    }
+
+    #[test]
+    fn big_room_far_from_torch_is_partly_spawnable() {
+        let mut w = World::new();
+        for x in 0..=31 {
+            for z in 0..=4 {
+                w.set(at(x, 0, z), block("stone"));
+            }
+        }
+        for y in 1..=4 {
+            for x in 0..=31 {
+                w.set(at(x, y, 0), block("stone"));
+                w.set(at(x, y, 4), block("stone"));
+            }
+        }
+        for x in 1..=30 {
+            for z in 1..=3 {
+                w.set(at(x, 4, z), block("stone"));
+            }
+        }
+        w.set(at(1, 1, 2), block("torch"));
+        let r = w.check(
+            area(),
+            &CheckOptions {
+                gameplay: true,
+                floating: false,
+                ..opts()
+            },
+        );
+        assert_eq!(
+            r.totals
+                .iter()
+                .find(|(k, _)| *k == IssueKind::Spawnable)
+                .map(|(_, n)| *n),
+            Some(1)
+        );
+        assert!(
+            r.issues
+                .iter()
+                .any(|i| i.kind == IssueKind::Spawnable
+                    && i.message.contains("spawnable floor cells"))
+        );
+    }
+
+    #[test]
+    fn slab_and_glass_do_not_count_as_spawnable_floor() {
+        let mut w = dark_room();
+        w.set(at(2, 0, 2), block("stone_slab[type=bottom]"));
+        w.set(at(4, 0, 4), block("glass"));
+        let r = w.check(
+            area(),
+            &CheckOptions {
+                gameplay: true,
+                floating: false,
+                ..opts()
+            },
+        );
+        assert_eq!(
+            r.totals
+                .iter()
+                .find(|(k, _)| *k == IssueKind::Spawnable)
+                .map(|(_, n)| *n),
+            Some(1)
+        );
+        assert!(r
+            .issues
+            .iter()
+            .find(|i| i.kind == IssueKind::Spawnable)
+            .unwrap()
+            .message
+            .contains("23 spawnable"));
+    }
+
+    #[test]
+    fn open_sky_is_not_spawnable() {
+        let w = floor();
+        assert!(!gameplay_kinds(&w)
+            .iter()
+            .any(|(k, _)| *k == IssueKind::Spawnable));
     }
 
     fn kinds(w: &World) -> Vec<(IssueKind, Option<IVec3>)> {

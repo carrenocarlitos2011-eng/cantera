@@ -221,6 +221,20 @@ def test_gameplay_is_opt_in():
     assert s.check(floating=False, gameplay=True).ok
 
 
+def test_gameplay_reports_dark_spawnable_room():
+    w = c.World()
+    w.box((0, 0, 0), (6, 0, 6), "stone")
+    w.box((0, 1, 0), (6, 4, 0), "stone")
+    w.box((0, 1, 6), (6, 4, 6), "stone")
+    w.box((0, 1, 1), (0, 4, 5), "stone")
+    w.box((6, 1, 1), (6, 4, 5), "stone")
+    w.box((1, 4, 1), (5, 4, 5), "stone")
+    assert w.check(floating=False).ok
+    r = w.check(floating=False, gameplay=True)
+    assert r.totals["spawnable"] == 1
+    assert "spawnable floor cells (light 0)" in r.issues[0].message
+
+
 def test_gameplay_is_keyword_only():
     with pytest.raises(TypeError):
         c.World().check(None, True, None, True)

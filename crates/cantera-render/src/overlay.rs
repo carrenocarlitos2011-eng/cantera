@@ -153,6 +153,7 @@ impl IssueMarker {
     fn color(&self) -> [u8; 4] {
         match self.kind {
             IssueKind::LooseFluid => [0, 220, 255, 255],
+            IssueKind::Spawnable => [190, 60, 220, 255],
             IssueKind::Floating | IssueKind::TooNew | IssueKind::BlockedAccess => {
                 [255, 190, 0, 255]
             }
