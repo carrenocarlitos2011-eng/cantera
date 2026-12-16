@@ -132,6 +132,38 @@ impl BakedCache {
         data: &crate::entity_model::EntityData,
     ) -> Arc<BakedModel> {
         use std::hash::{Hash, Hasher};
+        if let Some(kind) = crate::entity_model::entity_kind(state) {
+            let bake: Option<fn(&str) -> BakedModel> = match kind {
+                crate::entity_model::EntityKind::Chest => Some(crate::entity_model::chest::bake),
+                crate::entity_model::EntityKind::Bed => Some(crate::entity_model::bed::bake),
+                crate::entity_model::EntityKind::Shulker => {
+                    Some(crate::entity_model::shulker::bake)
+                }
+                crate::entity_model::EntityKind::Bell => Some(crate::entity_model::bell::bake),
+                crate::entity_model::EntityKind::Conduit => {
+                    Some(crate::entity_model::conduit::bake)
+                }
+                crate::entity_model::EntityKind::Lectern
+                | crate::entity_model::EntityKind::EnchantingTable => {
+                    Some(crate::entity_model::book::bake)
+                }
+                _ => None,
+            };
+            if let Some(bake) = bake {
+                let mut hasher = rustc_hash::FxHasher::default();
+                data.hash(&mut hasher);
+                let key = (state.to_owned(), hasher.finish());
+                let slot = {
+                    let mut cache = self.entities.write().expect("entity cache lock poisoned");
+                    Arc::clone(
+                        cache
+                            .entry(key)
+                            .or_insert_with(|| Arc::new(std::sync::OnceLock::new())),
+                    )
+                };
+                return Arc::clone(slot.get_or_init(|| Arc::new(bake(state))));
+            }
+        }
         if *data == crate::entity_model::EntityData::default() {
             return self.get(state, 0);
         }

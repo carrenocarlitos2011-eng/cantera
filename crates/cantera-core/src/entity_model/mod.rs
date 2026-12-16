@@ -1,6 +1,64 @@
 //! Infrastructure for block entity models.
+pub mod bed;
+pub mod bell;
+pub mod book;
+pub mod chest;
+pub mod conduit;
 pub mod dynamic;
 pub mod part;
+pub mod shulker;
+use std::sync::Arc;
+#[cfg(test)]
+mod task2_tests;
+
+pub(crate) fn model(
+    boxes: &[(part::Cuboid, Arc<str>)],
+    transform: glam::Mat4,
+) -> crate::model::BakedModel {
+    let quads = boxes
+        .iter()
+        .flat_map(|(b, t)| b.quads(t, (64, 64), transform))
+        .collect();
+    crate::model::BakedModel {
+        quads,
+        occludes: [false; 6],
+        full_cube: false,
+        translucent_hint: false,
+    }
+}
+pub(crate) fn cube(
+    origin: [f32; 3],
+    size: [f32; 3],
+    uv: (u32, u32),
+    texture: &str,
+) -> (part::Cuboid, Arc<str>) {
+    (
+        part::Cuboid {
+            origin: glam::Vec3::from_array(origin),
+            size: glam::Vec3::from_array(size),
+            uv,
+            inflate: 0.,
+            mirror: false,
+        },
+        Arc::from(texture),
+    )
+}
+pub(crate) fn facing(state: &str) -> glam::Mat4 {
+    let properties = crate::blockstate::properties(state);
+    let id = properties
+        .get("facing")
+        .map(String::as_str)
+        .unwrap_or("north");
+    let angle = match id {
+        "east" => -std::f32::consts::FRAC_PI_2,
+        "south" => std::f32::consts::PI,
+        "west" => std::f32::consts::FRAC_PI_2,
+        _ => 0.,
+    };
+    glam::Mat4::from_translation(glam::Vec3::splat(0.5))
+        * glam::Mat4::from_rotation_y(angle)
+        * glam::Mat4::from_translation(glam::Vec3::splat(-0.5))
+}
 
 use fastnbt::Value;
 
@@ -294,7 +352,7 @@ pub fn entity_kind(state: &str) -> Option<EntityKind> {
         EntityKind::Banner
     } else if id.ends_with("_bed") {
         EntityKind::Bed
-    } else if id.ends_with("_shulker_box") || id == "shulker_box" {
+    } else if id.ends_with("_shulker_box") || id == "shulker_box" || id == "shulker" {
         EntityKind::Shulker
     } else if id.ends_with("_head")
         || id.ends_with("_skull")
