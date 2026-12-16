@@ -73,6 +73,7 @@ fn covers(element: &Element, face: Face) -> bool {
 pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
     let mut result = BakedModel {
         quads: Vec::new(),
+        boxes: Vec::new(),
         occludes: [false; 6],
         full_cube: false,
         translucent_hint: false,
@@ -99,6 +100,17 @@ pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel {
             } else {
                 (Mat3::IDENTITY, Vec3::ZERO, Vec3::ONE)
             };
+            let point = |v: Vec3| {
+                transform * (origin + rotation * ((v - origin) * scale) - Vec3::splat(0.5))
+                    + Vec3::splat(0.5)
+            };
+            let base = point(a);
+            result.boxes.push([
+                base.to_array(),
+                (point(Vec3::new(b.x, a.y, a.z)) - base).to_array(),
+                (point(Vec3::new(a.x, b.y, a.z)) - base).to_array(),
+                (point(Vec3::new(a.x, a.y, b.z)) - base).to_array(),
+            ]);
             for (face, name) in FACES {
                 let Some(data) = element.faces.get(name) else {
                     continue;

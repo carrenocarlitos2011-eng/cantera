@@ -22,6 +22,32 @@ const MIN_HORIZONTAL: f32 = 0.30;
 /// Below this the cell holds an edge or corner between faces, not a slope.
 const MIN_COHERENCE: f32 = 0.9;
 
+/// Half-cell mask and occupied volume, measured in 1/16-block voxels.
+/// Overlapping boxes are counted only once.
+pub fn coverage_from_shape(state: &str) -> (u8, u16) {
+    let boxes = match crate::shape::shape_of(state) {
+        crate::shape::Shape::Cube => return (u8::MAX, 4096),
+        crate::shape::Shape::Boxes(boxes) => boxes,
+        crate::shape::Shape::Cross => return (0, 0),
+    };
+    let mut mask = 0;
+    let mut volume = 0;
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                if boxes.iter().any(|(lo, hi)| {
+                    x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]
+                }) {
+                    volume += 1;
+                    mask |=
+                        1 << (u32::from(x >= 8) | u32::from(y >= 8) << 1 | u32::from(z >= 8) << 2);
+                }
+            }
+        }
+    }
+    (mask, volume)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Facing {
     North,
@@ -52,7 +78,154 @@ pub enum CellShape {
         facing: Facing,
         top: bool,
     },
+    Wall,
+    Pane {
+        axis: Axis,
+    },
+    Carpet,
+    Trapdoor {
+        half: Half,
+        facing: Facing,
+        open: bool,
+    },
+    Snow {
+        layers: u8,
+    },
+    Fence,
+    PressurePlate,
     Empty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Z,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    Bottom,
+    Top,
+}
+
+impl CellShape {
+    /// Construct the block state for this shape and a matching block id.
+    pub fn state(&self, id: &str) -> Option<String> {
+        let props = match *self {
+            Self::Empty => return None,
+            Self::Full => return Some(id.to_owned()),
+            Self::SlabBottom => "type=bottom".to_owned(),
+            Self::SlabTop => "type=top".to_owned(),
+            Self::Stairs { facing, top } => format!(
+                "facing={},half={},shape=straight",
+                facing.name(),
+                if top { "top" } else { "bottom" }
+            ),
+            Self::Wall => "east=none,north=none,south=none,up=true,west=none".to_owned(),
+            Self::Pane { axis } => match axis {
+                Axis::X => "east=true,north=false,south=false,west=true",
+                Axis::Z => "east=false,north=true,south=true,west=false",
+            }
+            .to_owned(),
+            Self::Carpet | Self::PressurePlate => return Some(id.to_owned()),
+            Self::Trapdoor { half, facing, open } => format!(
+                "half={},facing={},open={open}",
+                if half == Half::Top { "top" } else { "bottom" },
+                facing.name()
+            ),
+            Self::Snow { layers } if (1..=7).contains(&layers) => format!("layers={layers}"),
+            Self::Snow { .. } => return None,
+            Self::Fence => "east=false,north=false,south=false,west=false".to_owned(),
+        };
+        Some(format!("{id}[{props}]"))
+    }
+}
+
+/// Occupancy of a shape with the supplied matching block id, in half-cells and 1/16? voxels.
+pub fn coverage(shape: &CellShape, id: &str) -> (u8, u16) {
+    coverage_in(&crate::catalog::active(), shape, id)
+}
+
+fn coverage_in(catalog: &crate::catalog::BlockCatalog, shape: &CellShape, id: &str) -> (u8, u16) {
+    let Some(state) = shape.state(id) else {
+        return (0, 0);
+    };
+    let Some(cache) = catalog.baked() else {
+        return coverage_from_shape(&state);
+    };
+    let model = cache.get(&state, 0);
+    let boxes: Vec<_> = model
+        .boxes
+        .iter()
+        .filter_map(|b| {
+            let matrix = glam::Mat3::from_cols(
+                Vec3::from_array(b[1]),
+                Vec3::from_array(b[2]),
+                Vec3::from_array(b[3]),
+            );
+            (matrix.determinant().abs() > 1e-8).then(|| (Vec3::from_array(b[0]), matrix.inverse()))
+        })
+        .collect();
+    let mut mask = 0;
+    let mut volume = 0;
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let p = (Vec3::new(x as f32, y as f32, z as f32) + Vec3::splat(0.5)) / 16.0;
+                if boxes.iter().any(|(origin, inverse)| {
+                    let local = *inverse * (p - *origin);
+                    local.cmpge(Vec3::ZERO).all() && local.cmplt(Vec3::ONE).all()
+                }) {
+                    volume += 1;
+                    mask |=
+                        1 << (u32::from(x >= 8) | u32::from(y >= 8) << 1 | u32::from(z >= 8) << 2);
+                }
+            }
+        }
+    }
+    (mask, volume)
+}
+
+/// Resolve a partial block in the active catalog, subject to version and palette filters.
+pub fn partial_block(
+    full: &str,
+    shape: &CellShape,
+    data_version: i32,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let name = crate::blockstate::base_id(full)
+        .strip_prefix("minecraft:")
+        .unwrap_or(crate::blockstate::base_id(full));
+    let suffix = match shape {
+        CellShape::Wall => "wall",
+        CellShape::Pane { .. } => "pane",
+        CellShape::Carpet => "carpet",
+        CellShape::Trapdoor { .. } => "trapdoor",
+        CellShape::Fence => "fence",
+        CellShape::PressurePlate => "pressure_plate",
+        CellShape::Snow { layers: 1..=7 } if name == "snow_block" => "",
+        _ => return None,
+    };
+    let stem = if let Some(stem) = name.strip_suffix("_bricks") {
+        format!("{stem}_brick")
+    } else {
+        name.strip_suffix("_planks")
+            .or_else(|| name.strip_suffix("_wool"))
+            .or_else(|| name.strip_suffix("_block"))
+            .unwrap_or(name)
+            .to_owned()
+    };
+    let id = if suffix.is_empty() {
+        "minecraft:snow".to_owned()
+    } else {
+        format!("minecraft:{stem}_{suffix}")
+    };
+    let catalog = crate::catalog::active();
+    let info = &catalog.get(&id)?.info;
+    if !version::find(&info.added).is_ok_and(|v| v.data_version <= data_version) || !allowed(&id) {
+        return None;
+    }
+    shape.state(&id)
 }
 
 /// What stands around a cell: the surface cells, to tell which side of a
@@ -202,6 +375,13 @@ pub fn apply_slopes(grid: &mut BlockGrid, surface: &SurfaceMap, data_version: i3
             CellShape::SlabTop => {
                 variant(&current, "slab", data_version).map(|b| format!("{b}[type=top]"))
             }
+            CellShape::Wall
+            | CellShape::Pane { .. }
+            | CellShape::Carpet
+            | CellShape::Trapdoor { .. }
+            | CellShape::Snow { .. }
+            | CellShape::Fence
+            | CellShape::PressurePlate => continue,
             CellShape::Stairs { facing, top } => {
                 variant(&current, "stairs", data_version).map(|b| {
                     format!(
@@ -302,6 +482,148 @@ mod tests {
     use crate::sample::{sample_surface, sample_with_glass};
 
     const LATEST: i32 = 4671;
+
+    #[test]
+    fn no_jar_coverage_from_shape_rs() {
+        assert_eq!(coverage_from_shape("minecraft:white_carpet"), (0x33, 256));
+        assert_eq!(
+            coverage_from_shape("minecraft:snow[layers=3]"),
+            (0x33, 1536)
+        );
+        assert_eq!(coverage_from_shape("minecraft:oak_fence"), (0xff, 256));
+    }
+
+    #[test]
+    fn partial_block_families() {
+        let trapdoor = CellShape::Trapdoor {
+            half: Half::Bottom,
+            facing: Facing::North,
+            open: false,
+        };
+        for (full, shape, expected) in [
+            (
+                "stone_bricks",
+                CellShape::Wall,
+                "minecraft:stone_brick_wall[east=none,north=none,south=none,up=true,west=none]",
+            ),
+            ("white_wool", CellShape::Carpet, "minecraft:white_carpet"),
+            (
+                "oak_planks",
+                CellShape::Fence,
+                "minecraft:oak_fence[east=false,north=false,south=false,west=false]",
+            ),
+            (
+                "oak_planks",
+                trapdoor,
+                "minecraft:oak_trapdoor[half=bottom,facing=north,open=false]",
+            ),
+            (
+                "oak_planks",
+                CellShape::PressurePlate,
+                "minecraft:oak_pressure_plate",
+            ),
+            (
+                "snow_block",
+                CellShape::Snow { layers: 3 },
+                "minecraft:snow[layers=3]",
+            ),
+            (
+                "white_stained_glass",
+                CellShape::Pane { axis: Axis::X },
+                "minecraft:white_stained_glass_pane[east=true,north=false,south=false,west=true]",
+            ),
+        ] {
+            assert_eq!(
+                partial_block(full, &shape, LATEST, |_| true).as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            partial_block("snow_block", &CellShape::Snow { layers: 8 }, LATEST, |_| {
+                true
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_partial_falls_back_to_full() {
+        let full = "minecraft:red_wool";
+        assert_eq!(
+            partial_block(full, &CellShape::Fence, LATEST, |_| true)
+                .unwrap_or_else(|| full.to_owned()),
+            full
+        );
+        assert_eq!(
+            partial_block("white_wool", &CellShape::Carpet, LATEST, |_| false),
+            None
+        );
+    }
+
+    #[test]
+    fn version_filter_respected() {
+        assert_eq!(
+            partial_block("cut_copper", &CellShape::Wall, 2586, |_| true),
+            None
+        );
+        assert!(partial_block("stone_bricks", &CellShape::Wall, LATEST, |_| true).is_some());
+    }
+
+    #[test]
+    fn coverage_uses_baked_jar_cuboids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut jar = crate::assets::test_jar::Zip::new();
+        jar.version("1.21.4", 4189);
+        jar.blockstate(
+            "white_carpet",
+            r#"{"variants":{"":{"model":"block/custom"}}}"#,
+        );
+        jar.file("assets/minecraft/models/block/custom.json", br#"{"elements":[{"from":[0,0,0],"to":[16,4,16],"faces":{}},{"from":[0,0,0],"to":[16,2,16],"faces":{}}]}"#);
+        let path = jar.finish(dir.path(), "client.jar");
+        let catalog = crate::catalog::BlockCatalog::from_client(&[path], &[], &NoReport).unwrap();
+        assert_eq!(
+            coverage_in(&catalog, &CellShape::Carpet, "minecraft:white_carpet"),
+            (0x33, 1024)
+        );
+    }
+
+    #[test]
+    fn coverage_for_all_shapes_without_jar() {
+        for (shape, id, expected) in [
+            (CellShape::Full, "minecraft:stone", (255, 4096)),
+            (CellShape::Empty, "minecraft:air", (0, 0)),
+            (CellShape::SlabBottom, "minecraft:stone_slab", (0x33, 2048)),
+            (CellShape::SlabTop, "minecraft:stone_slab", (0xcc, 2048)),
+            (CellShape::Carpet, "minecraft:white_carpet", (0x33, 256)),
+            (
+                CellShape::Snow { layers: 3 },
+                "minecraft:snow",
+                (0x33, 1536),
+            ),
+            (CellShape::Fence, "minecraft:oak_fence", (255, 256)),
+            (CellShape::Wall, "minecraft:stone_brick_wall", (255, 1024)),
+            (
+                CellShape::PressurePlate,
+                "minecraft:oak_pressure_plate",
+                (0x33, 196),
+            ),
+            (
+                CellShape::Trapdoor {
+                    half: Half::Top,
+                    facing: Facing::North,
+                    open: false,
+                },
+                "minecraft:oak_trapdoor",
+                (0xcc, 768),
+            ),
+        ] {
+            assert_eq!(
+                coverage_in(&crate::catalog::BlockCatalog::bundled(), &shape, id),
+                expected,
+                "{shape:?}"
+            );
+        }
+    }
 
     fn cell(sub: u8, n: [f32; 3]) -> CellColor {
         let s = |v: f32| (v * (1 << 20) as f32) as i64 * 4;

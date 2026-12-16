@@ -30,6 +30,10 @@ pub struct CellColor {
     pub nsum: [i64; 3],
     /// Which of the 8 half-cells (bit `x | y << 1 | z << 2`) hold a sample.
     pub sub: u8,
+    /// Minimum and maximum sampled heights, quantized to sixteenths.
+    /// They are meaningful only when `n` is nonzero.
+    pub y_min: u8,
+    pub y_max: u8,
     /// Per-face fixed point RGB sums. Samples are quantized before summing,
     /// making parallel reductions deterministic.
     pub face_sum: [[u32; 3]; 6],
@@ -79,6 +83,14 @@ impl CellColor {
     }
 
     fn add(&mut self, rgb: Vec3, p: Vec3, cell: UVec3, normal: Vec3) {
+        let y = ((p.y - cell.y as f32).clamp(0.0, 1.0) * 16.0).round() as u8;
+        if self.n == 0 {
+            self.y_min = y;
+            self.y_max = y;
+        } else {
+            self.y_min = self.y_min.min(y);
+            self.y_max = self.y_max.max(y);
+        }
         self.sum += rgb;
         self.n += 1;
         for k in 0..3 {
@@ -95,6 +107,15 @@ impl CellColor {
     }
 
     fn absorb(&mut self, o: CellColor) {
+        if o.n != 0 {
+            if self.n == 0 {
+                self.y_min = o.y_min;
+                self.y_max = o.y_max;
+            } else {
+                self.y_min = self.y_min.min(o.y_min);
+                self.y_max = self.y_max.max(o.y_max);
+            }
+        }
         self.sum += o.sum;
         self.n += o.n;
         for k in 0..3 {
@@ -336,6 +357,16 @@ mod tests {
         // i64 normal sums plus six u32 RGB buckets and counts need 144 bytes;
         // 160 keeps this bound explicit while allowing safe 100k-sample cells.
         assert!(std::mem::size_of::<CellColor>() <= 160);
+    }
+
+    #[test]
+    fn sampled_height_extents_survive_reduction() {
+        let mut a = CellColor::default();
+        let mut b = CellColor::default();
+        a.add(Vec3::ONE, Vec3::new(0.2, 0.375, 0.2), UVec3::ZERO, Vec3::Y);
+        b.add(Vec3::ONE, Vec3::new(0.2, 0.125, 0.2), UVec3::ZERO, Vec3::Y);
+        a.absorb(b);
+        assert_eq!((a.y_min, a.y_max), (2, 6));
     }
 
     #[test]

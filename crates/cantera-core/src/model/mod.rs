@@ -34,6 +34,8 @@ pub struct BakedQuad {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BakedModel {
     pub quads: Vec<BakedQuad>,
+    /// Transformed model cuboids: origin and three edge vectors, in block coordinates.
+    pub boxes: Vec<[[f32; 3]; 4]>,
     pub occludes: [bool; 6],
     pub full_cube: bool,
     pub translucent_hint: bool,

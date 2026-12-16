@@ -380,6 +380,7 @@ pub fn fallback(state: &str) -> BakedModel {
                     [-0.707, 0., -0.707],
                 ),
             ],
+            boxes: Vec::new(),
             occludes: [false; 6],
             full_cube: false,
             translucent_hint: true,
@@ -390,6 +391,19 @@ pub fn fallback(state: &str) -> BakedModel {
         crate::shape::Shape::Boxes(boxes) => boxes,
         crate::shape::Shape::Cross => unreachable!(),
     };
+    let cuboids = boxes
+        .iter()
+        .map(|(a, b)| {
+            let a = a.map(|v| f32::from(v) / 16.0);
+            let b = b.map(|v| f32::from(v) / 16.0);
+            [
+                a,
+                [b[0] - a[0], 0.0, 0.0],
+                [0.0, b[1] - a[1], 0.0],
+                [0.0, 0.0, b[2] - a[2]],
+            ]
+        })
+        .collect();
     let mut quads = Vec::new();
     let mut occludes = [false; 6];
     for (min, max) in boxes {
@@ -489,6 +503,7 @@ pub fn fallback(state: &str) -> BakedModel {
     }
     BakedModel {
         quads,
+        boxes: cuboids,
         occludes,
         full_cube,
         translucent_hint: false,

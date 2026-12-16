@@ -21,6 +21,7 @@ pub(crate) fn model(
         .collect();
     crate::model::BakedModel {
         quads,
+        boxes: Vec::new(),
         occludes: [false; 6],
         full_cube: false,
         translucent_hint: false,
