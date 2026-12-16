@@ -350,7 +350,7 @@ pub struct SceneResources {
     atlas_layout: wgpu::BindGroupLayout,
     atlas_group: Option<wgpu::BindGroup>,
     max_mip: f32,
-    chunks: HashMap<IVec3, ChunkBuffers>,
+    chunks: HashMap<(IVec3, bool), ChunkBuffers>,
     faces: u64,
 }
 
@@ -591,19 +591,21 @@ impl SceneResources {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         chunk: IVec3,
+        translucent: bool,
         quads: &[Quad],
         vertices: impl Fn(&Quad) -> [Vertex; 4],
     ) -> bool {
-        let old_faces = self.chunks.get(&chunk).map_or(0, |c| c.faces);
+        let key = (chunk, translucent);
+        let old_faces = self.chunks.get(&key).map_or(0, |c| c.faces);
         if quads.is_empty() {
-            if let Some(old) = self.chunks.remove(&chunk) {
+            if let Some(old) = self.chunks.remove(&key) {
                 self.faces -= old.faces;
             }
             return true;
         }
         let faces = quads.len() as u64;
         if self.faces - old_faces + faces > MAX_FACES {
-            if let Some(old) = self.chunks.remove(&chunk) {
+            if let Some(old) = self.chunks.remove(&key) {
                 self.faces -= old.faces;
             }
             return false;
@@ -618,7 +620,7 @@ impl SceneResources {
         let min = (chunk * SIDE).as_vec3();
         let max = ((chunk + IVec3::ONE) * SIDE).as_vec3();
 
-        if let Some(existing) = self.chunks.get_mut(&chunk) {
+        if let Some(existing) = self.chunks.get_mut(&key) {
             if let Upload::Grow(cap) = plan_upload(existing.v_cap, v_bytes.len() as u64) {
                 existing.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("cantera chunk vertices"),
@@ -666,7 +668,7 @@ impl SceneResources {
             queue.write_buffer(&i_buf, 0, i_bytes);
 
             self.chunks.insert(
-                chunk,
+                key,
                 ChunkBuffers {
                     vertices: v_buf,
                     v_cap,

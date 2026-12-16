@@ -1431,6 +1431,34 @@ impl CanteraApp {
                 }
             }
         }
+        if let Ok(mut library) = cantera_core::TextureLibrary::open(&self.jars, &self.packs) {
+            for fluid in [
+                cantera_core::model::Fluid::Water,
+                cantera_core::model::Fluid::Lava,
+            ] {
+                let quads = cantera_core::model::mesh_fluid(fluid, 0, |_| None);
+                for q in &quads {
+                    if !self.sprites.contains_key(&q.texture) {
+                        if let Some(sprite) = library.texture(&q.texture) {
+                            self.sprites.insert(q.texture.clone(), sprite);
+                        }
+                    }
+                }
+                let model = cantera_core::model::BakedModel {
+                    quads,
+                    boxes: Vec::new(),
+                    occludes: [false; 6],
+                    full_cube: false,
+                    translucent_hint: false,
+                };
+                let name = if fluid == cantera_core::model::Fluid::Water {
+                    "minecraft:water"
+                } else {
+                    "minecraft:lava"
+                };
+                tiles.extend(model_tiles(name, &model, &self.sprites));
+            }
+        }
         let names = interned_names();
         for (name, model) in names.iter().zip(block_models()) {
             if let Some(m) = model {
@@ -1536,7 +1564,7 @@ impl CanteraApp {
         });
     }
 
-    fn vertices_of(&self, q: &Quad) -> [Vertex; 4] {
+    fn vertices_of(&self, q: &Quad, shaped: Option<&Shaped<'_>>) -> [Vertex; 4] {
         match *q {
             Quad::Box(ref b) => {
                 // The planes of a plant show the side texture.
@@ -1564,6 +1592,37 @@ impl CanteraApp {
                     }
                 }
                 quad_vertices(b, uv)
+            }
+            Quad::Fluid { cell, block, quad } => {
+                let Some(shaped) = shaped else {
+                    return [bytemuck::Zeroable::zeroed(); 4];
+                };
+                let quads = crate::view::mesher::fluid_quads(shaped, cell);
+                let Some(baked) = quads.get(quad as usize) else {
+                    return [bytemuck::Zeroable::zeroed(); 4];
+                };
+                let name =
+                    if cantera_core::model::fluid_of(&BlockId::from_index(block).unwrap().name())
+                        .is_some_and(|(f, _)| f == cantera_core::model::Fluid::Water)
+                    {
+                        "minecraft:water"
+                    } else {
+                        "minecraft:lava"
+                    };
+                let model = cantera_core::model::BakedModel {
+                    quads: vec![baked.clone()],
+                    boxes: Vec::new(),
+                    occludes: [false; 6],
+                    full_cube: false,
+                    translucent_hint: false,
+                };
+                let key = model_keys(name, &model, &self.sprites, GRAY);
+                let uv = self
+                    .atlas
+                    .as_ref()
+                    .and_then(|a| a.uv(&key[0]))
+                    .unwrap_or([0.0; 4]);
+                model_vertices(cell, block, baked, uv)
             }
             Quad::Free { cell, block, quad } => {
                 let (b, k) = (block as usize, quad as usize);
@@ -1690,10 +1749,19 @@ impl CanteraApp {
         };
         scene.clear_chunks();
         let mut limited = false;
+        let shaped = self.project.world.as_ref().map(Shaped::new);
         for &chunk in self.chunks.keys() {
             let quads = self.active_quads(chunk);
-            limited |=
-                !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.vertices_of(q));
+            let (opaque, transparent) = shaped.as_ref().map_or_else(
+                || (quads.to_vec(), Vec::new()),
+                |v| crate::view::mesher::split_layers(v, quads),
+            );
+            for (translucent, selected) in [(false, opaque), (true, transparent)] {
+                limited |=
+                    !scene.set_chunk(&rs.device, &rs.queue, chunk, translucent, &selected, |q| {
+                        self.vertices_of(q, shaped.as_ref())
+                    });
+            }
         }
         self.preview_limited = limited;
     }
@@ -1710,10 +1778,19 @@ impl CanteraApp {
             return;
         };
         let mut limited = self.preview_limited;
+        let shaped = self.project.world.as_ref().map(Shaped::new);
         for chunk in keys {
             let quads = self.active_quads(chunk);
-            if !scene.set_chunk(&rs.device, &rs.queue, chunk, quads, |q| self.vertices_of(q)) {
-                limited = true;
+            let (opaque, transparent) = shaped.as_ref().map_or_else(
+                || (quads.to_vec(), Vec::new()),
+                |v| crate::view::mesher::split_layers(v, quads),
+            );
+            for (translucent, selected) in [(false, opaque), (true, transparent)] {
+                if !scene.set_chunk(&rs.device, &rs.queue, chunk, translucent, &selected, |q| {
+                    self.vertices_of(q, shaped.as_ref())
+                }) {
+                    limited = true;
+                }
             }
         }
         self.preview_limited = limited;

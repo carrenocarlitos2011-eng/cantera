@@ -51,6 +51,12 @@ pub trait Voxels {
     }
     /// The client model of a block, when a game jar is loaded; it wins over
     /// [`Voxels::shape`].
+    fn fluid(&self, _block: u32) -> Option<(cantera_core::model::Fluid, u8)> {
+        None
+    }
+    fn fluid_only(&self, _block: u32) -> bool {
+        false
+    }
     fn model(&self, _block: u32) -> Option<Arc<BakedModel>> {
         None
     }
@@ -132,6 +138,19 @@ impl<'a> Shaped<'a> {
 }
 
 impl Voxels for Shaped<'_> {
+    fn fluid(&self, block: u32) -> Option<(cantera_core::model::Fluid, u8)> {
+        BlockId::from_index(block).and_then(|id| cantera_core::model::fluid_of(&id.name()))
+    }
+    fn fluid_only(&self, block: u32) -> bool {
+        BlockId::from_index(block).is_some_and(|id| {
+            matches!(
+                cantera_core::blockstate::base_id(&id.name())
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(cantera_core::blockstate::base_id(&id.name())),
+                "water" | "lava" | "bubble_column"
+            )
+        })
+    }
     fn section_keys(&self) -> Vec<IVec3> {
         Voxels::section_keys(self.world)
     }
@@ -242,27 +261,28 @@ impl BoxQuad {
 pub enum Quad {
     Box(BoxQuad),
     Free { cell: IVec3, block: u32, quad: u16 },
+    Fluid { cell: IVec3, block: u32, quad: u16 },
 }
 
 impl Quad {
     pub fn block(&self) -> u32 {
         match self {
             Quad::Box(q) => q.block,
-            Quad::Free { block, .. } => *block,
+            Quad::Free { block, .. } | Quad::Fluid { block, .. } => *block,
         }
     }
 
     pub fn cell(&self) -> IVec3 {
         match self {
             Quad::Box(q) => q.cell,
-            Quad::Free { cell, .. } => *cell,
+            Quad::Free { cell, .. } | Quad::Fluid { cell, .. } => *cell,
         }
     }
 
     pub fn as_box(&self) -> Option<&BoxQuad> {
         match self {
             Quad::Box(q) => Some(q),
-            Quad::Free { .. } => None,
+            Quad::Free { .. } | Quad::Fluid { .. } => None,
         }
     }
 }
@@ -278,9 +298,19 @@ struct Solid {
 }
 
 fn solid_of(v: &impl Voxels, block: u32) -> Solid {
+    if v.fluid_only(block) {
+        return Solid {
+            cube: false,
+            occludes: [false; 6],
+            model: None,
+        };
+    }
     match v.model(block) {
         Some(m) => Solid {
-            cube: m.full_cube,
+            cube: m.full_cube
+                && m.quads
+                    .iter()
+                    .all(|q| q.layer != cantera_core::model::RenderLayer::Translucent),
             occludes: m.occludes,
             model: Some(m),
         },
@@ -293,6 +323,61 @@ fn solid_of(v: &impl Voxels, block: u32) -> Solid {
             }
         }
     }
+}
+
+/// Fluid geometry at a world cell, including neighbors across section borders.
+pub fn fluid_quads(v: &impl Voxels, cell: IVec3) -> Vec<cantera_core::model::BakedQuad> {
+    let block = v.block(cell);
+    let Some((fluid, level)) = v.fluid(block) else {
+        return Vec::new();
+    };
+    cantera_core::model::mesh_fluid(fluid, level, |offset| {
+        let b = v.block(cell + offset);
+        if b == 0 {
+            return None;
+        }
+        let f = v.fluid(b);
+        let solid = solid_of(v, b).occludes.iter().all(|x| *x);
+        f.map(|(kind, level)| (kind, level, solid)).or_else(|| {
+            solid.then_some((
+                if fluid == cantera_core::model::Fluid::Water {
+                    cantera_core::model::Fluid::Lava
+                } else {
+                    cantera_core::model::Fluid::Water
+                },
+                0,
+                true,
+            ))
+        })
+    })
+}
+
+/// Separate a section's geometry according to each baked face's render layer.
+pub fn split_layers(v: &impl Voxels, quads: &[Quad]) -> (Vec<Quad>, Vec<Quad>) {
+    use cantera_core::model::{Fluid, RenderLayer};
+    quads.iter().copied().partition(|q| {
+        let translucent = match *q {
+            Quad::Fluid { block, .. } => v.fluid(block).is_some_and(|(f, _)| f == Fluid::Water),
+            Quad::Free { cell, block, quad } => v
+                .model_at(block, cell)
+                .and_then(|m| {
+                    m.quads
+                        .get(quad as usize)
+                        .map(|q| q.layer == RenderLayer::Translucent)
+                })
+                .unwrap_or(false),
+            Quad::Box(b) => v
+                .model(b.block)
+                .and_then(|m| {
+                    m.quads
+                        .iter()
+                        .find(|q| q.cull.is_some_and(|f| f.index() == b.face as usize))
+                        .map(|q| q.layer == RenderLayer::Translucent)
+                })
+                .unwrap_or(false),
+        };
+        !translucent
+    })
 }
 
 /// The faces of the section at `key`. Full-cube faces of the same block and
@@ -389,12 +474,25 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         if block == 0 {
             continue;
         }
+        let local = local_of(i);
+        let cell = base + local;
+        quads.extend(
+            fluid_quads(v, cell)
+                .iter()
+                .enumerate()
+                .map(|(quad, _)| Quad::Fluid {
+                    cell,
+                    block,
+                    quad: quad as u16,
+                }),
+        );
+        if v.fluid_only(block) {
+            continue;
+        }
         let this = solid(block);
         if this.cube {
             continue;
         }
-        let local = local_of(i);
-        let cell = base + local;
         if let Some(model) = v.model_at(block, cell).or(this.model) {
             for (k, q) in model.quads.iter().enumerate() {
                 if q.cull.is_some_and(|f| hidden(local, f.index(), &mut solid)) {
@@ -505,6 +603,13 @@ fn representative(cells: &[u32; SECTION_CELLS], origin: IVec3, step: i32) -> u32
 /// `step³` cell takes its most common non-air block, drawn as greedy-merged
 /// full cubes with `scale = step`.
 pub fn mesh_chunk_lod(v: &impl Voxels, key: IVec3, step: u32) -> Vec<Quad> {
+    let mut fluid_cells = [0; SECTION_CELLS];
+    if v.read_section(key, &mut fluid_cells)
+        && fluid_cells.iter().any(|&b| b != 0 && v.fluid(b).is_some())
+    {
+        return mesh_chunk(v, key);
+    }
+
     if step <= 1 {
         return mesh_chunk(v, key);
     }
@@ -1217,6 +1322,54 @@ mod tests {
         assert!(!left.is_empty() && !right.is_empty());
         assert!(left.iter().all(|q| q.cell().x == 15));
         assert!(right.iter().all(|q| q.cell().x == 16));
+    }
+
+    #[test]
+    fn mesher_splits_translucent_buffer() {
+        let mut world = cantera_world::World::new();
+        world.set(
+            IVec3::ZERO,
+            BlockId::parse("minecraft:water[level=0]").unwrap(),
+        );
+        let edited = EditedWorld::new(Arc::new(world));
+        let quads = super::mesh_chunk(&Shaped::new(&edited), IVec3::ZERO);
+        let (opaque, translucent) = split_layers(&Shaped::new(&edited), &quads);
+        assert!(opaque.is_empty());
+        assert!(!translucent.is_empty());
+    }
+
+    #[test]
+    fn waterlogged_stairs_emit_water() {
+        let mut world = cantera_world::World::new();
+        world.set(
+            IVec3::ZERO,
+            BlockId::parse(
+                "minecraft:oak_stairs[facing=north,half=bottom,shape=straight,waterlogged=true]",
+            )
+            .unwrap(),
+        );
+        let edited = EditedWorld::new(Arc::new(world));
+        let quads = super::mesh_chunk(&Shaped::new(&edited), IVec3::ZERO);
+        let (opaque, translucent) = split_layers(&Shaped::new(&edited), &quads);
+        assert!(!opaque.is_empty());
+        assert!(translucent.iter().any(|q| matches!(q, Quad::Fluid { .. })));
+    }
+
+    #[test]
+    fn ocean_surface_not_opaque() {
+        let mut world = cantera_world::World::new();
+        world.set(
+            IVec3::ZERO,
+            BlockId::parse("minecraft:water[level=0]").unwrap(),
+        );
+        let edited = EditedWorld::new(Arc::new(world));
+        let quads = super::mesh_chunk(&Shaped::new(&edited), IVec3::ZERO);
+        assert!(
+            !quads
+                .iter()
+                .any(|q| matches!(q, Quad::Box(b) if b.face == 2)),
+            "ocean surface must not be an opaque cube face"
+        );
     }
 
     #[test]

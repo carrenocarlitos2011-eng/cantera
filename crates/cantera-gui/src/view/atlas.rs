@@ -60,17 +60,10 @@ pub fn block_tiles(id: &str, faces: &BlockFaces) -> Vec<(String, Texture)> {
     (0..6)
         .map(|i| {
             let face = &faces.faces[i];
-            let mut texture = match tint {
+            let texture = match tint {
                 Some((rgb, on)) if on[i] => multiply(&face.image, rgb),
                 _ => face.image.clone(),
             };
-            if is_water(id) {
-                // The preview uses cutout, not sorted fluid transparency.
-                // Treat water as an opaque static cube so no texels vanish.
-                for pixel in &mut texture.rgba {
-                    pixel[3] = 255;
-                }
-            }
             (face_key(id, i, &face.key), texture)
         })
         .collect()
@@ -387,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn water_tile_is_blue_and_opaque_even_with_transparent_source() {
+    fn water_tile_keeps_alpha() {
         let faces = BlockFaces {
             faces: std::array::from_fn(|_| {
                 std::sync::Arc::new(cantera_core::FaceTexture {
@@ -399,7 +392,7 @@ mod tests {
         let tiles = block_tiles("minecraft:water[level=0]", &faces);
         assert!(tiles
             .iter()
-            .all(|(_, texture)| texture.rgba[0] == [49, 93, 179, 255]));
+            .all(|(_, texture)| texture.rgba[0] == [49, 93, 179, 60]));
     }
 
     #[test]
