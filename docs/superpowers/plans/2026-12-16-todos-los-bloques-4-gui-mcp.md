@@ -151,14 +151,15 @@ y configurar:
   - `family_tab_filters`.
   - `property_editor_offers_valid_values`.
   - `invalid_state_not_applied`.
-  - `thumbs_budget_8_per_frame`.
+  - `thumbs_keep_at_most_eight_pending_requests`.
+  - `uploads_are_bounded_per_frame_and_cancelled_results_are_skipped`.
   - `thumb_fallback_on_broken_model`.
   - `replace_uses_full_state`.
-- [ ] **Paso 2:** implementar y medir el frame con el selector abierto: debe
-  quedar ≤ 16 ms en el peor frame y sin regresión con el selector cerrado.
-  La primera corrida dio 13,04 ms de máximo. En una repetición que incluyó
-  cambiar al filtro de fluidos, el máximo fue de 17,89 ms. Los detalles del
-  selector abierto y cerrado están en `2026-12-13-gui-redesign-medicion.md`.
+- [x] **Paso 2.** Medir el frame en release con `CANTERA_FPS=1` y
+  `DamagedHelmet.glb` a 64 bloques. El máximo fue de 13,12 y 11,80 ms al abrir,
+  filtrar y cerrar. En ambas corridas bajaron la media, el percentil 99 y el
+  máximo al cerrar, comparados con las muestras previas a la apertura.
+  El procedimiento y las cifras están en `2026-12-13-gui-redesign-medicion.md`.
 - [x] **Paso 3:** fmt/clippy/test en verde. Commit
   `feat(gui): family block picker with thumbnails and state editor`.
 

@@ -1,10 +1,12 @@
 //! Rolling mean of frame times, shown when `CANTERA_FPS` is set.
 
 use std::collections::VecDeque;
+use std::sync::mpsc::{self, SyncSender};
 
 pub struct FrameStats {
     window: usize,
     samples: VecDeque<f32>,
+    log: Option<SyncSender<f32>>,
 }
 
 impl FrameStats {
@@ -12,6 +14,26 @@ impl FrameStats {
         Self {
             window: window.max(1),
             samples: VecDeque::with_capacity(window),
+            log: None,
+        }
+    }
+
+    pub fn with_logging(window: usize) -> Self {
+        let mut stats = Self::new(window);
+        let (log, samples) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            while let Ok(ms) = samples.recv() {
+                eprintln!("frame {ms:.3} ms");
+            }
+        });
+        stats.log = Some(log);
+        stats
+    }
+
+    pub fn log_mean(&self, ms: f32) {
+        if let Some(log) = &self.log {
+            // Diagnostic output can block on disk or a slow reader.
+            let _ = log.try_send(ms);
         }
     }
 
@@ -60,5 +82,23 @@ mod tests {
             s.push(dt);
         }
         assert!(close(s.mean_ms(), 30.0));
+    }
+
+    #[test]
+    fn reporting_a_frame_does_not_wait_for_a_slow_writer() {
+        let (log, samples) = mpsc::sync_channel(1);
+        log.send(10.0).unwrap();
+        let mut stats = FrameStats::new(1);
+        stats.log = Some(log);
+        let (done, completion) = mpsc::channel();
+        let ui = std::thread::spawn(move || {
+            stats.log_mean(11.0);
+            done.send(()).unwrap();
+        });
+        completion
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(samples.try_recv(), Ok(10.0));
+        ui.join().unwrap();
     }
 }

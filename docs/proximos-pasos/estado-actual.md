@@ -1,7 +1,8 @@
 # Estado actual de `cantera` (2026-12-16)
 
-Estado del cierre de "todos los bloques" sobre `main`. El mallado de
-`cantera-render` recuperó la línea base y terminó la revisión visual.
+Los 98 pasos de "todos los bloques" están cerrados sobre `main`. El mallado
+de `cantera-render` recuperó la línea base y se completaron la revisión visual
+y la medición del selector.
 
 ## Resumen
 
@@ -10,21 +11,9 @@ Estado del cierre de "todos los bloques" sobre `main`. El mallado de
 | Sub-plan 1 — catálogo, horneador, render | 40 / 40 | **Cerrado** |
 | Sub-plan 2 — entidades de bloque | 23 / 23 | **Cerrado** |
 | Sub-plan 3 — fluidos y alfa | 9 / 9 | **Cerrado** |
-| Sub-plan 4 — GUI y MCP | 8 / 9 | El máximo de 16 ms no se sostuvo en las dos corridas |
+| Sub-plan 4 — GUI y MCP | 9 / 9 | **Cerrado** |
 | Sub-plan 5 — conversor 3D | 17 / 17 | **Cerrado** |
-| **Total** | **97 / 98** | |
-
-## Lo que falta
-
-**Frame con el selector de bloques abierto** (sub-plan 4, tarea 2, paso 2).
-Con `DamagedHelmet.glb`, el máximo fue de 13,04 ms en 1.593 frames de la primera
-corrida y de 17,89 ms en 4.027 frames al repetir la prueba con el filtro de
-fluidos. Con el selector cerrado, la referencia dio 3,90 ms de media y las
-muestras tras cerrar el selector dieron 5,02 y 4,55 ms. La comparación de
-rendimiento con el selector cerrado queda por confirmar.
-
-Al terminar: marcar esos pasos, retirar la nota "Pendiente de cierre"
-de `pendientes-y-mejoras.md` y hacer commit.
+| **Total** | **98 / 98** | **Cerrado** |
 
 ## Mediciones de cierre
 
@@ -35,7 +24,8 @@ Detalle y procedimientos en
 | Medición | Resultado | Límite |
 |---|---:|---:|
 | Frame GUI, DamagedHelmet 64 (medición previa) | 2,00 ms | ≤ 3,81 ms |
-| Selector abierto, DamagedHelmet 64 | 13,04 / 17,89 ms de máximo | ≤ 16 ms |
+| Selector abierto, DamagedHelmet 64 | 13,12 / 11,80 ms de máximo | ≤ 16 ms |
+| Tras cerrar el selector, DamagedHelmet 64 | 4,85 / 4,88 ms de media | referencia previa a abrir de 4,94 / 4,93 ms |
 | `big_world` | 1,66 s, 81,6 MB | ≤ 1,96 s, ≤ 86 MB |
 | Recarga `pueblo` / `ciudad` | 34 / 93 ms | 33 / 95 ms + 5 % |
 | Recarga `terreno` | 518–571 ms; sobrecarga propia 77–97 ms frente a 98 ms | 500 ms + 5 % (la variación es del script de Python) |
@@ -47,6 +37,9 @@ Detalle y procedimientos en
 
 ## Arreglos de esta sesión
 
+- El selector cancela las solicitudes pendientes al cambiar de filtro o al
+  cerrarse, procesa hasta ocho solicitudes activas y sube una miniatura por
+  frame. El registro de `CANTERA_FPS` escribe fuera del hilo de la interfaz.
 - En `8f10baa` el mallador de `cantera-render` reúne apariencia y clasificación
   de fluidos en una consulta por estado de bloque y salta el aire antes de
   consultar la caché. La bisección situó el salto inicial en `a70f301`.

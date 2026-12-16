@@ -1,24 +1,46 @@
 //! Lazy CPU thumbnails for the block picker.
 use eframe::egui::{self, ColorImage, TextureHandle};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
+
+const MAX_PENDING: usize = 8;
+const CACHE_CAPACITY: usize = 4096;
+
+struct Request {
+    id: String,
+    generation: usize,
+}
 
 pub struct Thumbs {
-    tx: Sender<String>,
-    rx: Receiver<(String, ColorImage)>,
-    cache: HashMap<String, TextureHandle>,
+    tx: SyncSender<Request>,
+    rx: Receiver<(Request, ColorImage)>,
+    generation: Arc<AtomicUsize>,
+    cache: HashMap<String, (TextureHandle, u64)>,
     pending: HashSet<String>,
-    order: VecDeque<String>,
-    budget: usize,
+    last_upload_frame: Option<u64>,
 }
 impl Default for Thumbs {
     fn default() -> Self {
-        let (tx, jobs) = mpsc::channel::<String>();
-        let (results, rx) = mpsc::channel();
+        let (tx, jobs) = mpsc::sync_channel::<Request>(MAX_PENDING);
+        let (results, rx) = mpsc::sync_channel(MAX_PENDING);
+        let generation = Arc::new(AtomicUsize::new(0));
+        let current = Arc::clone(&generation);
         std::thread::spawn(move || {
-            while let Ok(id) = jobs.recv() {
-                let image = render_thumbnail(&id);
-                if results.send((id, image)).is_err() {
+            // Small renders still use Rayon internally. Keep them off the shared
+            // pool so a burst of thumbnails doesn't wake every render worker.
+            let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(1).build() else {
+                return;
+            };
+            while let Ok(job) = jobs.recv() {
+                if job.generation != current.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let image = pool.install(|| render_thumbnail(&job.id));
+                if job.generation == current.load(Ordering::Relaxed)
+                    && results.send((job, image)).is_err()
+                {
                     break;
                 }
             }
@@ -26,49 +48,72 @@ impl Default for Thumbs {
         Self {
             tx,
             rx,
+            generation,
             cache: HashMap::new(),
             pending: HashSet::new(),
-            order: VecDeque::new(),
-            budget: 8,
+            last_upload_frame: None,
         }
     }
 }
 impl Thumbs {
-    pub fn begin_frame(&mut self) {
-        self.budget = 8;
+    pub fn begin_frame(&mut self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr();
+        if self.last_upload_frame == Some(frame) {
+            return;
+        }
+        self.last_upload_frame = Some(frame);
+        let generation = self.generation.load(Ordering::Relaxed);
+        let Ok((job, image)) = self.rx.try_recv() else {
+            return;
+        };
+        if job.generation != generation {
+            return;
+        }
+        self.pending.remove(&job.id);
+        let texture = ctx.load_texture(&job.id, image, egui::TextureOptions::NEAREST);
+        self.cache.insert(job.id, (texture, frame));
+        if self.cache.len() > CACHE_CAPACITY {
+            let oldest = self
+                .cache
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .unwrap()
+                .0
+                .clone();
+            self.cache.remove(&oldest);
+        }
     }
+
+    pub fn cancel_pending(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.pending.clear();
+    }
+
     fn request(&mut self, id: &str) -> bool {
-        if self.budget == 0 || self.pending.contains(id) {
+        if self.pending.len() >= MAX_PENDING || self.pending.contains(id) {
             return false;
         }
-        self.budget -= 1;
+        let job = Request {
+            id: id.to_owned(),
+            generation: self.generation.load(Ordering::Relaxed),
+        };
+        if self.tx.try_send(job).is_err() {
+            return false;
+        }
         self.pending.insert(id.to_string());
-        self.tx.send(id.to_string()).is_ok()
+        true
     }
     #[cfg(test)]
     pub fn request_for_test(&mut self, id: &str) -> bool {
         self.request(id)
     }
     pub fn get(&mut self, ctx: &egui::Context, id: &str) -> Option<TextureHandle> {
-        while let Ok((key, image)) = self.rx.try_recv() {
-            self.pending.remove(&key);
-            let texture = ctx.load_texture(&key, image, egui::TextureOptions::NEAREST);
-            self.cache.insert(key.clone(), texture);
-            self.order.push_back(key);
-            if self.order.len() > 4096 {
-                if let Some(old) = self.order.pop_front() {
-                    self.cache.remove(&old);
-                }
-            }
+        if let Some((texture, used)) = self.cache.get_mut(id) {
+            *used = ctx.cumulative_frame_nr();
+            return Some(texture.clone());
         }
-        if let Some(texture) = self.cache.get(id).cloned() {
-            self.order.retain(|x| x != id);
-            self.order.push_back(id.to_string());
-            return Some(texture);
-        }
-        if self.request(id) || self.pending.contains(id) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
+        self.request(id);
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
         None
     }
 }
@@ -125,4 +170,43 @@ fn fallback() -> ColorImage {
         }
     }
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_are_bounded_per_frame_and_cancelled_results_are_skipped() {
+        let (tx, _jobs) = mpsc::sync_channel(MAX_PENDING);
+        let (results, rx) = mpsc::sync_channel(MAX_PENDING);
+        let mut thumbs = Thumbs {
+            tx,
+            rx,
+            generation: Arc::new(AtomicUsize::new(0)),
+            cache: HashMap::new(),
+            pending: HashSet::new(),
+            last_upload_frame: None,
+        };
+        thumbs.cancel_pending();
+        for (id, generation) in [("old-a", 0), ("old-b", 0), ("a", 1), ("b", 1), ("c", 1)] {
+            let job = Request {
+                id: id.into(),
+                generation,
+            };
+            let image = ColorImage::filled([1, 1], egui::Color32::WHITE);
+            results.send((job, image)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        for expected in [0, 0, 1, 2, 3] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                thumbs.begin_frame(ui.ctx());
+                thumbs.begin_frame(ui.ctx());
+                assert_eq!(thumbs.cache.len(), expected);
+                assert!(!thumbs.cache.contains_key("old-a"));
+                assert!(!thumbs.cache.contains_key("old-b"));
+            });
+            output.textures_delta.clear();
+        }
+    }
 }

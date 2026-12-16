@@ -236,4 +236,34 @@ En una sesión separada que incluyó una captura con el selector abierto, el
 máximo fue de 20,05 ms. El límite de 16 ms se cumplió en la primera corrida.
 La repetición lo superó en el último lote parcial. Las muestras cerradas
 tuvieron medias superiores a la referencia, aunque el máximo quedó entre
-9,76 y 10,65 ms. El criterio de cierre sigue pendiente.
+9,76 y 10,65 ms. Esas corridas dejaron el criterio de cierre pendiente.
+
+#### Cierre del presupuesto de 16 ms
+
+Una traza por frame mostró picos en el frame posterior a cada escritura
+periódica de `CANTERA_FPS`, incluso con el selector cerrado. Se movió la
+escritura a un hilo de diagnóstico con una cola no bloqueante. El selector
+limita la cola a ocho solicitudes activas, cancela las pendientes al cambiar
+de filtro o cerrar y sube una miniatura por frame. Las miniaturas renderizan
+en un pool de un hilo de Rayon.
+
+Se repitió la prueba en release con `CANTERA_FPS=1`, `local/26.2.jar` y
+`DamagedHelmet.glb` a 64 bloques. La salida se redirigió a un archivo. Cada
+corrida empezó con una apertura en frío y cambió al filtro de fluidos. La
+segunda también cambió al filtro de madera. Se midió el intervalo real entre
+frames, incluyendo los de apertura, filtrado y cierre. Las comparaciones con
+el selector cerrado usan los 1.200 frames anteriores y los 1.200 posteriores
+a la apertura y al cierre, respectivamente.
+
+| Corrida | Selector | Frames | Media | P99 | Máximo |
+|---|---|---:|---:|---:|---:|
+| A | Cerrado antes | 1.200 | 4,939 ms | 9,824 ms | 13,792 ms |
+| A | Abierto y transiciones | 3.102 | 4,498 ms | 8,860 ms | 13,124 ms |
+| A | Cerrado después | 1.200 | 4,848 ms | 8,461 ms | 9,861 ms |
+| B | Cerrado antes | 1.200 | 4,929 ms | 10,798 ms | 13,427 ms |
+| B | Abierto y transiciones | 3.178 | 4,607 ms | 8,982 ms | 11,799 ms |
+| B | Cerrado después | 1.200 | 4,879 ms | 8,439 ms | 9,649 ms |
+
+Los 6.280 frames medidos con el selector abierto o en transición quedaron
+dentro de 16 ms. La media, el P99 y el máximo bajaron al cerrar en ambas
+corridas.

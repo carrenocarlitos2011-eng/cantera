@@ -145,9 +145,8 @@ fn invalid_state_not_applied() {
 }
 
 #[test]
-fn thumbs_budget_8_per_frame() {
+fn thumbs_keep_at_most_eight_pending_requests() {
     let mut thumbs = crate::thumbs::Thumbs::default();
-    thumbs.begin_frame();
     assert_eq!(
         (0..20)
             .filter(|i| thumbs.request_for_test(&format!("test:{i}")))

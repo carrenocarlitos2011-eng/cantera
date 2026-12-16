@@ -420,7 +420,7 @@ impl CanteraApp {
             locale: settings.locale,
             theme: settings.theme,
             applied_theme: None,
-            fps: std::env::var_os("CANTERA_FPS").map(|_| FrameStats::new(120)),
+            fps: std::env::var_os("CANTERA_FPS").map(|_| FrameStats::with_logging(120)),
             autosave: Autosave::default(),
             first_run: None,
             show_settings: false,
@@ -2710,7 +2710,6 @@ impl CanteraApp {
         let mut open = true;
         let mut chosen = None;
         let mut error = None;
-        self.thumbs.begin_frame();
         egui::Window::new(format!("Replace {}", short_id(&from)))
             .open(&mut open)
             .collapsible(false)
@@ -2744,6 +2743,7 @@ impl CanteraApp {
                         || search.query != self.replace_query
                         || search.family != self.replace_family
                 }) {
+                    self.thumbs.cancel_pending();
                     self.replace_search = Some(ReplaceSearch {
                         ids: crate::state::picker_blocks(
                             &catalog,
@@ -2758,6 +2758,7 @@ impl CanteraApp {
                         family: self.replace_family,
                     });
                 }
+                self.thumbs.begin_frame(ctx);
                 let blocks = &self.replace_search.as_ref().unwrap().ids;
                 let spacing = ui.spacing().item_spacing.x;
                 let cell_width = 36.0_f32.max(32.0 + 2.0 * ui.spacing().button_padding.x);
@@ -2826,6 +2827,7 @@ impl CanteraApp {
         if !open {
             self.replace_from = None;
             self.replace_search = None;
+            self.thumbs.cancel_pending();
         }
     }
 
@@ -4964,7 +4966,7 @@ impl CanteraApp {
         if let Some(ms) = stats.mean_ms() {
             // Also to stderr, so a measurement run can be logged to a file.
             if ctx.cumulative_frame_nr().is_multiple_of(120) {
-                eprintln!("frame {ms:.3} ms");
+                stats.log_mean(ms);
             }
             let pos = ctx.content_rect().right_top() + egui::vec2(-8.0, 32.0);
             ctx.debug_painter().text(
