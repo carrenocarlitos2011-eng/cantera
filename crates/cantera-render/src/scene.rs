@@ -172,7 +172,30 @@ mod tests {
         );
         let mut scene = Scene::new();
         scene.update(&mut world, &|_| 0);
-        assert_eq!(scene.quad_count(), 2 * 16 * 16 + 4 * 16 * 8);
+        let quads: Vec<_> = scene.free_quads(None).collect();
+        let mut area = 0.0;
+        for q in quads {
+            let d = q.face() / 2;
+            let lo = q.corners.iter().fold([f32::INFINITY; 3], |mut a, p| {
+                for i in 0..3 {
+                    a[i] = a[i].min(p[i]);
+                }
+                a
+            });
+            let hi = q.corners.iter().fold([f32::NEG_INFINITY; 3], |mut a, p| {
+                for i in 0..3 {
+                    a[i] = a[i].max(p[i]);
+                }
+                a
+            });
+            assert!(
+                lo[d] == 0.0
+                    || hi[d] == 16.0
+                    || (d == 1 && (hi[d] - (7.0 + 8.0 / 9.0)).abs() < 1e-5)
+            );
+            area += (hi[(d + 1) % 3] - lo[(d + 1) % 3]) * (hi[(d + 2) % 3] - lo[(d + 2) % 3]);
+        }
+        assert!((area - (2.0 * 16.0 * 16.0 + 4.0 * 16.0 * (7.0 + 8.0 / 9.0))).abs() < 0.01);
     }
 
     fn stone() -> BlockId {

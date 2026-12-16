@@ -76,3 +76,13 @@ El perfil de otra corrida midi?, para el oc?ano, 63.95 ms de mallado, 12.80 ms d
 Tres corridas finales sin perfilado: oc?ano primer render 280.278, 291.547 y 272.832 ms (mediana 280.278 ms), frames calientes 4.703, 4.242 y 4.325 ms (mediana 4.325 ms). Piedra: primer render 177.712, 158.527 y 157.668 ms (mediana 158.527 ms), frames calientes 0.910, 0.987 y 0.879 ms (mediana 0.910 ms). Cocientes entre medianas: **1.77? primer render y 4.75? frame**, fuera del objetivo.
 
 `big_world` release, tres corridas: 1.86, 1.83 y 1.87 s (mediana 1.86 s); 81.6 MB en las tres, dentro de los l?mites.
+
+### Segunda optimización del océano (16-12-2026)
+
+La piedra combina caras coplanares por sección mediante un barrido greedy. El agua sin texturas ahora combina rectángulos coplanares del mismo estado y color en dos ejes, manteniendo separadas las caras inclinadas. Los quads bajan de 163.840 a 640. Las caras con atlas conservan su geometría original: repetir las texturas en ambos rasterizadores y preservar exactamente la composición translúcida sigue pendiente, por lo que esta mejora solo se ha medido sin cliente activo.
+
+Tres corridas release GPU offscreen: océano, primer render 251,043 / 226,958 / 231,294 ms (mediana 231,294 ms), frame caliente 1,299 / 0,888 / 0,996 ms (mediana 0,996 ms); piedra, primer render 190,498 / 173,365 / 168,420 ms (mediana 173,365 ms), frame caliente 0,905 / 0,966 / 0,910 ms (mediana 0,910 ms). Cocientes entre medianas: 1,334× primer render y 1,095× frame, ambos dentro de 1,5×. Referencia anterior: 280,278 ms y 4,325 ms frente a 158,527 ms y 0,910 ms (1,77× y 4,75×).
+
+La prueba `water_merge_preserves_pixels` compara el raster CPU de una superficie plana sin textura con y sin fusión. No verifica texturas, perspectivas arbitrarias ni composición con otros objetos translúcidos.
+
+`big_world` release, tres corridas: 1,89 / 1,89 / 2,31 s, mediana 1,89 s; 81,6 MB en todas. La mediana cumple los límites de 1,96 s y 86 MB; la tercera corrida individual fue más lenta.

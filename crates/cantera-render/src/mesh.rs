@@ -100,6 +100,93 @@ impl From<&Quad> for FreeQuad {
     }
 }
 
+// Merge only untextured, axis-aligned fluid rectangles. Textured faces retain
+// their original UVs until the atlas renderer can repeat individual tiles.
+fn merge_fluid_faces(mut faces: Vec<FreeQuad>) -> Vec<FreeQuad> {
+    for pass in 0..2 {
+        let mut groups: FxHashMap<Vec<u32>, Vec<FreeQuad>> = FxHashMap::default();
+        let mut untouched = Vec::new();
+        for q in faces {
+            let d = q.face() / 2;
+            let axis = (d + 1 + pass) % 3;
+            let other = (d + 2 - pass) % 3;
+            let lo = |i| q.corners.iter().map(|p| p[i]).fold(f32::INFINITY, f32::min);
+            let hi = |i| {
+                q.corners
+                    .iter()
+                    .map(|p| p[i])
+                    .fold(f32::NEG_INFINITY, f32::max)
+            };
+            if lo(d) != hi(d)
+                || q.corners.iter().any(|p| {
+                    (p[axis] != lo(axis) && p[axis] != hi(axis))
+                        || (p[other] != lo(other) && p[other] != hi(other))
+                })
+            {
+                untouched.push(q);
+                continue;
+            }
+            let mut key = vec![
+                q.face() as u32,
+                lo(d).to_bits(),
+                lo(other).to_bits(),
+                hi(other).to_bits(),
+                u32::from_le_bytes(q.rgba),
+            ];
+            key.extend(q.normal.map(f32::to_bits));
+            groups.entry(key).or_default().push(q);
+        }
+        faces = untouched;
+        for mut group in groups.into_values() {
+            let d = group[0].face() / 2;
+            let axis = (d + 1 + pass) % 3;
+            group.sort_unstable_by(|a, b| {
+                a.corners
+                    .iter()
+                    .map(|p| p[axis])
+                    .fold(f32::INFINITY, f32::min)
+                    .total_cmp(
+                        &b.corners
+                            .iter()
+                            .map(|p| p[axis])
+                            .fold(f32::INFINITY, f32::min),
+                    )
+            });
+            let mut iter = group.into_iter();
+            let mut current = iter.next().unwrap();
+            for q in iter {
+                let end = current
+                    .corners
+                    .iter()
+                    .map(|p| p[axis])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let start = q
+                    .corners
+                    .iter()
+                    .map(|p| p[axis])
+                    .fold(f32::INFINITY, f32::min);
+                if end == start {
+                    let new_end = q
+                        .corners
+                        .iter()
+                        .map(|p| p[axis])
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    for p in &mut current.corners {
+                        if p[axis] == end {
+                            p[axis] = new_end;
+                        }
+                    }
+                } else {
+                    faces.push(current);
+                    current = q;
+                }
+            }
+            faces.push(current);
+        }
+    }
+    faces
+}
+
 /// What one section turns into.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
@@ -315,6 +402,7 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
         });
     }
     let mut pending = Vec::new();
+    let mut untextured_fluid: FxHashMap<BlockId, Vec<FreeQuad>> = FxHashMap::default();
     let mut images = FxHashMap::default();
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
     let is_cube_cached = |shapes: &mut FxHashMap<BlockId, Shape>, b: BlockId| -> bool {
@@ -614,7 +702,9 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                                     ));
                                 }
                             }
-                            if clear {
+                            if baked.is_none() && clear {
+                                untextured_fluid.entry(here).or_default().push(free);
+                            } else if clear {
                                 mesh.free_clear.push(free);
                             } else {
                                 mesh.free_opaque.push(free);
@@ -743,6 +833,9 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
             }
         }
     }
+    for faces in untextured_fluid.into_values() {
+        mesh.free_clear.extend(merge_fluid_faces(faces));
+    }
     if !pending.is_empty() {
         let tiles: Vec<_> = images
             .into_iter()
@@ -811,6 +904,40 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
 mod tests {
     use super::*;
     use cantera_world::{Cuboid, IBox, Pattern};
+
+    #[test]
+    fn water_merge_preserves_pixels() {
+        let mut faces = Vec::new();
+        for x in 0..4 {
+            for z in 0..4 {
+                faces.push(FreeQuad::from(&Quad {
+                    min: [x as f32, 8.0 / 9.0, z as f32],
+                    size: [1.0, 0.0, 1.0],
+                    face: 2,
+                    rgba: [45, 90, 220, 128],
+                    layer: RenderLayer::Translucent,
+                }));
+            }
+        }
+        let merged = merge_fluid_faces(faces.clone());
+        assert_eq!(merged.len(), 1);
+        let cam = crate::view::camera(
+            &crate::view::View::Top,
+            &IBox::new(IVec3::ZERO, IVec3::new(3, 0, 3)),
+            73,
+            71,
+        );
+        let render = |qs: &[FreeQuad]| {
+            crate::raster::render_cpu(
+                &qs.iter().collect::<Vec<_>>(),
+                &vec![None; qs.len()],
+                &cam,
+                [10, 20, 30, 255],
+                1,
+            )
+        };
+        assert_eq!(render(&faces), render(&merged));
+    }
 
     fn block(n: &str) -> BlockId {
         BlockId::parse(n).unwrap()
