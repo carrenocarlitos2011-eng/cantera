@@ -3,7 +3,7 @@
 //! script, a server or a CI job as long as some adapter exists (a real GPU
 //! or the driver's software one).
 
-use crate::mesh::Quad;
+use crate::mesh::FreeQuad;
 use crate::raster::Image;
 use crate::scene::Scene;
 use crate::view::Camera;
@@ -70,7 +70,7 @@ struct Cached {
     version: u64,
     region: Option<[i32; 6]>,
     chunks: Vec<Chunk>,
-    clear_quads: Vec<Quad>,
+    clear_quads: Vec<FreeQuad>,
 }
 
 #[derive(Default)]
@@ -79,14 +79,14 @@ pub struct GpuState {
     cached: Option<Cached>,
 }
 
-fn vertices(quads: &[&Quad]) -> Vec<Vertex> {
+fn vertices(quads: &[&FreeQuad]) -> Vec<Vertex> {
     let mut out = Vec::with_capacity(quads.len() * 4);
     for q in quads {
         for c in q.corners() {
             out.push(Vertex {
                 pos: c,
                 rgba: q.rgba,
-                face: u32::from(q.face),
+                face: q.face() as u32,
             });
         }
     }
@@ -201,7 +201,7 @@ fn create_context() -> Result<Context, String> {
     })
 }
 
-fn upload(ctx: &Context, quads: &[&Quad]) -> Vec<Chunk> {
+fn upload(ctx: &Context, quads: &[&FreeQuad]) -> Vec<Chunk> {
     quads
         .chunks(CHUNK_QUADS)
         .map(|part| {
@@ -240,7 +240,7 @@ impl GpuState {
     pub fn render(
         &mut self,
         scene: &Scene,
-        quads: &[&Quad],
+        quads: &[&FreeQuad],
         cam: &Camera,
         opts: &Options,
     ) -> Result<Image, String> {
@@ -259,7 +259,7 @@ impl GpuState {
     fn render_inner(
         &mut self,
         scene: &Scene,
-        quads: &[&Quad],
+        quads: &[&FreeQuad],
         cam: &Camera,
         opts: &Options,
     ) -> Result<Image, String> {
@@ -291,7 +291,7 @@ impl GpuState {
             .as_ref()
             .is_some_and(|c| c.version == scene.version() && c.region == key);
         if !fresh {
-            let (opaque, clear): (Vec<&Quad>, Vec<&Quad>) =
+            let (opaque, clear): (Vec<&FreeQuad>, Vec<&FreeQuad>) =
                 quads.iter().copied().partition(|q| !q.is_clear());
             self.cached = Some(Cached {
                 version: scene.version(),
@@ -303,7 +303,7 @@ impl GpuState {
         let cached = self.cached.as_ref().unwrap();
 
         // See-through quads go far to near, rebuilt for this camera.
-        let depth_of = |q: &Quad| {
+        let depth_of = |q: &FreeQuad| {
             let p = Vec3::from_array(q.corners()[0]);
             if cam.ortho {
                 (p - cam.eye).dot(cam.forward)
@@ -315,7 +315,7 @@ impl GpuState {
         order.sort_by(|a, b| {
             depth_of(&cached.clear_quads[*b]).total_cmp(&depth_of(&cached.clear_quads[*a]))
         });
-        let clear_refs: Vec<&Quad> = cached.clear_quads.iter().collect();
+        let clear_refs: Vec<&FreeQuad> = cached.clear_quads.iter().collect();
         let clear_vertices = vertices(&clear_refs);
         let clear_indices = quad_indices(order.len(), order.iter().copied());
 

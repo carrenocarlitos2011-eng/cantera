@@ -15,9 +15,36 @@ mod terrain;
 mod world;
 
 use pyo3::prelude::*;
+use std::path::PathBuf;
+
+/// Load a Minecraft client jar and optional resource packs for blocks and rendering.
+#[pyfunction]
+#[pyo3(signature = (jar, packs = None))]
+fn use_client(jar: &Bound<'_, PyAny>, packs: Option<Vec<PathBuf>>) -> PyResult<usize> {
+    let jars = if let Ok(path) = jar.extract::<PathBuf>() {
+        vec![path]
+    } else {
+        jar.extract::<Vec<PathBuf>>()?
+    };
+    if jars.is_empty() {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "jar must not be empty",
+        ));
+    }
+    let catalog = cantera_core::catalog::BlockCatalog::from_client(
+        &jars,
+        &packs.unwrap_or_default(),
+        &cantera_core::NoReport,
+    )
+    .map_err(|e| errors::from_core("use_client", e))?;
+    let count = catalog.blocks().len();
+    cantera_core::catalog::install(catalog);
+    Ok(count)
+}
 
 #[pymodule]
 fn _cantera(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(use_client, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<geom::PyVec3>()?;
     m.add_class::<geom::PyBox>()?;

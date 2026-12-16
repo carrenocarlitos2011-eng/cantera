@@ -1,7 +1,7 @@
 //! A software rasterizer over the same quads the GPU draws: slower, but it
 //! needs no graphics adapter at all and gives the same picture.
 
-use crate::mesh::{Quad, SHADE};
+use crate::mesh::{FreeQuad, SHADE};
 use crate::view::Camera;
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
@@ -96,8 +96,8 @@ struct Tri {
     y_max: f32,
 }
 
-fn shaded(q: &Quad) -> [u8; 4] {
-    let s = SHADE[usize::from(q.face)];
+fn shaded(q: &FreeQuad) -> [u8; 4] {
+    let s = SHADE[q.face()];
     [
         (f32::from(q.rgba[0]) * s).round() as u8,
         (f32::from(q.rgba[1]) * s).round() as u8,
@@ -106,15 +106,8 @@ fn shaded(q: &Quad) -> [u8; 4] {
     ]
 }
 
-fn facing_camera(q: &Quad, cam: &Camera) -> bool {
-    let n = match q.face {
-        0 => Vec3::X,
-        1 => Vec3::NEG_X,
-        2 => Vec3::Y,
-        3 => Vec3::NEG_Y,
-        4 => Vec3::Z,
-        _ => Vec3::NEG_Z,
-    };
+fn facing_camera(q: &FreeQuad, cam: &Camera) -> bool {
+    let n = Vec3::from_array(q.normal);
     if cam.ortho {
         n.dot(cam.forward) < 0.0
     } else {
@@ -141,7 +134,7 @@ fn clip_near(poly: &[Vec4]) -> Vec<Vec4> {
     out
 }
 
-fn triangles(quads: &[&Quad], cam: &Camera, scale: f32) -> Vec<Tri> {
+fn triangles(quads: &[&FreeQuad], cam: &Camera, scale: f32) -> Vec<Tri> {
     let (w, h) = (cam.width as f32 * scale, cam.height as f32 * scale);
     quads
         .par_iter()
@@ -241,16 +234,16 @@ fn draw(
 
 /// Renders `quads` from `cam` into a `cam.width` x `cam.height` picture,
 /// drawing at `ssaa` times the size and averaging down for smooth edges.
-pub fn render_cpu(quads: &[&Quad], cam: &Camera, background: [u8; 4], ssaa: u32) -> Image {
+pub fn render_cpu(quads: &[&FreeQuad], cam: &Camera, background: [u8; 4], ssaa: u32) -> Image {
     let ssaa = ssaa.clamp(1, 4);
     let scale = ssaa as f32;
     let (w, h) = ((cam.width * ssaa) as usize, (cam.height * ssaa) as usize);
-    let (opaque, clear): (Vec<&Quad>, Vec<&Quad>) =
+    let (opaque, clear): (Vec<&FreeQuad>, Vec<&FreeQuad>) =
         quads.iter().copied().partition(|q| !q.is_clear());
     let opaque_tris = triangles(&opaque, cam, scale);
     // Far to near, so each see-through face tints what is behind it.
     let mut clear_sorted = clear;
-    let depth_of = |q: &Quad| {
+    let depth_of = |q: &FreeQuad| {
         let c = q.corners()[0];
         (cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0)).w
     };

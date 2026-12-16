@@ -43,6 +43,10 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 
 __version__: str
 
+def use_client(jar: Union[str, List[str]], packs: Optional[List[str]] = None) -> int:
+    """Load a client jar and optional resource packs; return the number of known blocks."""
+    ...
+
 Coord = Union["Vec3", Sequence[int]]
 """A block position: ``Vec3`` or three integers ``(x, y, z)``."""
 BlockLike = Union[str, "Block"]

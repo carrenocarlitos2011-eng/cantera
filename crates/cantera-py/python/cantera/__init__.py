@@ -44,6 +44,7 @@ from ._cantera import (
     from_model,
     load,
     mix,
+    use_client,
     versions,
 )
 from . import layout, noise
@@ -94,5 +95,6 @@ __all__ = [
     "mix",
     "noise",
     "template",
+    "use_client",
     "versions",
 ]

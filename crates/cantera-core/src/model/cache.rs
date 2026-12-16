@@ -17,6 +17,7 @@ pub struct BakedCache {
     entities: RwLock<BakeMap>,
     dynamic: crate::entity_model::dynamic::DynamicTextures,
     warned: Mutex<std::collections::HashSet<String>>,
+    colors: RwLock<FxHashMap<String, Option<[u8; 4]>>>,
     bake_count: std::sync::atomic::AtomicUsize,
 }
 
@@ -49,6 +50,7 @@ impl BakedCache {
             entities: RwLock::new(FxHashMap::default()),
             dynamic: Default::default(),
             warned: Mutex::new(std::collections::HashSet::new()),
+            colors: RwLock::new(FxHashMap::default()),
             bake_count: std::sync::atomic::AtomicUsize::new(0),
         })
     }
@@ -73,6 +75,51 @@ impl BakedCache {
             )
         };
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, seed))))
+    }
+
+    /// Average sRGB texture color and coverage, respecting resource-pack priority.
+    pub fn texture_color(&self, texture: &str) -> Option<[u8; 4]> {
+        if let Some(color) = self.colors.read().unwrap().get(texture) {
+            return *color;
+        }
+        let name = texture.strip_prefix("minecraft:").unwrap_or(texture);
+        let bytes = self
+            .layers
+            .lock()
+            .unwrap()
+            .read(&format!("assets/minecraft/textures/{name}.png"));
+        let color = bytes
+            .and_then(|b| image::load_from_memory(&b).ok())
+            .and_then(|img| {
+                let img = img.to_rgba8();
+                let mut sums = [0u64; 4];
+                let mut visible = 0u64;
+                let total = u64::from(img.width()) * u64::from(img.height());
+                for p in img.pixels() {
+                    sums[3] += u64::from(p[3]);
+                    if p[3] != 0 {
+                        visible += 1;
+                        for i in 0..3 {
+                            sums[i] += u64::from(p[i]);
+                        }
+                    }
+                }
+                if visible == 0 || total == 0 {
+                    None
+                } else {
+                    Some([
+                        (sums[0] / visible) as u8,
+                        (sums[1] / visible) as u8,
+                        (sums[2] / visible) as u8,
+                        (sums[3] / total) as u8,
+                    ])
+                }
+            });
+        self.colors
+            .write()
+            .unwrap()
+            .insert(texture.to_owned(), color);
+        color
     }
 
     pub fn dynamic(&self) -> &crate::entity_model::dynamic::DynamicTextures {

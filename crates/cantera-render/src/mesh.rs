@@ -58,16 +58,57 @@ impl Quad {
 }
 
 /// What one section turns into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreeQuad {
+    pub corners: [[f32; 3]; 4],
+    pub normal: [f32; 3],
+    pub rgba: [u8; 4],
+}
+
+impl FreeQuad {
+    pub fn corners(&self) -> [[f32; 3]; 4] {
+        self.corners
+    }
+    pub fn is_clear(&self) -> bool {
+        self.rgba[3] < 255
+    }
+    pub fn face(&self) -> usize {
+        let n = self.normal;
+        let axis = if n[0].abs() >= n[1].abs() && n[0].abs() >= n[2].abs() {
+            0
+        } else if n[1].abs() >= n[2].abs() {
+            1
+        } else {
+            2
+        };
+        axis * 2 + usize::from(n[axis] < 0.0)
+    }
+}
+impl From<&Quad> for FreeQuad {
+    fn from(q: &Quad) -> Self {
+        let mut normal = [0.0; 3];
+        normal[q.axis()] = if q.positive() { 1.0 } else { -1.0 };
+        Self {
+            corners: q.corners(),
+            normal,
+            rgba: q.rgba,
+        }
+    }
+}
+
+/// What one section turns into.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub opaque: Vec<Quad>,
     pub clear: Vec<Quad>,
+    pub free_opaque: Vec<FreeQuad>,
+    pub free_clear: Vec<FreeQuad>,
     pub lod: u8,
 }
 
 impl Mesh {
     pub fn quad_count(&self) -> usize {
-        self.opaque.len() + self.clear.len()
+        self.opaque.len() + self.clear.len() + self.free_opaque.len() + self.free_clear.len()
     }
 }
 
@@ -220,10 +261,15 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
     let origin = key * 16;
     let mut looks: FxHashMap<BlockId, Look> = FxHashMap::default();
     let mut look_of = |b: BlockId| *looks.entry(b).or_insert_with(|| look(b));
+    let catalog = cantera_core::catalog::active();
+    let baked = if lod == 0 { catalog.baked() } else { None };
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
     let is_cube_cached = |shapes: &mut FxHashMap<BlockId, Shape>, b: BlockId| -> bool {
         if lod > 0 {
             return true;
+        }
+        if let Some(cache) = baked {
+            return cache.get(&b.name(), 0).full_cube;
         }
         matches!(
             shapes.entry(b).or_insert_with(|| shape_of(&b.name())),
@@ -271,7 +317,11 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         outside(face, a, b)
                     };
                     let ln = look_of(next);
-                    let next_cube = is_cube_cached(&mut shapes, next);
+                    let next_cube = if let Some(cache) = baked {
+                        !ln.invisible && cache.get(&next.name(), 0).occludes[face ^ 1]
+                    } else {
+                        is_cube_cached(&mut shapes, next)
+                    };
                     mask[a + b * n] = exposed(&lh, &ln, next_cube).then_some(here);
                 }
             }
@@ -312,7 +362,16 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         min,
                         size,
                         face: face as u8,
-                        rgba: rgba(&look_of(id)),
+                        rgba: baked
+                            .and_then(|cache| {
+                                let model = cache.get(&id.name(), 0);
+                                model
+                                    .quads
+                                    .iter()
+                                    .find(|q| q.cull.is_some_and(|f| f.index() == face))
+                                    .and_then(|q| cache.texture_color(&q.texture))
+                            })
+                            .unwrap_or_else(|| rgba(&look_of(id))),
                     };
                     if quad.is_clear() {
                         mesh.clear.push(quad);
@@ -332,6 +391,58 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                     let here = grid.at(x, y, z);
                     let lh = look_of(here);
                     if lh.invisible {
+                        continue;
+                    }
+                    if let Some(cache) = baked {
+                        let cell = origin + IVec3::new(x as i32, y as i32, z as i32);
+                        let seed = ((i64::from(cell.x).wrapping_mul(3129871))
+                            ^ (i64::from(cell.z).wrapping_mul(116129781))
+                            ^ i64::from(cell.y)) as u64;
+                        let model = cache.get(&here.name(), seed);
+                        if model.full_cube {
+                            continue;
+                        }
+                        let dirs = [
+                            IVec3::X,
+                            IVec3::NEG_X,
+                            IVec3::Y,
+                            IVec3::NEG_Y,
+                            IVec3::Z,
+                            IVec3::NEG_Z,
+                        ];
+                        for q in &model.quads {
+                            if let Some(face) = q.cull {
+                                let neighbor = world.get(cell + dirs[face.index()]);
+                                if !look_of(neighbor).invisible
+                                    && cache.get(&neighbor.name(), 0).occludes[face.index() ^ 1]
+                                {
+                                    continue;
+                                }
+                            }
+                            let mut color =
+                                cache.texture_color(&q.texture).unwrap_or_else(|| rgba(&lh));
+                            if q.tint.is_some() {
+                                for (c, tint) in color[..3].iter_mut().zip(lh.rgb) {
+                                    *c = (u16::from(*c) * u16::from(tint) / 255) as u8;
+                                }
+                            }
+                            let free = FreeQuad {
+                                corners: q.pos.map(|p| {
+                                    [
+                                        p[0] + cell.x as f32,
+                                        p[1] + cell.y as f32,
+                                        p[2] + cell.z as f32,
+                                    ]
+                                }),
+                                normal: q.normal,
+                                rgba: color,
+                            };
+                            if color[3] < 255 {
+                                mesh.free_clear.push(free);
+                            } else {
+                                mesh.free_opaque.push(free);
+                            }
+                        }
                         continue;
                     }
                     let shape = shapes

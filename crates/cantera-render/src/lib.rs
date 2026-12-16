@@ -4,7 +4,7 @@
 
 mod gpu;
 mod look;
-mod mesh;
+pub mod mesh;
 mod overlay;
 mod raster;
 mod scene;
@@ -12,7 +12,7 @@ mod slice;
 mod view;
 
 pub use look::{look, Look};
-pub use mesh::{mesh_section, Mesh, Quad, MAX_LOD, SHADE};
+pub use mesh::{mesh_section, FreeQuad, Mesh, Quad, MAX_LOD, SHADE};
 pub use overlay::IssueMarker;
 pub use raster::Image;
 pub use scene::{touches, Scene, Update};
@@ -169,7 +169,13 @@ impl Renderer {
             }
         };
         let update = self.scene.update(world, &lod_of);
-        let quads: Vec<&Quad> = self.scene.quads(opts.region).collect();
+        let geometry: Vec<FreeQuad> = self
+            .scene
+            .quads(opts.region)
+            .map(FreeQuad::from)
+            .chain(self.scene.free_quads(opts.region).copied())
+            .collect();
+        let quads: Vec<&FreeQuad> = geometry.iter().collect();
         if quads.is_empty() {
             return Err(RenderError::Empty);
         }

@@ -1,7 +1,7 @@
 //! The meshes of a world, kept up to date by re-meshing only the sections
 //! that changed (and their neighbours, whose hidden faces may have opened).
 
-use crate::mesh::{mesh_section, Mesh, Quad};
+use crate::mesh::{mesh_section, FreeQuad, Mesh, Quad};
 use cantera_world::{IBox, World};
 use glam::IVec3;
 use rayon::prelude::*;
@@ -117,6 +117,30 @@ impl Scene {
             .values()
             .flat_map(|m| m.opaque.iter().chain(m.clear.iter()))
             .filter(move |q| region.is_none_or(|r| touches(q, &r)))
+    }
+    /// Arbitrary model faces intersecting the requested region.
+    pub fn free_quads(&self, region: Option<IBox>) -> impl Iterator<Item = &FreeQuad> {
+        self.sections
+            .values()
+            .flat_map(|m| m.free_opaque.iter().chain(&m.free_clear))
+            .filter(move |q| {
+                region.is_none_or(|r| {
+                    (0..3).all(|i| {
+                        let lo = q.corners.iter().map(|p| p[i]).fold(f32::INFINITY, f32::min);
+                        let hi = q
+                            .corners
+                            .iter()
+                            .map(|p| p[i])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let (rl, rh) = (r.min[i] as f32, (r.max[i] + 1) as f32);
+                        if lo == hi {
+                            lo >= rl && lo <= rh
+                        } else {
+                            hi > rl && lo < rh
+                        }
+                    })
+                })
+            })
     }
 }
 
