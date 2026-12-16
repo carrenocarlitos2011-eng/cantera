@@ -374,13 +374,13 @@ una madera nueva de un `.jar` futuro funciona sola.
 - [x] **Paso 3:** fmt, clippy y test en verde. Commit
   `feat(gui,render): draw block entities with dynamic textures`.
 
-### Tarea 7: cobertura con `.jar` real y mediciones: **luna**
+### Tarea 7: cobertura con `.jar` real y mediciones: **luna** — **hecha**
 
 **Archivos:**
 - crear `crates/cantera-core/tests/all_entities.rs`, con pruebas `#[ignore]`
 - modificar el doc de medición y `docs/proximos-pasos/pendientes-y-mejoras.md`
 
-- [ ] **Paso 1: pruebas** con `CANTERA_TEST_JAR`:
+- [x] **Paso 1: pruebas** con `CANTERA_TEST_JAR`:
   - `entity_blocks_without_rust_model`: recorre el catálogo; todo bloque con
     `is_entity_rendered` debe tener `entity_kind`. La lista de faltantes debe
     estar vacía. Es el punto a vigilar 5.
@@ -391,9 +391,9 @@ una madera nueva de un `.jar` futuro funciona sola.
     - un estandarte con 6 patrones
     - una cabeza de jugador
     - un *pot* con 4 sherds
-- [ ] **Paso 2:** correr
+- [x] **Paso 2:** correr
   `cargo test --release -p cantera-core --test all_entities -- --ignored`
   en verde con el `.jar` local.
-- [ ] **Paso 3:** repetir las mediciones y anotarlas, incluidos `signs_heavy`
+- [x] **Paso 3:** repetir las mediciones y anotarlas, incluidos `signs_heavy`
   y `blocks_showcase`.
 - [ ] **Paso 4:** commit `test: cover every block entity with a real client jar and record timings`.

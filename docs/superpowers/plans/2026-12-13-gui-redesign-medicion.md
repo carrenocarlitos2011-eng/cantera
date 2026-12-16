@@ -40,3 +40,13 @@ Fecha: 2026-12-16.
 | `signs_heavy` (3 muestras release, mediana) | carteles 6.976 ms; piedra 7.212 ms; 96.7 % del tiempo de piedra | Dentro del límite (≤ 115 %) |
 | Frame GUI con `DamagedHelmet.glb` | Pendiente: falta el archivo `.glb`. |
 | Latencia de recarga | Pendiente: falta `CANTERA_TEST_PYTHON`. |
+
+## Medición del sub-plan 2 (Tarea 7)
+
+Fecha: 2026-12-16. Cliente: `26.2.jar`; benches en perfil release.
+
+| Medición | Resultado | Estado |
+|---|---:|---|
+| `signs_heavy` (3 muestras, mediana) | carteles 6.913 ms; piedra 6.706 ms; 103.1 % del tiempo de piedra | Dentro del límite (≤ 115 %) |
+| `blocks_showcase_mesh` (Criterion, 100 muestras) | 1.3821 ms [1.3730, 1.3920] | Medido; sin cambio significativo frente a la referencia |
+| `all_entities` (3 pruebas con jar real) | 3 passed; 0 failed; 1.53 s | En verde |
