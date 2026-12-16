@@ -165,6 +165,8 @@ pub fn match_grid(s: &Sampled, r: &Resolved, report: &dyn Report) -> Result<Bloc
             dither: r.dither,
             slopes: r.slopes,
             glass: r.glass.then_some(&s.glass),
+            glass_table: Some(&r.table),
+            measured_glass: !crate::catalog::active().jars().is_empty(),
             data_version: r.mc.data_version,
             partial_allowed: Some(&*r.partial_allowed),
         },

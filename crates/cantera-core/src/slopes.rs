@@ -656,7 +656,74 @@ pub fn glass_for(linear: Vec3) -> &'static str {
 
 /// Puts glass in the cells only translucent samples reached; an opaque
 /// cell keeps its block. Returns how many cells became glass.
-pub fn apply_glass(grid: &mut BlockGrid, glass: &SurfaceMap, surface: &SurfaceMap) -> usize {
+pub fn glass_candidates<'a>(
+    table: &'a crate::blocks::BlockTable,
+    baked: &crate::model::BakedCache,
+) -> Vec<&'a crate::blocks::BlockColor> {
+    glass_candidates_with(table, |id| baked.get(id, 0).translucent_hint)
+}
+
+fn glass_candidates_with(
+    table: &crate::blocks::BlockTable,
+    translucent_hint: impl Fn(&str) -> bool,
+) -> Vec<&crate::blocks::BlockColor> {
+    table
+        .blocks
+        .iter()
+        .filter(|b| b.opacity.is_some_and(|a| a < 0.95) && translucent_hint(&b.id))
+        .collect()
+}
+
+fn glass_for_sample(
+    linear: Vec3,
+    alpha: f32,
+    table: Option<&crate::blocks::BlockTable>,
+    measured: bool,
+) -> String {
+    if measured {
+        if let Some(candidates) = table
+            .map(|table| {
+                if let Some(baked) = crate::catalog::active().baked() {
+                    glass_candidates(table, baked)
+                } else {
+                    // Synthetic tables are used by unit tests; production catalogs with
+                    // client measurements always carry a baked cache.
+                    table
+                        .blocks
+                        .iter()
+                        .filter(|b| b.opacity.is_some_and(|a| a < 0.95))
+                        .collect()
+                }
+            })
+            .filter(|v: &Vec<&crate::blocks::BlockColor>| !v.is_empty())
+        {
+            let lab = linear_to_oklab(linear);
+            if let Some(best) = candidates.into_iter().min_by(|a, b| {
+                let score = |block: &crate::blocks::BlockColor| {
+                    let c = Vec3::new(
+                        srgb8_to_linear(block.rgb[0]),
+                        srgb8_to_linear(block.rgb[1]),
+                        srgb8_to_linear(block.rgb[2]),
+                    );
+                    (linear_to_oklab(c) - lab).length_squared()
+                        + 0.5 * (alpha - block.opacity.unwrap_or(1.0)).abs()
+                };
+                score(a).total_cmp(&score(b))
+            }) {
+                return best.id.clone();
+            }
+        }
+    }
+    glass_for(linear).to_owned()
+}
+
+pub fn apply_glass(
+    grid: &mut BlockGrid,
+    glass: &SurfaceMap,
+    surface: &SurfaceMap,
+    table: Option<&crate::blocks::BlockTable>,
+    measured: bool,
+) -> usize {
     let mut n = 0;
     for c in sorted(glass) {
         if surface.contains_key(&c) {
@@ -666,8 +733,10 @@ pub fn apply_glass(grid: &mut BlockGrid, glass: &SurfaceMap, surface: &SurfaceMa
         if grid.cells[at] != 0 {
             continue;
         }
-        let id = glass_for(glass[&c].mean());
-        grid.cells[at] = intern(grid, id);
+        let color = &glass[&c];
+        let alpha = color.alpha_sum / color.n.max(1) as f32;
+        let id = glass_for_sample(color.mean(), alpha, table, measured);
+        grid.cells[at] = intern(grid, &id);
         n += 1;
     }
     n
@@ -1147,7 +1216,7 @@ mod tests {
             palette: vec!["minecraft:air".into()],
             cells: vec![0; (dims.x * dims.y * dims.z) as usize],
         };
-        let n = apply_glass(&mut g, &s.glass, &s.surface);
+        let n = apply_glass(&mut g, &s.glass, &s.surface, None, false);
         assert_eq!(n, s.glass.len());
         assert!(
             g.palette.iter().any(|p| p == "minecraft:red_stained_glass"),
@@ -1170,6 +1239,124 @@ mod tests {
         );
     }
 
+    fn glass_test_table() -> crate::blocks::BlockTable {
+        use crate::blocks::BlockColor;
+        crate::blocks::BlockTable {
+            format: 1,
+            generated_from: vec![],
+            blocks: vec![
+                BlockColor {
+                    id: "minecraft:ice".into(),
+                    rgb: [150, 190, 230],
+                    faces: None,
+                    opacity: Some(0.3),
+                    added: "1.20".into(),
+                },
+                BlockColor {
+                    id: "minecraft:slime_block".into(),
+                    rgb: [150, 190, 230],
+                    faces: None,
+                    opacity: Some(0.3),
+                    added: "1.20".into(),
+                },
+                BlockColor {
+                    id: "minecraft:honey_block".into(),
+                    rgb: [150, 190, 230],
+                    faces: None,
+                    opacity: Some(0.9),
+                    added: "1.20".into(),
+                },
+                BlockColor {
+                    id: "minecraft:oak_leaves".into(),
+                    rgb: [50, 130, 40],
+                    faces: None,
+                    opacity: Some(0.5),
+                    added: "1.20".into(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn ice_and_slime_are_glass_candidates() {
+        let t = glass_test_table();
+        let ids: Vec<_> = glass_candidates_with(&t, |id| {
+            id == "minecraft:ice" || id == "minecraft:slime_block"
+        })
+        .iter()
+        .map(|b| b.id.as_str())
+        .collect();
+        assert!(ids.contains(&"minecraft:ice") && ids.contains(&"minecraft:slime_block"));
+    }
+
+    #[test]
+    fn leaves_not_glass_candidate() {
+        let t = glass_test_table();
+        let cutout = crate::model::BakedModel {
+            quads: Vec::new(),
+            boxes: Vec::new(),
+            occludes: [false; 6],
+            full_cube: false,
+            translucent_hint: false,
+        };
+        let ids = glass_candidates_with(&t, |id| {
+            if id.ends_with("_leaves") {
+                cutout.translucent_hint
+            } else {
+                true
+            }
+        })
+        .iter()
+        .map(|block| block.id.as_str())
+        .collect::<Vec<_>>();
+        assert!(!ids.iter().any(|id| id.ends_with("_leaves")));
+    }
+
+    #[test]
+    fn opacity_drives_choice() {
+        let t = glass_test_table();
+        let c = Vec3::new(
+            srgb8_to_linear(150),
+            srgb8_to_linear(190),
+            srgb8_to_linear(230),
+        );
+        assert_eq!(glass_for_sample(c, 0.3, Some(&t), true), "minecraft:ice");
+        assert_eq!(
+            glass_for_sample(c, 0.9, Some(&t), true),
+            "minecraft:honey_block"
+        );
+    }
+
+    #[test]
+    fn no_jar_glass_list_unchanged() {
+        let colors = [
+            ([255, 255, 255], "minecraft:glass"),
+            ([30, 60, 200], "minecraft:blue_stained_glass"),
+            ([10, 10, 10], "minecraft:black_stained_glass"),
+            ([250, 220, 60], "minecraft:yellow_stained_glass"),
+        ];
+        for (rgb, id) in colors {
+            let c = Vec3::new(
+                srgb8_to_linear(rgb[0]),
+                srgb8_to_linear(rgb[1]),
+                srgb8_to_linear(rgb[2]),
+            );
+            assert_eq!(glass_for_sample(c, 0.3, None, false), id);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a real Minecraft client jar in CANTERA_TEST_JAR"]
+    fn converter_uses_client_colors() {
+        let jar = std::env::var_os("CANTERA_TEST_JAR").expect("CANTERA_TEST_JAR");
+        assert!(std::path::Path::new(&jar).exists());
+        let catalog =
+            crate::catalog::BlockCatalog::from_client(&[jar.into()], &[], &NoReport).unwrap();
+        let measured = crate::colorgen::table_from_catalog(&catalog);
+        let bundled = crate::blocks::BlockTable::bundled().unwrap();
+        assert!(measured.blocks.iter().any(|b| bundled.get(&b.id).is_none()));
+    }
+
     #[test]
     fn opaque_cells_keep_their_block_under_glass() {
         let mut surface = SurfaceMap::new();
@@ -1178,7 +1365,7 @@ mod tests {
         let mut g = grid_of("minecraft:stone", &[c], UVec3::splat(3));
         let mut glass = SurfaceMap::new();
         glass.insert(c, cell(0xFF, [0.0, 1.0, 0.0]));
-        assert_eq!(apply_glass(&mut g, &glass, &surface), 0);
+        assert_eq!(apply_glass(&mut g, &glass, &surface, None, false), 0);
         assert_eq!(g.palette[g.cells[g.index(c)] as usize], "minecraft:stone");
     }
 

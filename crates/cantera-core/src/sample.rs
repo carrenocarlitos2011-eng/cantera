@@ -38,6 +38,8 @@ pub struct CellColor {
     /// making parallel reductions deterministic.
     pub face_sum: [[u32; 3]; 6],
     pub face_n: [u32; 6],
+    /// Sum of source alpha for translucent samples.
+    pub alpha_sum: f32,
 }
 
 impl CellColor {
@@ -82,7 +84,7 @@ impl CellColor {
         self.sub.count_ones() as f32 / 8.0
     }
 
-    fn add(&mut self, rgb: Vec3, p: Vec3, cell: UVec3, normal: Vec3) {
+    fn add(&mut self, rgb: Vec3, alpha: f32, p: Vec3, cell: UVec3, normal: Vec3) {
         let pos = p - cell.as_vec3();
         for k in 0..3 {
             let value = (pos[k].clamp(0.0, 1.0) * 16.0).round() as u8;
@@ -96,6 +98,7 @@ impl CellColor {
         }
         self.sum += rgb;
         self.n += 1;
+        self.alpha_sum += alpha;
         for k in 0..3 {
             self.nsum[k] += (normal[k] * NORMAL_ONE).round() as i64;
         }
@@ -123,6 +126,7 @@ impl CellColor {
         }
         self.sum += o.sum;
         self.n += o.n;
+        self.alpha_sum += o.alpha_sum;
         for k in 0..3 {
             self.nsum[k] += o.nsum[k];
         }
@@ -263,14 +267,17 @@ fn sample_triangle(mesh: &Mesh, t: usize, dims: UVec3, out: &mut Sampling) {
             let rgb = Vec3::new(rgba[0], rgba[1], rgba[2]);
             if rgba[3] < ALPHA_CUTOFF {
                 if rgba[3] >= GLASS_MIN_ALPHA {
-                    out.glass.entry(cell).or_default().add(rgb, p, cell, normal);
+                    out.glass
+                        .entry(cell)
+                        .or_default()
+                        .add(rgb, rgba[3], p, cell, normal);
                 }
                 continue;
             }
             out.surface
                 .entry(cell)
                 .or_default()
-                .add(rgb, p, cell, normal);
+                .add(rgb, rgba[3], p, cell, normal);
         }
     }
 }
@@ -370,12 +377,14 @@ mod tests {
         let mut b = CellColor::default();
         a.add(
             Vec3::ONE,
+            1.0,
             Vec3::new(0.75, 0.375, 0.125),
             UVec3::ZERO,
             Vec3::Y,
         );
         b.add(
             Vec3::ONE,
+            1.0,
             Vec3::new(0.125, 0.125, 0.875),
             UVec3::ZERO,
             Vec3::Y,
@@ -388,7 +397,13 @@ mod tests {
     fn large_cell_keeps_normal_and_face_mean() {
         let mut cell = CellColor::default();
         for _ in 0..100_000 {
-            cell.add(Vec3::new(0.25, 0.5, 0.75), Vec3::ZERO, UVec3::ZERO, Vec3::Y);
+            cell.add(
+                Vec3::new(0.25, 0.5, 0.75),
+                1.0,
+                Vec3::ZERO,
+                UVec3::ZERO,
+                Vec3::Y,
+            );
         }
         assert!(cell.normal().abs_diff_eq(Vec3::Y, 1e-6));
         assert!(cell
@@ -408,10 +423,10 @@ mod tests {
             for (rgb, normal) in &samples {
                 let rgb = Vec3::from_array(*rgb);
                 let normal = Vec3::from_array(*normal).normalize_or_zero();
-                forward.add(rgb, Vec3::ZERO, at, normal);
+                forward.add(rgb, 1.0, Vec3::ZERO, at, normal);
             }
             for (rgb, normal) in samples.iter().rev() {
-                reverse.add(Vec3::from_array(*rgb), Vec3::ZERO, at, Vec3::from_array(*normal).normalize_or_zero());
+                reverse.add(Vec3::from_array(*rgb), 1.0, Vec3::ZERO, at, Vec3::from_array(*normal).normalize_or_zero());
             }
             proptest::prop_assert_eq!(forward.face_sum, reverse.face_sum);
             proptest::prop_assert_eq!(forward.face_n, reverse.face_n);

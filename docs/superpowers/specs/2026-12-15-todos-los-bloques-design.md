@@ -163,7 +163,10 @@ de `assets/minecraft/textures/entity/...` del `.jar`:
   las cajas del modelo horneado para medir cuánto cubre cada candidato.
 - Translúcidos: `--alpha` acepta cualquier bloque con píxeles
   semitransparentes en su textura (hielo, slime, miel, cristales tintados),
-  midiendo su opacidad real.
+  midiendo su opacidad real; la selección minimiza distancia de color más
+  `0.5 ×` la diferencia entre alfa de muestra y opacidad del bloque. Los
+  bloques `cutout`, como hojas, no son candidatos. Sin `.jar` se conserva la
+  lista fija de cristales.
 
 ### 7. Manejo de errores
 

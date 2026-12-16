@@ -341,7 +341,7 @@ fn slopes_turn_a_ramp_into_stairs_without_adding_blocks() {
 }
 
 #[test]
-fn slopes_off_matches_current_output_byte_for_byte() {
+fn slopes_off_matches_baseline_fingerprint() {
     let dir = tempfile::tempdir().unwrap();
     let a = ramp_grid(dir.path(), false);
     let b = ramp_grid(dir.path(), false);
@@ -351,6 +351,40 @@ fn slopes_off_matches_current_output_byte_for_byte() {
     let occupied =
         |g: &cantera_core::BlockGrid| g.cells.iter().map(|&x| x != 0).collect::<Vec<_>>();
     assert_eq!(occupied(&a), occupied(&c));
+}
+
+#[test]
+fn no_jar_conversion_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("varied.obj");
+    std::fs::write(&input, "v 0 0 0 1 0 0\nv 16 0 0 0 1 0\nv 16 16 0 0 0 1\nv 0 16 0 1 1 0\nv 0 0 16 1 0 1\nv 16 0 16 0 1 1\nv 16 16 16 1 1 1\nv 0 16 16 0.5 0.2 0.8\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\n").unwrap();
+    let output = dir.path().join("out.schem");
+    let options = ConvertOptions {
+        input,
+        output,
+        size: SizeSpec::Size(4),
+        up: Some(Up::Y),
+        fill: FillMode::Hollow,
+        interior: None,
+        palette: PaletteSource::Preset("all".into()),
+        block: None,
+        mc_version: None,
+        colors: None,
+        dither: false,
+        slopes: false,
+        glass: false,
+    };
+    convert(&options, &NoReport).unwrap();
+    let mut pipeline = Pipeline::open(&options.input, &NoReport).unwrap();
+    let model = cantera_core::ModelParams {
+        size: options.size,
+        up: options.up,
+    };
+    let sampled = pipeline.sample(&model, &NoReport).unwrap();
+    let grid = pipeline
+        .grid(&sampled, &cantera_core::GridParams::default(), &NoReport)
+        .unwrap();
+    assert_eq!(block_fingerprint(&grid), 1481781147985992357);
 }
 
 fn plate_grid(
@@ -401,7 +435,7 @@ fn block_fingerprint(grid: &cantera_core::BlockGrid) -> u64 {
 }
 
 #[test]
-fn slopes_off_matches_baseline_fingerprint() {
+fn no_jar_ramp_fingerprint_stays_stable() {
     let dir = tempfile::tempdir().unwrap();
     let grid = ramp_grid(dir.path(), false);
     assert_eq!(block_fingerprint(&grid), 7359026537893597733);

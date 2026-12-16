@@ -75,7 +75,7 @@ Referencia: `docs/superpowers/specs/2026-12-11-cantera-python-roadmap.md` (Fase 
 
 ### D. Evolución "v2" del conversor 3D y formatos de salida
 
-- [x] ~~**Voxelización con escaleras, losas, transparencias y huecos en `cantera convert`**~~ (hecho 2026-12-13: `--slopes` y `--alpha glass`)
+- [x] ~~**Voxelización con escaleras, losas, transparencias y huecos en `cantera convert`**~~ (hecho: `--slopes`; `--alpha glass` elige bloques translúcidos por color y opacidad medida cuando hay `.jar`, y conserva la lista fija de cristales sin él)
   Aprovechar el muestreo denso por subceldas (`2×2×2`) y normales de superficie previsto en el diseño `v1` (`D5`/`D9`) para colocar losas y escaleras orientadas en pendientes y bordes del modelo 3D; soportar **materiales/texturas con canal alfa** para emitir bloques transparentes/translúcidos (cristales, paneles, hojas, hielo) o **huecos reales** (*alpha cutout* / aberturas en el modelo) sin rellenarlos como cubos opacos.
 - [x] ~~***Dithering* espacial 3D opcional en OKLab (`--dither`)**~~ (hecho: `Options.dither` en `cantera-core/src/grid.rs` y `Matcher::nearest_dithered`)
   Suavizar degradados de color en estatuas, terrenos y texturas grandes evitando bandas planas cuando la paleta es reducida.

@@ -194,7 +194,7 @@ struct ConvertArgs {
     /// Use slabs and stairs where the model's surface slopes
     #[arg(long)]
     slopes: bool,
-    /// How to treat translucent texture pixels: drop them, or make stained glass
+    /// How to treat translucent texture pixels: drop them, or match translucent blocks by color and measured opacity
     #[arg(long, value_enum, default_value = "cutout")]
     alpha: AlphaArg,
     /// Also write the materials list (items, stacks, shulker boxes) to a .csv, .md or .txt file

@@ -32,6 +32,8 @@ pub struct GridOptions<'a> {
     pub slopes: bool,
     /// Glass in the cells only translucent samples reached.
     pub glass: Option<&'a SurfaceMap>,
+    pub glass_table: Option<&'a BlockTable>,
+    pub measured_glass: bool,
     pub data_version: i32,
     pub partial_allowed: Option<&'a dyn Fn(&str) -> bool>,
 }
@@ -236,7 +238,13 @@ pub fn build_grid(
         );
     }
     if let (Some(glass), None) = (opts.glass, opts.force_block) {
-        crate::slopes::apply_glass(&mut grid, glass, surface);
+        crate::slopes::apply_glass(
+            &mut grid,
+            glass,
+            surface,
+            opts.glass_table,
+            opts.measured_glass,
+        );
     }
     Ok(grid)
 }
@@ -287,6 +295,8 @@ mod tests {
             dither: false,
             slopes: false,
             glass: None,
+            glass_table: None,
+            measured_glass: false,
             data_version: i32::MAX,
             partial_allowed: None,
         }

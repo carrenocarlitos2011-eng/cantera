@@ -258,3 +258,6 @@ hace falta un nombre nuevo para la opción.
   todas las mediciones (`convert_helmet`, frame GUI, `big_world`, recarga) y
   anotarlas.
 - [ ] **Paso 4:** commit `feat(core): translucent blocks by measured opacity; record converter timings`.
+
+**Mediciones de cierre:** no se repitieron `convert_helmet`, frame GUI,
+`big_world` ni recarga: falta `local/real/DamagedHelmet.glb` en este checkout.
