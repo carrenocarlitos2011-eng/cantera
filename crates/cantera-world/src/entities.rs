@@ -379,6 +379,7 @@ impl World {
             return false;
         }
         self.entities.insert(p, (block, nbt));
+        self.mark_dirty(crate::geom::section_key(p));
         true
     }
 
@@ -613,6 +614,16 @@ mod tests {
             text(get(w.entity(IVec3::ZERO).unwrap(), "id")),
             "minecraft:hanging_sign"
         );
+    }
+
+    #[test]
+    fn changing_entity_marks_section_dirty() {
+        let mut world = World::new();
+        let p = IVec3::new(-1, 2, 17);
+        world.set(p, BlockId::parse("oak_sign").unwrap());
+        world.take_dirty();
+        assert!(world.set_entity(p, sign(&["hello"], false, "black", false, NEW).unwrap()));
+        assert!(world.take_dirty().contains(&IVec3::new(-1, 0, 1)));
     }
 
     #[test]

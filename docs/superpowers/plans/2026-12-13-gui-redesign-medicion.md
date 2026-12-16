@@ -29,3 +29,10 @@ pendiente.
 | `big_world` construcción y serialización parcial (3 corridas release) | mediana 1.88 s total (1.86, 1.88, 1.91 s); 81.6 MB; 43,710,529 bloques; guardados en la corrida mediana: litematic 76.19 ms, schem 83.01 ms | Dentro del límite (≤ 1.96 s) |
 | Frame GUI | — | Pendiente: requiere ventana interactiva |
 | Latencia de recarga (`pueblo`, `ciudad`, `terreno`) | — | Pendiente: `CANTERA_TEST_PYTHON` no está configurado y `python` no tiene instalado `cantera` |
+
+## Medición del sub-plan 2 (Tarea 6)
+
+| Medición | Estado |
+|---|---|
+| Frame GUI con `DamagedHelmet.glb` | Pendiente: falta el archivo `.glb`. |
+| Latencia de recarga | Pendiente: falta `CANTERA_TEST_PYTHON`. |

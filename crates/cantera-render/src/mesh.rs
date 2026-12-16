@@ -263,13 +263,28 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
     let mut look_of = |b: BlockId| *looks.entry(b).or_insert_with(|| look(b));
     let catalog = cantera_core::catalog::active();
     let baked = if lod == 0 { catalog.baked() } else { None };
+    let default_models = std::cell::RefCell::new(FxHashMap::default());
+    let default_model = |cache: &cantera_core::model::BakedCache, b: BlockId| {
+        default_models
+            .borrow_mut()
+            .entry(b)
+            .or_insert_with(|| {
+                let name = b.name();
+                if cantera_core::entity_model::entity_kind(&name).is_some() {
+                    cache.get_entity(&name, &Default::default())
+                } else {
+                    cache.get(&name, 0)
+                }
+            })
+            .clone()
+    };
     let mut shapes: FxHashMap<BlockId, Shape> = FxHashMap::default();
     let is_cube_cached = |shapes: &mut FxHashMap<BlockId, Shape>, b: BlockId| -> bool {
         if lod > 0 {
             return true;
         }
         if let Some(cache) = baked {
-            return cache.get(&b.name(), 0).full_cube;
+            return default_model(cache, b).full_cube;
         }
         matches!(
             shapes.entry(b).or_insert_with(|| shape_of(&b.name())),
@@ -398,7 +413,20 @@ pub fn mesh_section(world: &World, key: IVec3, lod: u8) -> Mesh {
                         let seed = ((i64::from(cell.x).wrapping_mul(3129871))
                             ^ (i64::from(cell.z).wrapping_mul(116129781))
                             ^ i64::from(cell.y)) as u64;
-                        let model = cache.get(&here.name(), seed);
+                        let name = here.name();
+                        let model = if cantera_core::entity_model::entity_kind(&name).is_some() {
+                            if let Some(nbt) = world.entity(cell) {
+                                let data = cantera_core::entity_model::EntityData::from_nbt(
+                                    nbt,
+                                    cantera_core::version::latest().data_version,
+                                );
+                                cache.get_entity(&name, &data)
+                            } else {
+                                default_model(cache, here)
+                            }
+                        } else {
+                            cache.get(&name, seed)
+                        };
                         if model.full_cube {
                             continue;
                         }
