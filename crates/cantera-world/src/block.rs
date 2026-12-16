@@ -1,8 +1,8 @@
 //! Block states interned to small ids. [`BlockId::parse`] validates names
 //! against the bundled registry; ids read from existing files skip that.
 
+use cantera_core::active_catalog;
 use cantera_core::blockstate::{base_id, is_air, join, properties};
-use cantera_core::registry::BlockRegistry;
 use cantera_core::{CanteraError, Result};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -79,10 +79,10 @@ fn suggest(base: &str) -> Option<String> {
     // any short unknown name "similar" to any short block.
     let bare = |id: &str| id.strip_prefix("minecraft:").unwrap_or(id).to_string();
     let base = bare(base);
-    BlockRegistry::bundled()
-        .blocks
+    active_catalog()
+        .blocks()
         .iter()
-        .map(|b| (strsim::jaro_winkler(&base, &bare(&b.id)), &b.id))
+        .map(|b| (strsim::jaro_winkler(&base, &bare(&b.info.id)), &b.info.id))
         .filter(|(score, _)| *score >= SUGGEST_MIN)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, id)| id.clone())
@@ -105,7 +105,8 @@ impl BlockId {
         if base.len() <= "minecraft:".len() && base.starts_with("minecraft:") {
             return Err(invalid("empty block name".into(), None));
         }
-        let Some(info) = BlockRegistry::bundled().get(base) else {
+        let catalog = active_catalog();
+        let Some(info) = catalog.get(base).map(|b| &b.info) else {
             return Err(invalid("unknown block".into(), suggest(base)));
         };
         for (key, value) in properties(&name) {
@@ -226,11 +227,11 @@ mod tests {
 
     #[test]
     fn interning_is_shared_across_threads() {
-        let names: Vec<String> = BlockRegistry::bundled()
-            .blocks
+        let names: Vec<String> = active_catalog()
+            .blocks()
             .iter()
             .take(50)
-            .map(|b| b.id.clone())
+            .map(|b| b.info.id.clone())
             .collect();
         let results: Vec<Vec<BlockId>> = std::thread::scope(|s| {
             let handles: Vec<_> = (0..8)

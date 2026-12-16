@@ -137,7 +137,7 @@ fn add_condition(props: &mut Properties, when: &Value) {
     }
 }
 
-fn state_properties(json: &Value) -> Properties {
+pub(crate) fn state_properties(json: &Value) -> Properties {
     let mut props = Properties::new();
     if let Some(variants) = json.get("variants").and_then(Value::as_object) {
         for key in variants.keys() {

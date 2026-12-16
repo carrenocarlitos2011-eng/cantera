@@ -767,6 +767,7 @@ dependencies = [
  "strsim",
  "tempfile",
  "xxhash-rust",
+ "zip",
 ]
 
 [[package]]

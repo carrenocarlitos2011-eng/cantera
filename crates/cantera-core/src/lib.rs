@@ -5,6 +5,7 @@
 mod assets;
 pub mod blocks;
 pub mod blockstate;
+pub mod catalog;
 pub mod color;
 pub mod colorgen;
 pub mod edit;
@@ -36,6 +37,9 @@ pub mod version;
 pub(crate) mod test_common;
 
 pub use blocks::{build_palette, BlockColor, BlockTable, Palette, PaletteSource, PRESETS};
+pub use catalog::{
+    active as active_catalog, install as install_catalog, BlockCatalog, BlockSource, CatalogBlock,
+};
 pub use edit::{BlockRef, CellChange, Edit, EditKind, EditStack, EditedGrid};
 pub use error::{CanteraError, Result};
 pub use export::OutputFormat;
