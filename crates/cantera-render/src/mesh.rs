@@ -439,15 +439,18 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
     let mut fluid_types = FxHashMap::default();
     let mut fluid_only = FxHashMap::default();
     for &id in &grid.cells {
-        fluid_types
-            .entry(id)
-            .or_insert_with(|| fluid_of(&id.name()));
-        fluid_only.entry(id).or_insert_with(|| {
+        if fluid_types.contains_key(&id) {
+            continue;
+        }
+        let name = id.name();
+        fluid_types.insert(id, fluid_of(&name));
+        fluid_only.insert(
+            id,
             matches!(
-                cantera_core::blockstate::base_id(&id.name()).trim_start_matches("minecraft:"),
+                cantera_core::blockstate::base_id(&name).trim_start_matches("minecraft:"),
                 "water" | "lava"
-            )
-        });
+            ),
+        );
     }
     let mut pending = Vec::new();
     let mut textured_water = Vec::new();
