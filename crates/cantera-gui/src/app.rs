@@ -4488,6 +4488,7 @@ impl CanteraApp {
             rect,
             SceneCallback {
                 view_proj,
+                eye: self.camera.eye(),
                 highlight: self.highlight,
                 show_overlay: self.show_original,
             },

@@ -10,7 +10,7 @@ use cantera_core::model::BakedQuad;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use glam::{IVec3, Mat4, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Preview face limit; chunks past it are not uploaded (export unaffected).
 pub const MAX_FACES: u64 = 12_000_000;
@@ -204,6 +204,57 @@ pub fn plan_upload(capacity: u64, needed: u64) -> Upload {
     }
 }
 
+#[derive(Default)]
+struct SortState {
+    section: Option<IVec3>,
+}
+
+impl SortState {
+    fn update(&mut self, eye: Vec3) -> bool {
+        let section = (eye / SIDE as f32).floor().as_ivec3();
+        let changed = self.section != Some(section);
+        self.section = Some(section);
+        changed
+    }
+}
+
+fn sort_sections(sections: &mut [IVec3], eye: Vec3) {
+    sections.sort_by(|a, b| {
+        let distance = |section: &IVec3| {
+            ((section.as_vec3() + Vec3::splat(0.5)) * SIDE as f32 - eye).length_squared()
+        };
+        distance(b)
+            .total_cmp(&distance(a))
+            .then_with(|| a.to_array().cmp(&b.to_array()))
+    });
+}
+
+fn sorted_quad_indices(centers: &[Vec3], eye: Vec3) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..centers.len()).collect();
+    order.sort_by(|&a, &b| {
+        (centers[b] - eye)
+            .length_squared()
+            .total_cmp(&(centers[a] - eye).length_squared())
+    });
+    order
+        .into_iter()
+        .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i as u32 * 4 + k))
+        .collect()
+}
+
+fn translucent_blend() -> wgpu::BlendState {
+    wgpu::BlendState::ALPHA_BLENDING
+}
+
+fn translucent_shader() -> String {
+    SHADER
+        .replace("if (texel.a < 0.5)", "if (texel.a <= 0.0)")
+        .replace(
+            "return vec4<f32>(OUTPUT, 1.0);",
+            "return vec4<f32>(OUTPUT, texel.a);",
+        )
+}
+
 struct ChunkBuffers {
     vertices: wgpu::Buffer,
     v_cap: u64,
@@ -213,6 +264,7 @@ struct ChunkBuffers {
     faces: u64,
     min: Vec3,
     max: Vec3,
+    centers: Vec<Vec3>,
 }
 
 /// Triangles of the original model drawn at most (more are skipped evenly).
@@ -343,6 +395,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 /// GPU state of the preview, kept in egui-wgpu's callback resources.
 pub struct SceneResources {
     pipeline: wgpu::RenderPipeline,
+    translucent_pipeline: wgpu::RenderPipeline,
+    sort_state: SortState,
+    translucent_order: Vec<IVec3>,
+    translucent_dirty: HashSet<IVec3>,
     overlay_pipeline: wgpu::RenderPipeline,
     overlay: Option<(wgpu::Buffer, u32)>,
     uniforms: wgpu::Buffer,
@@ -447,6 +503,54 @@ impl SceneResources {
             multiview_mask: None,
             cache: None,
         });
+        let translucent_shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera translucent"),
+            source: wgpu::ShaderSource::Wgsl(translucent_shader().replace("OUTPUT", output).into()),
+        });
+        let translucent_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cantera translucent"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &translucent_shader_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x3,
+                        1 => Float32x2,
+                        2 => Float32x4,
+                        3 => Float32,
+                        4 => Uint32
+                    ],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &translucent_shader_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: rs.target_format,
+                    blend: Some(translucent_blend()),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cantera overlay"),
             source: wgpu::ShaderSource::Wgsl(OVERLAY_SHADER.replace("OUTPUT", output).into()),
@@ -507,6 +611,10 @@ impl SceneResources {
         });
         SceneResources {
             pipeline,
+            translucent_pipeline,
+            sort_state: SortState::default(),
+            translucent_order: Vec::new(),
+            translucent_dirty: HashSet::new(),
             overlay_pipeline,
             overlay: None,
             uniforms,
@@ -596,6 +704,9 @@ impl SceneResources {
         vertices: impl Fn(&Quad) -> [Vertex; 4],
     ) -> bool {
         let key = (chunk, translucent);
+        if translucent {
+            self.translucent_dirty.insert(chunk);
+        }
         let old_faces = self.chunks.get(&key).map_or(0, |c| c.faces);
         if quads.is_empty() {
             if let Some(old) = self.chunks.remove(&key) {
@@ -611,6 +722,16 @@ impl SceneResources {
             return false;
         }
         let vertices: Vec<Vertex> = quads.iter().flat_map(vertices).collect();
+        let centers: Vec<Vec3> = if translucent {
+            vertices
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|quad| quad.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / 4.0)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let indices: Vec<u32> = (0..quads.len() as u32)
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
@@ -648,6 +769,7 @@ impl SceneResources {
             existing.faces = faces;
             existing.min = min;
             existing.max = max;
+            existing.centers = centers;
         } else {
             let v_cap = (v_bytes.len() as u64).next_power_of_two();
             let v_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -678,6 +800,7 @@ impl SceneResources {
                     faces,
                     min,
                     max,
+                    centers,
                 },
             );
             self.faces += faces;
@@ -702,6 +825,8 @@ impl SceneResources {
 
     pub fn clear_chunks(&mut self) {
         self.chunks.clear();
+        self.translucent_order.clear();
+        self.translucent_dirty.clear();
         self.faces = 0;
     }
 
@@ -713,6 +838,7 @@ impl SceneResources {
 /// Per-frame camera and highlight for the paint callback.
 pub struct SceneCallback {
     pub view_proj: Mat4,
+    pub eye: Vec3,
     pub highlight: u32,
     /// Draw the original model over the blocks.
     pub show_overlay: bool,
@@ -727,7 +853,25 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(scene) = resources.get::<SceneResources>() {
+        if let Some(scene) = resources.get_mut::<SceneResources>() {
+            let changed = scene.sort_state.update(self.eye);
+            if changed || !scene.translucent_dirty.is_empty() {
+                scene.translucent_order = scene
+                    .chunks
+                    .keys()
+                    .filter_map(|(key, translucent)| translucent.then_some(*key))
+                    .collect();
+                sort_sections(&mut scene.translucent_order, self.eye);
+                for key in &scene.translucent_order {
+                    if !changed && !scene.translucent_dirty.contains(key) {
+                        continue;
+                    }
+                    let chunk = &scene.chunks[&(*key, true)];
+                    let indices = sorted_quad_indices(&chunk.centers, self.eye);
+                    queue.write_buffer(&chunk.indices, 0, bytemuck::cast_slice(&indices));
+                }
+                scene.translucent_dirty.clear();
+            }
             let u = Uniforms {
                 view_proj: self.view_proj.to_cols_array_2d(),
                 highlight: self.highlight,
@@ -754,7 +898,17 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         pass.set_pipeline(&scene.pipeline);
         pass.set_bind_group(0, &scene.uniform_group, &[]);
         pass.set_bind_group(1, atlas, &[]);
-        for chunk in scene.chunks.values() {
+        for ((_, translucent), chunk) in &scene.chunks {
+            if *translucent || !aabb_visible(self.view_proj, chunk.min, chunk.max) {
+                continue;
+            }
+            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+            pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+        }
+        pass.set_pipeline(&scene.translucent_pipeline);
+        for key in &scene.translucent_order {
+            let chunk = &scene.chunks[&(*key, true)];
             if !aabb_visible(self.view_proj, chunk.min, chunk.max) {
                 continue;
             }
@@ -774,6 +928,65 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_sections_sorted_far_to_near() {
+        let mut sections = vec![IVec3::ZERO, IVec3::new(3, 0, 0), IVec3::new(1, 0, 0)];
+        sort_sections(&mut sections, Vec3::ZERO);
+        assert_eq!(
+            sections,
+            [IVec3::new(3, 0, 0), IVec3::new(1, 0, 0), IVec3::ZERO]
+        );
+    }
+
+    #[test]
+    fn resort_only_on_section_change() {
+        let mut state = SortState::default();
+        assert!(state.update(Vec3::new(-0.1, 0.0, 0.0)));
+        assert!(!state.update(Vec3::new(-15.9, 0.0, 0.0)));
+        assert!(state.update(Vec3::ZERO));
+        assert!(!state.update(Vec3::new(15.9, 0.0, 0.0)));
+        assert!(state.update(Vec3::new(16.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn two_stained_glass_layers_compose_back_to_front() {
+        let centers = [Vec3::new(0., 0., 1.), Vec3::new(0., 0., 4.)];
+        let indices = sorted_quad_indices(&centers, Vec3::ZERO);
+        assert_eq!(indices, [4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3]);
+        let layers = [[1., 0., 0., 0.5], [0., 0., 1., 0.5]];
+        let pixel = compose_test_layers(&indices, &layers, [1., 1., 1.]);
+        // Blue over white, then red over the result.
+        assert_eq!(pixel, [0.75, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn camera_inside_water_sees_tinted() {
+        let indices = sorted_quad_indices(&[Vec3::new(0., 0., 1.)], Vec3::ZERO);
+        let pixel = compose_test_layers(&indices, &[[0., 0.25, 1., 0.25]], [1., 1., 1.]);
+        assert_eq!(pixel, [0.75, 0.8125, 1.]);
+        assert!(translucent_shader().contains("texel.a"));
+        assert!(!translucent_shader().contains("texel.a < 0.5"));
+    }
+
+    fn compose_test_layers(indices: &[u32], layers: &[[f32; 4]], background: [f32; 3]) -> [f32; 3] {
+        assert_eq!(
+            translucent_blend().color.src_factor,
+            wgpu::BlendFactor::SrcAlpha
+        );
+        assert_eq!(
+            translucent_blend().color.dst_factor,
+            wgpu::BlendFactor::OneMinusSrcAlpha
+        );
+        indices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .fold(background, |dst, quad| {
+                let src = layers[(quad[0] / 4) as usize];
+                std::array::from_fn(|i| src[i] * src[3] + dst[i] * (1. - src[3]))
+            })
+    }
 
     #[test]
     fn greedy_cube_uses_baked_rotated_uvs() {
@@ -797,8 +1010,11 @@ mod tests {
     #[test]
     fn shader_is_valid_wgsl() {
         use wgpu::naga;
-        for output in ["c", "to_linear(c)"] {
-            let source = SHADER.replace("OUTPUT", output);
+        for (shader, output) in [SHADER.to_owned(), translucent_shader()]
+            .iter()
+            .flat_map(|shader| ["c", "to_linear(c)"].map(move |output| (shader, output)))
+        {
+            let source = shader.replace("OUTPUT", output);
             let module = naga::front::wgsl::parse_str(&source).expect("parses");
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
