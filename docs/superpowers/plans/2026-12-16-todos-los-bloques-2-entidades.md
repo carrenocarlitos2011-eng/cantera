@@ -143,7 +143,7 @@ en el render).
   - Las unidades son píxeles de modelo de entidad (1/16 de bloque).
   - `transform` incluye el giro de `facing`/`rotation` del estado.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - `cuboid_box_uv_matches_game_layout`: una caja de 2×3×4 con `uv=(0,0)` en
     una textura de 64×64 da UV exactas en las 6 caras. Valores escritos en la
     prueba.
@@ -162,9 +162,9 @@ en el render).
   - proptest `entity_quads_stay_in_cell`: estado de entidad aleatorio con
     `facing`/`rotation` aleatorios; todos los quads quedan dentro de
     `[-0.5, 1.5]`. Las cabezas y las camas pueden salirse un poco.
-- [ ] **Paso 2:** comprobar que fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** fmt, clippy y test en verde. Commit
+- [x] **Paso 2:** comprobar que fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** fmt, clippy y test en verde. Commit
   `feat(core): entity model infrastructure with box-uv cuboids and dynamic textures`.
 
 ### Tarea 2: cofres, camas, shulkers, campana, conduit, libros: **luna**
@@ -191,7 +191,7 @@ Todo modelo se orienta por `facing` y, en los dobles, por `type`.
 Variantes de cobre del cofre: `copper`, `exposed`, `weathered`, `oxidized` y
 sus versiones `waxed_` comparten textura.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - Por cada bloque:
     - un snapshot con número de quads y caja envolvente (escrita en la prueba)
     - todas las texturas con el prefijo esperado
@@ -202,9 +202,9 @@ sus versiones `waxed_` comparten textura.
   - `all_17_shulker_colors`.
   - `copper_chest_variants_map_to_texture`.
   - `every_dye_bed_has_texture_name`.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
   en verde.
-- [ ] **Paso 3:** commit `feat(core): chest, bed, shulker, bell, conduit and book entity models`.
+- [x] **Paso 3:** commit `feat(core): chest, bed, shulker, bell, conduit and book entity models`.
 
 ### Tarea 3: carteles con texto: **terra**
 
@@ -233,7 +233,7 @@ Maderas: todas las que el catálogo tenga como `*_sign`, `*_wall_sign`,
 `*_hanging_sign` y `*_wall_hanging_sign`. La madera se deriva del id, así que
 una madera nueva de un `.jar` futuro funciona sola.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - `glyph_width_from_alpha_column`: un `ascii.png` sintético da anchos
     conocidos.
   - `text_centered`.
@@ -245,9 +245,9 @@ una madera nueva de un `.jar` futuro funciona sola.
   - `standing_rotation_16_steps`.
   - `hanging_sign_chains_follow_attached`.
   - `unknown_wood_derives_texture_from_id`.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
   en verde.
-- [ ] **Paso 3:** commit `feat(core): signs with rasterized text from the client font`.
+- [x] **Paso 3:** commit `feat(core): signs with rasterized text from the client font`.
 
 ### Tarea 4: estandartes con capas: **terra**
 
@@ -267,7 +267,7 @@ una madera nueva de un `.jar` futuro funciona sola.
 - La geometría usa la textura compuesta.
 - Un patrón desconocido se ignora con un aviso. Es el punto a vigilar 3.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - `base_color_tints_cloth`: el píxel de la tela tiene el RGB del tinte
     dentro de una tolerancia de 1.
   - `pattern_layers_in_order`: el último gana donde se solapan.
@@ -278,9 +278,9 @@ una madera nueva de un `.jar` futuro funciona sola.
   - `standing_rotation_16_steps`.
   - `banner_pattern_names_cover_entities_table`: cada nombre de
     `BANNER_PATTERNS` de `cantera-world` mapea a una textura.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
   en verde.
-- [ ] **Paso 3:** commit `feat(core): banners with layered dyed patterns`.
+- [x] **Paso 3:** commit `feat(core): banners with layered dyed patterns`.
 
 ### Tarea 5: cabezas con skin y *decorated pot*: **luna**
 
@@ -316,7 +316,7 @@ una madera nueva de un `.jar` futuro funciona sola.
 - El orden de los sherds es atrás, izquierda, derecha y frente, como en el
   juego.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - `skull_variants_textures`.
   - `player_head_cached_skin_used`.
   - `player_head_missing_skin_is_steve`: es el punto a vigilar 4.
@@ -326,9 +326,9 @@ una madera nueva de un `.jar` futuro funciona sola.
   - `pot_sherds_order`.
   - `pot_without_sherds_uses_side`.
   - `unknown_sherd_falls_back_to_side`.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt, clippy y test
   en verde.
-- [ ] **Paso 3:** commit `feat(core): skulls with cached skins and decorated pots`.
+- [x] **Paso 3:** commit `feat(core): skulls with cached skins and decorated pots`.
 
 ### Tarea 6: integración en la GUI y en el render: **terra**
 
@@ -396,4 +396,4 @@ una madera nueva de un `.jar` futuro funciona sola.
   en verde con el `.jar` local.
 - [x] **Paso 3:** repetir las mediciones y anotarlas, incluidos `signs_heavy`
   y `blocks_showcase`.
-- [ ] **Paso 4:** commit `test: cover every block entity with a real client jar and record timings`.
+- [x] **Paso 4:** commit `test: cover every block entity with a real client jar and record timings`.

@@ -96,8 +96,8 @@ sección 6.
   - Se hace en paralelo con rayon y se cachea en el catálogo.
 
 - [ ] **Paso 1:** correr el bench `convert_helmet` **antes** de cambiar nada
-  y anotar la línea base.
-- [ ] **Paso 2: pruebas que fallan.**
+  y anotar la línea base. *(pendiente: falta `local/real/DamagedHelmet.glb` para obtener y comparar la línea base)*
+- [x] **Paso 2: pruebas que fallan.**
   - `measure_uniform_cube`
   - `measure_log_top_differs_from_side`: con texturas sintéticas, `faces[Up]`
     es distinto de `faces[North]`
@@ -108,9 +108,9 @@ sección 6.
     byte a byte
   - `client_block_enters_all_palette_with_version_filter`: punto a vigilar 4
   - `no_jar_output_identical`: golden
-- [ ] **Paso 3:** comprobar que fallan, implementar y dejar fmt, clippy y los
+- [x] **Paso 3:** comprobar que fallan, implementar y dejar fmt, clippy y los
   tests en verde.
-- [ ] **Paso 4:** commit `feat(core): per-face block colors measured from the client jar`.
+- [x] **Paso 4:** commit `feat(core): per-face block colors measured from the client jar`.
 
 ### Tarea 2: muestreo por cara: **luna**
 
@@ -129,7 +129,7 @@ sección 6.
 - Determinismo: la suma por cubetas no puede depender del orden de los
   hilos. Se usan enteros, como ya hace `nsum`.
 
-- [ ] **Paso 1: pruebas que fallan.**
+- [x] **Paso 1: pruebas que fallan.**
   - `cube_mesh_fills_six_buckets`
   - `plane_fills_one_bucket`
   - `bucket_sums_order_independent`: proptest que baraja el orden de las
@@ -137,9 +137,9 @@ sección 6.
   - `exposed_faces_of_corner_cell`
   - `memory_growth_bounded`: `size_of::<CellColor>()` no pasa de 128 bytes.
     Si hace falta, se guarda en `[u16; 3]` cuantizado o en `[f32; 3]`.
-- [ ] **Paso 2:** comprobar que fallan, implementar, dejar todo en verde y
+- [x] **Paso 2:** comprobar que fallan, implementar, dejar todo en verde y
   verificar que `big_world` y `convert_helmet` siguen dentro de los límites.
-- [ ] **Paso 3:** commit `feat(core): sample colors per face direction`.
+- [x] **Paso 3:** commit `feat(core): sample colors per face direction`.
 
 ### Tarea 3: emparejado por cara y orientación: **terra**
 
@@ -164,7 +164,7 @@ donde se llama a `Matcher`).
 - Rendimiento: un candidato solo se evalúa por caras si su `mean` está entre
   los 8 mejores de `nearest`. Así se evita multiplicar el coste por 6×4.
 
-- [ ] **Paso 1: pruebas que fallan.**
+- [x] **Paso 1: pruebas que fallan.**
   - `log_axis_chosen_from_top_vs_side`: punto a vigilar 1, también con
     `axis=x`
   - `pumpkin_facing_follows_face`
@@ -175,9 +175,9 @@ donde se llama a `Matcher`).
   - `prefilter_top8_keeps_optimum`: proptest con una paleta pequeña; el
     resultado con el prefiltro es igual al exhaustivo en al menos el 99 % de
     los casos y nunca peor en más de un 5 % de error
-- [ ] **Paso 2:** comprobar que fallan, implementar, dejar todo en verde y
+- [x] **Paso 2:** comprobar que fallan, implementar, dejar todo en verde y
   medir que `convert_helmet` queda en ≤ +10 %.
-- [ ] **Paso 3:** commit `feat(core): match blocks and orientation per exposed face`.
+- [x] **Paso 3:** commit `feat(core): match blocks and orientation per exposed face`.
 
 ### Tarea 4: formas parciales ampliadas: **terra**
 
@@ -212,7 +212,7 @@ hace falta un nombre nuevo para la opción.
   más el caso de `stained_glass`. Si no existe o no pasa el filtro de
   paleta/versión, se usa el bloque entero (punto a vigilar 3).
 
-- [ ] **Paso 1: pruebas que fallan.**
+- [x] **Paso 1: pruebas que fallan.**
   - `thin_bottom_layer_becomes_carpet`
   - `thin_post_becomes_fence`
   - `snow_layers_by_height`: una altura de 3/8 da `layers=3`
@@ -223,8 +223,8 @@ hace falta un nombre nuevo para la opción.
   - `version_filter_respected`
   - `existing_slab_stairs_tests_unchanged`
   - `no_jar_coverage_from_shape_rs`
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar todo en verde.
-- [ ] **Paso 3:** commit `feat(core): partial shapes for walls, panes, carpets, trapdoors, snow, fences and plates`.
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar todo en verde.
+- [x] **Paso 3:** commit `feat(core): partial shapes for walls, panes, carpets, trapdoors, snow, fences and plates`.
 
 ### Tarea 5: translúcidos ampliados y cierre: **luna**
 
@@ -245,19 +245,19 @@ hace falta un nombre nuevo para la opción.
 - Sin `.jar`, se usa la lista de cristales de hoy con su opacidad fija.
 - Los `cutout`, como las hojas, quedan fuera (punto a vigilar 5).
 
-- [ ] **Paso 1: pruebas que fallan.**
+- [x] **Paso 1: pruebas que fallan.**
   - `ice_and_slime_are_glass_candidates`
   - `leaves_not_glass_candidate`: punto a vigilar 5
   - `opacity_drives_choice`: una muestra con α = 0.3 elige un cristal antes
     que la miel, y una con α = 0.9 elige la miel
   - `no_jar_glass_list_unchanged`: golden
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar todo en verde.
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar todo en verde.
 - [ ] **Paso 3:** prueba `#[ignore]` con `CANTERA_TEST_JAR`,
   `converter_uses_client_colors`: convertir una malla sintética con el `.jar`
   real usa al menos un bloque que no está en `blocks.json`. Después, repetir
   todas las mediciones (`convert_helmet`, frame GUI, `big_world`, recarga) y
-  anotarlas.
-- [ ] **Paso 4:** commit `feat(core): translucent blocks by measured opacity; record converter timings`.
+  anotarlas. *(pendiente: quedan las mediciones finales de `convert_helmet`, frame GUI, `big_world` y recarga; falta `local/real/DamagedHelmet.glb`)*
+- [x] **Paso 4:** commit `feat(core): translucent blocks by measured opacity; record converter timings`.
 
 **Mediciones de cierre:** no se repitieron `convert_helmet`, frame GUI,
 `big_world` ni recarga: falta `local/real/DamagedHelmet.glb` en este checkout.

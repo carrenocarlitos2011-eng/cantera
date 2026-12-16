@@ -101,7 +101,7 @@ y configurar:
 - `CatalogBlock` expone `source: BlockSource` (`Bundled` | `Client`) y `added`.
   Si ya existen, se reusan.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - `family_examples`: una tabla de 40 ids → familia, escrita en la prueba.
   - `every_bundled_block_has_family_and_other_is_small`: `Other` es menos del
     10 % de los 1198.
@@ -113,8 +113,8 @@ y configurar:
   - `client_only_block_is_searchable_with_source_client`: punto a vigilar 4,
     con el `fake_jar` de 26.3.
   - `search_2000_under_1ms`: en release, se ignora en debug.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test en verde.
-- [ ] **Paso 3:** commit `feat(core): block families, ranked search and name suggestions`.
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test en verde.
+- [x] **Paso 3:** commit `feat(core): block families, ranked search and name suggestions`.
 
 ### Tarea 2: selector, miniaturas y editor de propiedades en la GUI — **terra**
 
@@ -146,7 +146,7 @@ y configurar:
   - si no es válido, muestra el error y no aplica (punto a vigilar 3);
   - el reemplazo usa el estado completo (`id[props]`).
 
-- [ ] **Paso 1: escribir las pruebas que fallan** (en `test_support.rs`, sin GPU):
+- [x] **Paso 1: escribir las pruebas que fallan** (en `test_support.rs`, sin GPU):
   - `replace_picker_lists_client_blocks`.
   - `family_tab_filters`.
   - `property_editor_offers_valid_values`.
@@ -155,8 +155,8 @@ y configurar:
   - `thumb_fallback_on_broken_model`.
   - `replace_uses_full_state`.
 - [ ] **Paso 2:** implementar y medir el frame con el selector abierto: debe
-  quedar ≤ 16 ms en el peor frame y sin regresión con el selector cerrado.
-- [ ] **Paso 3:** fmt/clippy/test en verde. Commit
+  quedar ≤ 16 ms en el peor frame y sin regresión con el selector cerrado. *(pendiente: falta la medición del frame con el selector abierto)*
+- [x] **Paso 3:** fmt/clippy/test en verde. Commit
   `feat(gui): family block picker with thumbnails and state editor`.
 
 ### Tarea 3: Python y MCP — **luna**
@@ -195,7 +195,7 @@ y configurar:
   - `find_blocks`/`block_info` y la herramienta `blocks`;
   - que se puede usar cualquier bloque del catálogo, no solo los de color.
 
-- [ ] **Paso 1: escribir las pruebas que fallan** (pytest):
+- [x] **Paso 1: escribir las pruebas que fallan** (pytest):
   - `test_find_blocks_ranked`.
   - `test_find_blocks_family`.
   - `test_block_info_source_family_default`.
@@ -207,9 +207,9 @@ y configurar:
   - `test_guide_mentions_use_client_and_blocks`.
   - `test_use_client_adds_new_block`: punto a vigilar 4; arma un jar
     sintético con zipfile en la prueba.
-- [ ] **Paso 2:** comprobar que fallan, implementar y dejar en verde:
+- [x] **Paso 2:** comprobar que fallan, implementar y dejar en verde:
   - `maturin develop --release`, o el comando de build que usen las pruebas
     existentes; se mira en `conftest.py`.
   - `pytest crates/cantera-py/tests`.
   - fmt, clippy y test.
-- [ ] **Paso 3:** commit `feat(py,mcp): blocks tool, suggestions and catalog-wide search`.
+- [x] **Paso 3:** commit `feat(py,mcp): blocks tool, suggestions and catalog-wide search`.

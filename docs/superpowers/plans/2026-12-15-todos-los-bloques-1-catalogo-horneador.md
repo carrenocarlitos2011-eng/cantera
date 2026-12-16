@@ -99,16 +99,16 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `pub fn active() -> Arc<BlockCatalog>` y `pub fn install(catalog: BlockCatalog)` (global con `RwLock<Arc<_>>`; por defecto `bundled()`).
   - `version::register(name: &str, data_version: i32)` y `version::find` / `version::latest` que también consultan las registradas (la lista estática sigue igual; las nuevas se guardan con `Box::leak` en un `RwLock<Vec<&'static McVersion>>`).
 
-- [ ] **Paso 1: pruebas que fallan** (en `catalog.rs`, usando `assets::tests::Zip` para un `.jar` falso con `version.json` de `"id": "26.3", "world_version": 4900` y blockstates `stone.json` y `copper_lantern_new.json` con variantes `"facing=north"`/`"facing=south"`):
+- [x] **Paso 1: pruebas que fallan** (en `catalog.rs`, usando `assets::tests::Zip` para un `.jar` falso con `version.json` de `"id": "26.3", "world_version": 4900` y blockstates `stone.json` y `copper_lantern_new.json` con variantes `"facing=north"`/`"facing=south"`):
   - `from_client_adds_jar_only_blocks`: `get("minecraft:copper_lantern_new")` existe con `source == Jar` y propiedad `facing == ["north","south"]`; `get("minecraft:stone").source == Both`.
   - `bundled_blocks_survive_without_jar_entry`: un bloque de la tabla que el `.jar` falso no trae sigue con `source == Bundled`.
   - `install_switches_active`: tras `install(cat)`, `active().get("minecraft:copper_lantern_new")` es `Some`; restaurar con `install(BlockCatalog::bundled())` (prueba serializada con un `Mutex` estático de pruebas).
   - `newer_jar_registers_version`: tras `from_client`, `version::find("26.3")` es `Ok` con `data_version == 4900` y `version::latest().name == "26.3"`.
   - En `crates/cantera-world/tests/catalog.rs`: `parse_accepts_jar_block_after_install` (`BlockId::parse("copper_lantern_new[facing=south]")` es `Ok` tras instalar y `Err` con `facing=east`).
-- [ ] **Paso 2:** `cargo test -p cantera-core catalog` y `cargo test -p cantera-world --test catalog` → fallan (no existe `catalog`).
-- [ ] **Paso 3:** implementar. `from_client` usa `build_registry(jars, report)` para los `.jar` y lee blockstates de los packs con `Layers`; une por id (propiedades del `.jar` más nuevo ganan; `added` de la tabla incluida si existe). Si el `world_version` del `.jar` más nuevo no está en `VERSIONS`, llama a `version::register`. `BlockId::parse` consulta `catalog::active()` en lugar de `BlockRegistry::bundled()`; las sugerencias (`suggest`) también buscan en el catálogo activo.
-- [ ] **Paso 4:** las mismas pruebas pasan, más `cargo test --workspace`.
-- [ ] **Paso 5:** commit `feat(core): runtime block catalog from client jars`.
+- [x] **Paso 2:** `cargo test -p cantera-core catalog` y `cargo test -p cantera-world --test catalog` → fallan (no existe `catalog`).
+- [x] **Paso 3:** implementar. `from_client` usa `build_registry(jars, report)` para los `.jar` y lee blockstates de los packs con `Layers`; une por id (propiedades del `.jar` más nuevo ganan; `added` de la tabla incluida si existe). Si el `world_version` del `.jar` más nuevo no está en `VERSIONS`, llama a `version::register`. `BlockId::parse` consulta `catalog::active()` en lugar de `BlockRegistry::bundled()`; las sugerencias (`suggest`) también buscan en el catálogo activo.
+- [x] **Paso 4:** las mismas pruebas pasan, más `cargo test --workspace`.
+- [x] **Paso 5:** commit `feat(core): runtime block catalog from client jars`.
 
 ### Tarea 2: `cantera blocks refresh` — **luna**
 
@@ -120,14 +120,14 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
 - Consume: `build_registry`, `colorgen` (constructor de la tabla de color existente en `colorgen.rs:77`).
 - Produce: `cantera blocks refresh --jar <jar>… [--resource-pack <zip>…] --data-dir <dir>` que escribe `<dir>/block_states.json` y `<dir>/blocks.json` en un solo paso; sin `--force` no sobrescribe.
 
-- [ ] **Paso 1: pruebas que fallan** (con un `.jar` falso escrito en la prueba, como hacen las pruebas de `colors build` existentes):
+- [x] **Paso 1: pruebas que fallan** (con un `.jar` falso escrito en la prueba, como hacen las pruebas de `colors build` existentes):
   - `refresh_writes_both_tables`: tras correr el binario, ambos archivos existen y parsean con `BlockRegistry::from_json` y `BlockTable` (la carga que ya existe en `blocks.rs`).
   - `refresh_is_deterministic`: dos corridas dan bytes idénticos.
   - `refresh_refuses_overwrite_without_force`: código de salida ≠ 0 y archivos sin tocar.
-- [ ] **Paso 2:** `cargo test -p cantera-cli --test blocks_refresh` → falla.
-- [ ] **Paso 3:** implementar la subcomando reutilizando el código de `Blocks::Build` y `Colors::Build`. Actualizar el comentario de `VERSIONS` a: "Una release nueva: una línea aquí y `cantera blocks refresh --jar … --data-dir crates/cantera-core/data --force`."
-- [ ] **Paso 4:** pruebas en verde.
-- [ ] **Paso 5:** commit `feat(cli): blocks refresh regenerates both block tables`.
+- [x] **Paso 2:** `cargo test -p cantera-cli --test blocks_refresh` → falla.
+- [x] **Paso 3:** implementar la subcomando reutilizando el código de `Blocks::Build` y `Colors::Build`. Actualizar el comentario de `VERSIONS` a: "Una release nueva: una línea aquí y `cantera blocks refresh --jar … --data-dir crates/cantera-core/data --force`."
+- [x] **Paso 4:** pruebas en verde.
+- [x] **Paso 5:** commit `feat(cli): blocks refresh regenerates both block tables`.
 
 ### Tarea 3: tipos JSON y resolución de modelos — **terra**
 
@@ -145,7 +145,7 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `pub(crate) fn resolve(layers: &mut Layers, model: &str) -> Result<ResolvedModel, ModelError>` donde `ModelError` es `Missing(String) | Cycle(String) | TooDeep(String)`.
   - `pub(crate) fn texture_path(textures: &HashMap<String,String>, reference: &str) -> Option<String>` (sigue `#alias`, devuelve `block/stone` sin `minecraft:`).
 
-- [ ] **Paso 1: pruebas que fallan** (fixtures JSON escritos en la prueba):
+- [x] **Paso 1: pruebas que fallan** (fixtures JSON escritos en la prueba):
   - `variant_matches_partial_keys`: blockstate con `"facing=east,half=bottom"` elige ese modelo para `facing=east,half=bottom,shape=straight,waterlogged=false`.
   - `weighted_variant_is_deterministic`: lista con pesos 1 y 3; misma `seed` → mismo modelo; las semillas 0..1000 reparten ≈ 25/75 % (±5 %).
   - `multipart_or_and_pipe`: `when: {"OR":[{"north":"low|tall"},{"up":"true"}]}` aplica con `north=tall` y con `up=true`, no con `north=none,up=false`; `when: {"AND":[…]}` exige ambos.
@@ -155,10 +155,10 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `missing_model_is_error`.
   - `builtin_entity_is_reported`: modelo con `"parent": "builtin/entity"` → `builtin == Some("builtin/entity")`.
   - `namespaced_model_strips_minecraft`: `"minecraft:block/stone"` y `"block/stone"` resuelven igual.
-- [ ] **Paso 2:** `cargo test -p cantera-core model::resolve` → falla.
-- [ ] **Paso 3:** implementar con serde (`#[serde(untagged)]` para variante simple/lista y `when` simple/`OR`/`AND`). La elección ponderada: `seed % suma_de_pesos` recorriendo la lista. Los elementos del hijo reemplazan a los del padre solo si el hijo define `elements` (regla del juego).
-- [ ] **Paso 4:** pruebas en verde.
-- [ ] **Paso 5:** commit `feat(core): parse and resolve client block models`.
+- [x] **Paso 2:** `cargo test -p cantera-core model::resolve` → falla.
+- [x] **Paso 3:** implementar con serde (`#[serde(untagged)]` para variante simple/lista y `when` simple/`OR`/`AND`). La elección ponderada: `seed % suma_de_pesos` recorriendo la lista. Los elementos del hijo reemplazan a los del padre solo si el hijo define `elements` (regla del juego).
+- [x] **Paso 4:** pruebas en verde.
+- [x] **Paso 5:** commit `feat(core): parse and resolve client block models`.
 
 > **Checkpoint 1:** parar aquí para que ian revise las tareas 1–3.
 
@@ -191,7 +191,7 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   ```
   `pub(crate) fn bake(parts: &[(ModelRef, ResolvedModel)]) -> BakedModel`.
 
-- [ ] **Paso 1: pruebas que fallan:**
+- [x] **Paso 1: pruebas que fallan:**
   - `cube_all_bakes_six_culled_faces`: `cube_all` → 6 quads, cada `cull == Some(cara)`, `full_cube == true`, `occludes == [true; 6]`.
   - `slab_bottom_not_full`: elemento 0..8 en Y → `full_cube == false`, `occludes[Down] == true`, `occludes[Up] == false`.
   - `y90_rotates_faces_and_cull`: escalera con `y: 90`: el quad que era `North` pasa a `East` en `cull` y normal.
@@ -200,10 +200,10 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `default_uv_from_element_bounds`: sin `uv`, la cara `north` de un elemento 2..14 en X usa uv `[2/16, 14/16]` en u.
   - `multipart_concatenates`: valla con poste + brazo norte → quads de ambos.
   - Proptest `baked_quads_stay_in_cell`: elementos aleatorios con `from`/`to` en 0..16, rotación en {−45, −22.5, 0, 22.5, 45} en cualquier eje, `rescale` aleatorio, `x`/`y` en {0,90,180,270} → todas las `pos` dentro de [−0,5, 1,5] (el juego permite desbordar un poco) y, con `rescale: false`, la distancia entre vértices se conserva (±1e-4); normales unitarias (±1e-4); `bake` dos veces da lo mismo.
-- [ ] **Paso 2:** `cargo test -p cantera-core model::bake` → falla.
-- [ ] **Paso 3:** implementar. Rotación de elemento alrededor de `origin/16`; `rescale` escala los ejes no rotados por `1/cos(ángulo)` como el juego. Después rotar el modelo `x` (alrededor de X) y luego `y` (alrededor de Y, sentido del juego: `y: 90` lleva norte a este) con centro 0,5. `uvlock` contrarrota las uv de caras paralelas al eje rotado. `occludes[f]` es verdadero si un elemento sin rotación cubre 0..16 × 0..16 en esa cara y está pegado a ella.
-- [ ] **Paso 4:** pruebas en verde.
-- [ ] **Paso 5:** commit `feat(core): bake model elements into quads`.
+- [x] **Paso 2:** `cargo test -p cantera-core model::bake` → falla.
+- [x] **Paso 3:** implementar. Rotación de elemento alrededor de `origin/16`; `rescale` escala los ejes no rotados por `1/cos(ángulo)` como el juego. Después rotar el modelo `x` (alrededor de X) y luego `y` (alrededor de Y, sentido del juego: `y: 90` lleva norte a este) con centro 0,5. `uvlock` contrarrota las uv de caras paralelas al eje rotado. `occludes[f]` es verdadero si un elemento sin rotación cubre 0..16 × 0..16 en esa cara y está pegado a ella.
+- [x] **Paso 4:** pruebas en verde.
+- [x] **Paso 5:** commit `feat(core): bake model elements into quads`.
 
 ### Tarea 5: `BakedCache`, respaldo y uso en `cantera-world` — **luna**
 
@@ -221,16 +221,16 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `pub fn is_full_cube(state: &str) -> bool` en `model/mod.rs`: usa `active().baked()` si hay, si no `shape_of(state) == Shape::Cube`.
 - La semilla de variantes: `seed = (x * 3129871) ^ (z * 116129781) ^ y` (fórmula del juego) la calculan los malladores; las variantes solo cambian textura/rotación, no `occludes`.
 
-- [ ] **Paso 1: pruebas que fallan:**
+- [x] **Paso 1: pruebas que fallan:**
   - `cache_returns_same_arc`: dos `get` del mismo estado devuelven `Arc::ptr_eq`.
   - `broken_model_falls_back_and_warns_once`: blockstate que apunta a un modelo inexistente → `get` devuelve el `fallback`; `CollectReport` tiene exactamente 1 aviso tras 3 llamadas.
   - `warm_is_parallel_safe`: `warm` con 500 estados desde 4 hilos no entra en pánico y luego `get` no vuelve a hornear (contador interno de horneados igual a estados distintos).
   - `fallback_matches_shape`: `fallback("minecraft:oak_slab[type=bottom]")` tiene `full_cube == false` y `occludes[Down]`.
   - En `connect.rs` pruebas: con un catálogo falso donde `minecraft:test_block` hornea como losa, `connect` no conecta vallas contra él (antes `shape_of` lo veía como cubo).
-- [ ] **Paso 2:** pruebas fallan.
-- [ ] **Paso 3:** implementar con `DashMap`-equivalente sin dependencia nueva: `RwLock<FxHashMap<String, Arc<BakedModel>>>` + horneado fuera del lock. `connect.rs` y `weather.rs` cambian `shape_of(x) == Shape::Cube` por `model::is_full_cube(x)`.
-- [ ] **Paso 4:** pruebas en verde + `cargo test --workspace`.
-- [ ] **Paso 5:** commit `feat(core): cached baked models with shape fallback`.
+- [x] **Paso 2:** pruebas fallan.
+- [x] **Paso 3:** implementar con `DashMap`-equivalente sin dependencia nueva: `RwLock<FxHashMap<String, Arc<BakedModel>>>` + horneado fuera del lock. `connect.rs` y `weather.rs` cambian `shape_of(x) == Shape::Cube` por `model::is_full_cube(x)`.
+- [x] **Paso 4:** pruebas en verde + `cargo test --workspace`.
+- [x] **Paso 5:** commit `feat(core): cached baked models with shape fallback`.
 
 ### Tarea 6: visor de la GUI con modelos horneados — **terra**
 
@@ -246,18 +246,18 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - Regla de visibilidad: una cara de cubo es visible si el vecino es aire o `!occludes[cara opuesta]`; un `Free` con `cull == Some(f)` se omite si el vecino en `f` tapa la cara opuesta.
 - Los cubos completos (`full_cube`) siguen en el greedy actual; texturas por cara de cubo salen del modelo horneado (6 quads) en vez de `TextureLibrary::faces`.
 
-- [ ] **Paso 1: pruebas que fallan** (con `Voxels` falso en memoria, como las pruebas existentes de `mesher.rs`):
+- [x] **Paso 1: pruebas que fallan** (con `Voxels` falso en memoria, como las pruebas existentes de `mesher.rs`):
   - `full_cubes_still_greedy_merge`: losa de 4×4 de `stone` horneado como `cube_all` → 1 quad por cara expuesta (igual que hoy).
   - `free_quads_emitted_for_non_cube`: una antorcha de pared horneada → quads `Free` = `quads.len()` del modelo.
   - `cull_against_occluding_neighbor`: losa inferior encima de piedra → la cara `Down` de la losa (`cull: Down`) no se emite porque la piedra tapa; y como `occludes[Down]` de la losa es `true`, la cara `Up` de la piedra tampoco. Losa superior encima de piedra → la cara `Up` de la piedra **sí** se emite.
   - `section_boundary_mixed_fallback` (punto a vigilar 5): bloque horneado en `x=15` de una sección y cubo de respaldo en `x=0` de la siguiente → caras ocultas iguales a las del mismo par dentro de una sección.
   - `atlas_has_every_baked_texture`: tras pedir texturas, `atlas.uv(t)` es `Some` para todo `t` de `cache.textures()`.
   - Prueba de GUI existente de carga (`test_support.rs`) sigue pasando sin `.jar` (respaldo).
-- [ ] **Paso 2:** pruebas fallan.
-- [ ] **Paso 3:** implementar. En `render.rs`, los `Free` generan 4 vértices con su `pos`, uv mapeada al rectángulo del atlas, normal para el sombreado existente y tinte por `tint` (reutilizar `tint_of` hasta el sub-plan 3). Al cargar `.jar`s (`load_textures`), construir `BlockCatalog::from_client` en el hilo de trabajo y `install` al terminar; luego `warm` con los estados internados.
-- [ ] **Paso 4:** pruebas en verde; abrir la GUI con un `.jar` real y `local/real/DamagedHelmet.glb` y comprobar a ojo escaleras, vallas, antorchas, plantas (Claude, captura con `run`).
-- [ ] **Paso 5:** medir frame (procedimiento de la restricción global) → ≤ 3,81 ms; anotar en el doc de medición.
-- [ ] **Paso 6:** commit `feat(gui): draw blocks from baked client models`.
+- [x] **Paso 2:** pruebas fallan.
+- [x] **Paso 3:** implementar. En `render.rs`, los `Free` generan 4 vértices con su `pos`, uv mapeada al rectángulo del atlas, normal para el sombreado existente y tinte por `tint` (reutilizar `tint_of` hasta el sub-plan 3). Al cargar `.jar`s (`load_textures`), construir `BlockCatalog::from_client` en el hilo de trabajo y `install` al terminar; luego `warm` con los estados internados.
+- [ ] **Paso 4:** pruebas en verde; abrir la GUI con un `.jar` real y `local/real/DamagedHelmet.glb` y comprobar a ojo escaleras, vallas, antorchas, plantas (Claude, captura con `run`). *(pendiente: falta validar visualmente la GUI con el `.jar`; se están corrigiendo defectos de tinte, agua y cartel)*
+- [ ] **Paso 5:** medir frame (procedimiento de la restricción global) → ≤ 3,81 ms; anotar en el doc de medición. *(pendiente: falta la medición final de frame con DamagedHelmet)*
+- [x] **Paso 6:** commit `feat(gui): draw blocks from baked client models`.
 
 > **Checkpoint 2:** parar aquí para que ian revise las tareas 4–6 (y la GUI con su `.jar`).
 
@@ -274,16 +274,16 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `cantera.use_client(jar: str | list[str], packs: list[str] = []) -> int` (devuelve nº de bloques del catálogo) en Python; con docstring y en `__init__.pyi` (la prueba existente `test_stub_covers_every_public_name_with_a_docstring` debe seguir pasando).
 - Color de cada `FreeQuad`: media sRGB de los píxeles no transparentes de su textura (cacheada por clave), por el tinte si lo hay; alfa = opacidad media. Sin `.jar`: `look()` actual.
 
-- [ ] **Paso 1: pruebas que fallan:**
+- [x] **Paso 1: pruebas que fallan:**
   - `stairs_render_free_quads_with_jar_catalog`: mundo con una escalera, catálogo falso instalado → `mesh_section(..., 0).free_opaque` no vacío y `opaque` sin la caja antigua.
   - `lod_above_zero_ignores_models`: con `lod = 1` el resultado es igual al de hoy (sin libres).
   - `render_cpu_draws_free_quads`: imagen 64×64 de una antorcha: al menos 1 píxel distinto del fondo en el centro.
   - `region_crop_includes_free`: `Scene::quads(Some(region))` deja fuera los libres de fuera de la región.
   - Python `test_use_client_accepts_jar_block`: con un `.jar` falso escrito por la prueba, `cantera.use_client(jar)` > 1198 y `World().set(0,0,0,"copper_lantern_new")` funciona; `w.render(...)` produce PNG.
-- [ ] **Paso 2:** pruebas fallan.
-- [ ] **Paso 3:** implementar.
-- [ ] **Paso 4:** pruebas en verde (`cargo test --workspace`, `pytest crates/cantera-py/tests` con la extensión construida como en CI).
-- [ ] **Paso 5:** commit `feat(render): draw baked models and add cantera.use_client`.
+- [x] **Paso 2:** pruebas fallan.
+- [x] **Paso 3:** implementar.
+- [x] **Paso 4:** pruebas en verde (`cargo test --workspace`, `pytest crates/cantera-py/tests` con la extensión construida como en CI).
+- [x] **Paso 5:** commit `feat(render): draw baked models and add cantera.use_client`.
 
 ### Tarea 8: cobertura total con `.jar` real y mediciones — **luna**
 
@@ -300,8 +300,8 @@ proptest (nuevo, dev-dependency), criterion (ya en cantera-world).
   - `every_texture_resolves`: toda `BakedQuad::texture` existe como PNG en el `.jar`.
   - `bake_all_under_budget`: hornear todos los estados por defecto (≈1198) en < 2 s en release (se ajusta a la primera medición y se fija).
 - [x] **Paso 2:** `cargo test --release -p cantera-core --test all_blocks -- --ignored` en verde con el `.jar` local de ian.
-- [ ] **Paso 3:** bench `blocks_showcase` (rejilla de todos los estados por defecto, mallado con `cantera-render`) y repetir las mediciones de la restricción global: frame GUI, `big_world`, latencia de recarga. Todo dentro de límites; anotar valores con commit.
-- [ ] **Paso 4:** commit `test: cover every block state with a real client jar and record timings`.
+- [ ] **Paso 3:** bench `blocks_showcase` (rejilla de todos los estados por defecto, mallado con `cantera-render`) y repetir las mediciones de la restricción global: frame GUI, `big_world`, latencia de recarga. Todo dentro de límites; anotar valores con commit. *(pendiente: mediciones finales de frame y latencia; falta el modelo DamagedHelmet de este checkout)*
+- [x] **Paso 4:** commit `test: cover every block state with a real client jar and record timings`.
 
 > **Checkpoint final del sub-plan 1:** ian revisa en la GUI con su `.jar` y se decide si se pasa al sub-plan 2 (entidades de bloque).
 

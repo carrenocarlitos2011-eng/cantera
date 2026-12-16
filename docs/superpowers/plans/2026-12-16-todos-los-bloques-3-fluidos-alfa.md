@@ -131,7 +131,7 @@ sección 4.
     en [0,1]³ y alturas en [0,1].
 - [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
   en verde.
-- [ ] **Paso 3:** commit
+- [x] **Paso 3:** commit
   `feat(core): fluid mesher, waterlogging and render layers`.
 
 ### Tarea 2: pasada translúcida en la GUI y en el render — **terra**
@@ -181,7 +181,7 @@ sección 4.
     `water_tile_is_blue_and_opaque_even_with_transparent_source`).
 - [x] **Paso 2:** comprobar que fallan, implementar y dejar fmt/clippy/test
   en verde.
-- [ ] **Paso 3:** commit
+- [x] **Paso 3:** commit
   `feat(gui,render): translucent pass with sorted sections and real fluids`.
 
 ### Tarea 3: mediciones y cobertura con `.jar` real — **[x] luna**
