@@ -187,6 +187,551 @@ pub fn to_bedrock(java: &str) -> Option<Bedrock> {
             )],
         });
     }
+    // Bedrock uses these names directly; Java's four wall connections map to
+    // Bedrock's wall_connection_type_* strings. Missing properties are left at
+    // the Bedrock default instead of guessing a connection.
+    if short.ends_with("_wall") || short == "cobblestone_wall" {
+        let mut states = Vec::new();
+        for (java, bedrock) in [
+            ("north", "north"),
+            ("east", "east"),
+            ("south", "south"),
+            ("west", "west"),
+        ] {
+            if let Some(value) = prop(java) {
+                let value = match value {
+                    "none" => "none",
+                    "low" => "short",
+                    "tall" => "tall",
+                    _ => continue,
+                };
+                states.push((
+                    format!("wall_connection_type_{bedrock}"),
+                    State::Str(value.into()),
+                ));
+            }
+        }
+        if let Some(v) = prop("up") {
+            states.push(("wall_post_bit".into(), State::Byte(i8::from(v == "true"))));
+        }
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states,
+        });
+    }
+    if short.ends_with("_fence_gate") {
+        let direction = match prop("facing")? {
+            "south" => 0,
+            "west" => 1,
+            "north" => 2,
+            "east" => 3,
+            _ => return None,
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![
+                ("direction".into(), State::Int(direction)),
+                (
+                    "open_bit".into(),
+                    State::Byte(i8::from(prop("open") == Some("true"))),
+                ),
+                (
+                    "in_wall_bit".into(),
+                    State::Byte(i8::from(prop("in_wall") == Some("true"))),
+                ),
+            ],
+        });
+    }
+    if short == "water" || short == "lava" {
+        // Java flow levels 8..15 represent falling fluid; Bedrock uses the
+        // same liquid_depth range. A missing level is a source (depth zero).
+        let level = prop("level")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![("liquid_depth".into(), State::Int(level))],
+        });
+    }
+    if [
+        "chest",
+        "trapped_chest",
+        "barrel",
+        "furnace",
+        "smoker",
+        "blast_furnace",
+        "dispenser",
+        "dropper",
+    ]
+    .contains(&short)
+    {
+        let facing = prop("facing").unwrap_or("north");
+        let (key, val) = if matches!(short, "chest" | "trapped_chest" | "barrel") {
+            (
+                "facing_direction",
+                match facing {
+                    "down" => 0,
+                    "up" => 1,
+                    "north" => 2,
+                    "south" => 3,
+                    "west" => 4,
+                    "east" => 5,
+                    _ => return None,
+                },
+            )
+        } else {
+            (
+                "minecraft:cardinal_direction",
+                match facing {
+                    "north" => 0,
+                    "south" => 1,
+                    "west" => 2,
+                    "east" => 3,
+                    _ => return None,
+                },
+            )
+        };
+        let state = if key == "minecraft:cardinal_direction" {
+            let direction = match val {
+                0 => "north",
+                1 => "south",
+                2 => "west",
+                _ => "east",
+            };
+            State::Str(direction.into())
+        } else {
+            State::Int(val)
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![(key.into(), state)],
+        });
+    }
+    if short == "piston" || short == "sticky_piston" || short == "observer" {
+        let facing = prop("facing").unwrap_or("north");
+        let value = match facing {
+            "down" => 0,
+            "up" => 1,
+            "north" => 2,
+            "south" => 3,
+            "west" => 4,
+            "east" => 5,
+            _ => return None,
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![("facing_direction".into(), State::Int(value))],
+        });
+    }
+    if short == "redstone_wire" {
+        let power = prop("power")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![("redstone_signal".into(), State::Int(power))],
+        });
+    }
+    // Bedrock has distinct identifiers for the oxidized/waxed copper family.
+    // These keep the palette name; unknown copper attachments still require
+    // an explicit match below rather than a prefix-based guess.
+    const COPPER_IDS: &[&str] = &[
+        "copper_block",
+        "exposed_copper",
+        "weathered_copper",
+        "oxidized_copper",
+        "waxed_copper_block",
+        "waxed_exposed_copper",
+        "waxed_weathered_copper",
+        "waxed_oxidized_copper",
+        "cut_copper",
+        "exposed_cut_copper",
+        "weathered_cut_copper",
+        "oxidized_cut_copper",
+        "waxed_cut_copper",
+        "waxed_exposed_cut_copper",
+        "waxed_weathered_cut_copper",
+        "waxed_oxidized_cut_copper",
+        "copper_bulb",
+        "exposed_copper_bulb",
+        "weathered_copper_bulb",
+        "oxidized_copper_bulb",
+        "waxed_copper_bulb",
+        "waxed_exposed_copper_bulb",
+        "waxed_weathered_copper_bulb",
+        "waxed_oxidized_copper_bulb",
+        "copper_grate",
+        "exposed_copper_grate",
+        "weathered_copper_grate",
+        "oxidized_copper_grate",
+        "waxed_copper_grate",
+        "waxed_exposed_copper_grate",
+        "waxed_weathered_copper_grate",
+        "waxed_oxidized_copper_grate",
+        "copper_door",
+        "exposed_copper_door",
+        "weathered_copper_door",
+        "oxidized_copper_door",
+        "waxed_copper_door",
+        "waxed_exposed_copper_door",
+        "waxed_weathered_copper_door",
+        "waxed_oxidized_copper_door",
+        "copper_trapdoor",
+        "exposed_copper_trapdoor",
+        "weathered_copper_trapdoor",
+        "oxidized_copper_trapdoor",
+        "waxed_copper_trapdoor",
+        "waxed_exposed_copper_trapdoor",
+        "waxed_weathered_copper_trapdoor",
+        "waxed_oxidized_copper_trapdoor",
+        "copper_bars",
+        "exposed_copper_bars",
+        "weathered_copper_bars",
+        "oxidized_copper_bars",
+        "waxed_copper_bars",
+        "waxed_exposed_copper_bars",
+        "waxed_weathered_copper_bars",
+        "waxed_oxidized_copper_bars",
+        "copper_chain",
+        "exposed_copper_chain",
+        "weathered_copper_chain",
+        "oxidized_copper_chain",
+        "waxed_copper_chain",
+        "waxed_exposed_copper_chain",
+        "waxed_weathered_copper_chain",
+        "waxed_oxidized_copper_chain",
+        "copper_chest",
+        "exposed_copper_chest",
+        "weathered_copper_chest",
+        "oxidized_copper_chest",
+        "waxed_copper_chest",
+        "waxed_exposed_copper_chest",
+        "waxed_weathered_copper_chest",
+        "waxed_oxidized_copper_chest",
+    ];
+    if COPPER_IDS.contains(&short) {
+        return Some(plain(short));
+    }
+    if short.ends_with("_stairs") {
+        let dir = match prop("facing")? {
+            "east" => 0,
+            "west" => 1,
+            "south" => 2,
+            "north" => 3,
+            _ => return None,
+        };
+        return Some(Bedrock {
+            name: format!("minecraft:{short}"),
+            states: vec![
+                (
+                    "upside_down_bit".into(),
+                    State::Byte(i8::from(prop("half") == Some("top"))),
+                ),
+                ("weirdo_direction".into(), State::Int(dir)),
+            ],
+        });
+    }
+    if short.ends_with("_slab") {
+        return Some(match prop("type") {
+            Some("double") => plain(&format!("{}_double_slab", short.trim_end_matches("_slab"))),
+            ty => Bedrock {
+                name: format!("minecraft:{short}"),
+                states: vec![(
+                    "top_slot_bit".into(),
+                    State::Byte(i8::from(ty == Some("top"))),
+                )],
+            },
+        });
+    }
+    // Common stateful families whose Bedrock identifier is shared with Java.
+    // Their Java-only properties intentionally fall back to Bedrock defaults.
+    const SIMPLE_FAMILIES: &[&str] = &[
+        "_fence",
+        "_button",
+        "_pressure_plate",
+        "_sign",
+        "_wall_sign",
+        "_hanging_sign",
+        "_wall_hanging_sign",
+    ];
+    if SIMPLE_FAMILIES.iter().any(|suffix| short.ends_with(suffix))
+        && t.same.iter().any(|s| s == short)
+    {
+        return Some(plain(short));
+    }
+    const COMMON_SIMPLE: &[&str] = &[
+        "amethyst_cluster",
+        "ancient_debris",
+        "anvil",
+        "azalea",
+        "bamboo",
+        "bamboo_block",
+        "bamboo_mosaic",
+        "beacon",
+        "bee_nest",
+        "beehive",
+        "bell",
+        "big_dripleaf",
+        "blackstone",
+        "brewing_stand",
+        "brown_mushroom",
+        "brown_mushroom_block",
+        "cactus",
+        "campfire",
+        "cartography_table",
+        "carved_pumpkin",
+        "cauldron",
+        "chain",
+        "chiseled_bookshelf",
+        "chiseled_deepslate",
+        "chiseled_nether_bricks",
+        "chiseled_polished_blackstone",
+        "chiseled_quartz_block",
+        "chiseled_red_sandstone",
+        "chiseled_stone_bricks",
+        "chiseled_tuff",
+        "chiseled_tuff_bricks",
+        "chorus_flower",
+        "chorus_plant",
+        "coarse_dirt",
+        "cobweb",
+        "comparator",
+        "composter",
+        "conduit",
+        "copper_block",
+        "copper_ore",
+        "copper_bars",
+        "copper_bulb",
+        "copper_chain",
+        "copper_door",
+        "copper_grate",
+        "copper_trapdoor",
+        "cracked_deepslate_bricks",
+        "cracked_deepslate_tiles",
+        "cracked_nether_bricks",
+        "cracked_polished_blackstone_bricks",
+        "cracked_stone_bricks",
+        "crafting_table",
+        "creeper_head",
+        "cut_copper",
+        "daylight_detector",
+        "dead_bush",
+        "decorated_pot",
+        "deepslate_coal_ore",
+        "deepslate_copper_ore",
+        "deepslate_diamond_ore",
+        "deepslate_emerald_ore",
+        "deepslate_gold_ore",
+        "deepslate_iron_ore",
+        "deepslate_lapis_ore",
+        "deepslate_redstone_ore",
+        "dried_kelp_block",
+        "dripstone_block",
+        "end_rod",
+        "end_stone_bricks",
+        "ender_chest",
+        "exposed_copper",
+        "exposed_cut_copper",
+        "farmland",
+        "fern",
+        "fire",
+        "fletching_table",
+        "flower_pot",
+        "flowering_azalea",
+        "glow_lichen",
+        "golden_dandelion",
+        "grass_block",
+        "grindstone",
+        "hanging_roots",
+        "heavy_core",
+        "honeycomb_block",
+        "hopper",
+        "iron_bars",
+        "iron_chain",
+        "jack_o_lantern",
+        "jukebox",
+        "ladder",
+        "lectern",
+        "lightning_rod",
+        "lodestone",
+        "loom",
+        "magma_block",
+        "mangrove_roots",
+        "melon_stem",
+        "moss_carpet",
+        "mossy_stone_bricks",
+        "muddy_mangrove_roots",
+        "mushroom_stem",
+        "nether_brick_fence",
+        "nether_gold_ore",
+        "nether_quartz_ore",
+        "nether_wart",
+        "nether_wart_block",
+        "note_block",
+        "oxidized_copper",
+        "oxidized_cut_copper",
+        "pale_moss_block",
+        "pale_moss_carpet",
+        "pointed_dripstone",
+        "powder_snow",
+        "prismarine",
+        "prismarine_bricks",
+        "pumpkin_stem",
+        "purpur_pillar",
+        "quartz_pillar",
+        "red_mushroom",
+        "red_mushroom_block",
+        "redstone_lamp",
+        "reinforced_deepslate",
+        "resin_block",
+        "resin_bricks",
+        "rooted_dirt",
+        "scaffolding",
+        "sculk",
+        "sculk_catalyst",
+        "sculk_shrieker",
+        "sculk_vein",
+        "sea_pickle",
+        "seagrass",
+        "shroomlight",
+        "skeleton_skull",
+        "smooth_quartz",
+        "soul_campfire",
+        "soul_sand",
+        "soul_soil",
+        "spore_blossom",
+        "stonecutter",
+        "stripped_acacia_log",
+        "stripped_acacia_wood",
+        "stripped_birch_log",
+        "stripped_birch_wood",
+        "stripped_cherry_log",
+        "stripped_cherry_wood",
+        "stripped_crimson_hyphae",
+        "stripped_crimson_stem",
+        "stripped_dark_oak_log",
+        "stripped_dark_oak_wood",
+        "stripped_jungle_log",
+        "stripped_jungle_wood",
+        "stripped_mangrove_log",
+        "stripped_mangrove_wood",
+        "stripped_oak_log",
+        "stripped_oak_wood",
+        "stripped_spruce_log",
+        "stripped_spruce_wood",
+        "stripped_warped_hyphae",
+        "stripped_warped_stem",
+        "sugar_cane",
+        "tnt",
+        "torchflower",
+        "tuff_bricks",
+        "turtle_egg",
+        "vault",
+        "vine",
+        "warped_fungus",
+        "warped_nylium",
+        "warped_roots",
+        "warped_wart_block",
+        "waxed_copper_block",
+        "waxed_cut_copper",
+        "weathered_copper",
+        "weathered_cut_copper",
+        "weeping_vines",
+        "wither_rose",
+    ];
+    if COMMON_SIMPLE.contains(&short) {
+        return Some(plain(short));
+    }
+    const COMMON_PLANTS_AND_REDSTONE: &[&str] = &[
+        "activator_rail",
+        "allium",
+        "azure_bluet",
+        "blue_orchid",
+        "brain_coral",
+        "brain_coral_block",
+        "brain_coral_fan",
+        "brown_mushroom",
+        "bubble_coral",
+        "bubble_coral_block",
+        "bubble_coral_fan",
+        "carrots",
+        "cave_vines",
+        "cornflower",
+        "dandelion",
+        "dead_brain_coral",
+        "dead_brain_coral_block",
+        "dead_brain_coral_fan",
+        "dead_bubble_coral",
+        "dead_bubble_coral_block",
+        "dead_bubble_coral_fan",
+        "dead_fire_coral",
+        "dead_fire_coral_block",
+        "dead_fire_coral_fan",
+        "dead_horn_coral",
+        "dead_horn_coral_block",
+        "dead_horn_coral_fan",
+        "dead_tube_coral",
+        "dead_tube_coral_block",
+        "dead_tube_coral_fan",
+        "detector_rail",
+        "fire_coral",
+        "fire_coral_block",
+        "fire_coral_fan",
+        "flowering_azalea",
+        "frosted_ice",
+        "glow_item_frame",
+        "horn_coral",
+        "horn_coral_block",
+        "horn_coral_fan",
+        "iron_door",
+        "iron_trapdoor",
+        "kelp",
+        "lever",
+        "lilac",
+        "lily_of_the_valley",
+        "lily_pad",
+        "melon_stem",
+        "nether_sprouts",
+        "orange_tulip",
+        "oxeye_daisy",
+        "peony",
+        "pink_tulip",
+        "poppy",
+        "potatoes",
+        "powered_rail",
+        "rail",
+        "red_mushroom",
+        "red_tulip",
+        "repeater",
+        "rose_bush",
+        "short_grass",
+        "small_dripleaf",
+        "sniffer_egg",
+        "soul_fire",
+        "soul_wall_torch",
+        "spruce_sapling",
+        "stone_button",
+        "stone_pressure_plate",
+        "sunflower",
+        "sweet_berry_bush",
+        "tall_grass",
+        "tall_seagrass",
+        "torchflower_crop",
+        "tripwire_hook",
+        "tube_coral",
+        "tube_coral_block",
+        "tube_coral_fan",
+        "tuff_bricks",
+        "twisting_vines",
+        "warped_fungus",
+        "wheat",
+        "white_tulip",
+        "wither_rose",
+        "zombie_head",
+    ];
+    if COMMON_PLANTS_AND_REDSTONE.contains(&short) {
+        return Some(plain(short));
+    }
     for w in t
         .wood
         .iter()
@@ -250,6 +795,13 @@ pub fn to_bedrock(java: &str) -> Option<Bedrock> {
         "red",
         "black",
     ];
+    for color in colors {
+        for family in ["bed", "banner", "shulker_box"] {
+            if short == format!("{color}_{family}") || short == format!("{color}_wall_banner") {
+                return Some(plain(short));
+            }
+        }
+    }
     if let Some(color) = colors.iter().find(|c| short == format!("{c}_wool")) {
         return Some(Bedrock {
             name: format!("minecraft:{color}_wool"),
@@ -554,6 +1106,88 @@ mod tests {
     }
 
     #[test]
+    fn wall_connections_translate() {
+        let wall = to_bedrock(
+            "minecraft:cobblestone_wall[north=low,east=tall,south=none,west=none,up=true]",
+        )
+        .unwrap();
+        assert!(wall.states.contains(&(
+            "wall_connection_type_north".into(),
+            State::Str("short".into())
+        )));
+        assert!(wall.states.contains(&(
+            "wall_connection_type_east".into(),
+            State::Str("tall".into())
+        )));
+        assert!(wall
+            .states
+            .contains(&("wall_post_bit".into(), State::Byte(1))));
+    }
+
+    #[test]
+    fn fence_gate_states_translate() {
+        let gate =
+            to_bedrock("minecraft:oak_fence_gate[facing=west,open=true,in_wall=true]").unwrap();
+        assert!(gate.states.contains(&("direction".into(), State::Int(1))));
+        assert!(gate.states.contains(&("open_bit".into(), State::Byte(1))));
+        assert!(gate
+            .states
+            .contains(&("in_wall_bit".into(), State::Byte(1))));
+    }
+
+    #[test]
+    fn water_depth_translates() {
+        assert!(to_bedrock("minecraft:water[level=7]")
+            .unwrap()
+            .states
+            .contains(&("liquid_depth".into(), State::Int(7))));
+    }
+
+    #[test]
+    fn chest_facing_translates() {
+        assert!(to_bedrock("minecraft:chest[facing=east]")
+            .unwrap()
+            .states
+            .contains(&("facing_direction".into(), State::Int(5))));
+    }
+
+    #[test]
+    fn colored_wool_uses_split_ids() {
+        assert_eq!(
+            to_bedrock("minecraft:light_blue_wool").unwrap().name,
+            "minecraft:light_blue_wool"
+        );
+    }
+
+    #[test]
+    fn copper_stairs_translate() {
+        let stairs =
+            to_bedrock("minecraft:oxidized_cut_copper_stairs[facing=north,half=top]").unwrap();
+        assert!(stairs
+            .states
+            .contains(&("weirdo_direction".into(), State::Int(3))));
+        assert!(stairs
+            .states
+            .contains(&("upside_down_bit".into(), State::Byte(1))));
+    }
+
+    #[test]
+    fn redstone_wire_signal_translates() {
+        assert!(to_bedrock("minecraft:redstone_wire[power=11]")
+            .unwrap()
+            .states
+            .contains(&("redstone_signal".into(), State::Int(11))));
+    }
+
+    #[test]
+    fn piston_facing_translates() {
+        assert!(to_bedrock("minecraft:piston[facing=west]")
+            .unwrap()
+            .states
+            .contains(&("facing_direction".into(), State::Int(4))));
+    }
+
+    #[test]
     fn bedrock_coverage_threshold() {
         let blocks = &cantera_core::registry::BlockRegistry::bundled().blocks;
         let eligible: Vec<_> = blocks
@@ -586,8 +1220,8 @@ mod tests {
             eligible.len()
         );
         assert!(
-            pct >= 25.0,
-            "Bedrock mapping coverage {pct:.1}% is below 25%"
+            pct >= 70.0,
+            "Bedrock mapping coverage {pct:.1}% is below 70%"
         );
     }
 
