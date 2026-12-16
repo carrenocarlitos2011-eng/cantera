@@ -67,15 +67,15 @@ Fecha: 2026-12-16. Cliente: `26.2.jar`; benches y prueba en perfil release.
 
 El bench reporta el primer render por separado porque incluye construir el mallado. Los frames calientes reutilizan la escena y miden la preparación/render offscreen, incluido el ordenamiento de los quads translúcidos. En ambos casos se comparan exactamente las mismas dimensiones, cámara, resolución y backend GPU. El coste del océano queda documentado como referencia reproducible; el frame GUI real sigue pendiente.
 
-### Optimizaci?n de oc?ano (en curso)
+### Optimización de océano (en curso)
 
-Medici?n local GPU offscreen, 256?256?32, 640?360. La l?nea base reproducida fue 21.523 s de primer render y 37.399 ms de frame caliente frente a 2.288 s y 0.946 ms en piedra. Tras descartar celdas interiores, cachear la clasificaci?n y reutilizar la geometr?a y los buffers ordenados, una corrida dio 0.280 s y 4.703 ms frente a 0.178 s y 0.910 ms: **1.58? y 5.17?**, respectivamente. Estos valores a?n no cumplen el objetivo y no son la mediana de tres corridas.
+Medición local GPU offscreen, 256×256×32, 640×360. La línea base reproducida fue 21.523 s de primer render y 37.399 ms de frame caliente frente a 2.288 s y 0.946 ms en piedra. Tras descartar celdas interiores, cachear la clasificación y reutilizar la geometría y los buffers ordenados, una corrida dio 0.280 s y 4.703 ms frente a 0.178 s y 0.910 ms: **1.58× y 5.17×**, respectivamente. Estos valores aún no cumplen el objetivo y no son la mediana de tres corridas.
 
-El perfil de otra corrida midi?, para el oc?ano, 63.95 ms de mallado, 12.80 ms de preparaci?n de geometr?a, 6.30 ms de construcci?n de buffers opacos y 30.55 ms de ordenaci?n/subida transl?cida; el resto de la primera llamada GPU incluy? inicializaci?n y dibujo. En caliente, el mallado fue 0.015 ms, preparaci?n 0.95?1.34 ms, ordenaci?n/subida 0.002?0.005 ms y la llamada GPU completa 3.0?3.7 ms. Las caras internas se descartan: los 163.840 quads son superficie, fondo y laterales; a?n falta reducir el coste de procesar y dibujar esa geometr?a sin cambiar la composici?n.
+El perfil de otra corrida midió, para el océano, 63.95 ms de mallado, 12.80 ms de preparación de geometría, 6.30 ms de construcción de buffers opacos y 30.55 ms de ordenación/subida translúcida; el resto de la primera llamada GPU incluyó inicialización y dibujo. En caliente, el mallado fue 0.015 ms, preparación 0.95–1.34 ms, ordenación/subida 0.002–0.005 ms y la llamada GPU completa 3.0–3.7 ms. Las caras internas se descartan: los 163.840 quads son superficie, fondo y laterales; aún falta reducir el coste de procesar y dibujar esa geometría sin cambiar la composición.
 
-Tres corridas finales sin perfilado: oc?ano primer render 280.278, 291.547 y 272.832 ms (mediana 280.278 ms), frames calientes 4.703, 4.242 y 4.325 ms (mediana 4.325 ms). Piedra: primer render 177.712, 158.527 y 157.668 ms (mediana 158.527 ms), frames calientes 0.910, 0.987 y 0.879 ms (mediana 0.910 ms). Cocientes entre medianas: **1.77? primer render y 4.75? frame**, fuera del objetivo.
+Tres corridas finales sin perfilado: océano primer render 280.278, 291.547 y 272.832 ms (mediana 280.278 ms), frames calientes 4.703, 4.242 y 4.325 ms (mediana 4.325 ms). Piedra: primer render 177.712, 158.527 y 157.668 ms (mediana 158.527 ms), frames calientes 0.910, 0.987 y 0.879 ms (mediana 0.910 ms). Cocientes entre medianas: **1.77× primer render y 4.75× frame**, fuera del objetivo.
 
-`big_world` release, tres corridas: 1.86, 1.83 y 1.87 s (mediana 1.86 s); 81.6 MB en las tres, dentro de los l?mites.
+`big_world` release, tres corridas: 1.86, 1.83 y 1.87 s (mediana 1.86 s); 81.6 MB en las tres, dentro de los límites.
 
 ### Segunda optimización del océano (16-12-2026)
 
@@ -103,3 +103,23 @@ Los cocientes agua/piedra entre medianas son 0,065× en primer render y **1,37×
 Pico observado del proceso de piedra: aproximadamente 866 MB de working set. Perfil adicional, fuera de las tres muestras: `mesh=28,330 s`, `geometry=41 µs`, `gpu_or_cpu=181 ms`; en llamadas calientes, mesh y geometría quedan en pocos microsegundos y GPU tarda ~0,9–1,8 ms. La demora se concentra en el recorrido/construcción del mesh durante `scene.update` (incluida la preparación de texturas/atlas); el perfil no desglosa cada asignación de memoria por separado. La geometría ya fusionada acaba en 192 quads y no explica los 28 s de GPU. No se corrigió en este encargo de medición.
 
 `big_world` release, `-j 2`, tres corridas: 1,86 / 1,85 / 1,86 s; mediana **1,86 s**. Memoria medida: **81,6 MB** en las tres; 43.710.529 bloques. Cumple ≤ 1,96 s y ≤ 86 MB.
+
+
+### Optimización de mallado y atlas texturizados (2026-12-16)
+
+Se midió en release, sin red, con `-j 1`, `local/26.2.jar`, resolución 640×360 y procesos independientes por material. Los resultados pueden variar por la carga concurrente de esta máquina. La medición previa de piedra texturizada a 128 fue 28,265 s de mediana para el primer render; en esta sesión, antes de las correcciones, una corrida dio 38,908 s, de los cuales 38,222 s correspondieron al mallado.
+
+El caché de modelos usaba la semilla completa y horneaba repetidamente las cuatro variantes periódicas de piedra. Ahora normaliza la semilla al período común de las elecciones, conservando pesos y multipartes; el recorrido de caras reutiliza los modelos de oclusión por sección. La mediana posterior del primer render de piedra texturizada a 128 fue **496,161 ms** (513,302 / 496,161 / 473,836 ms); su mediana de mallado fue **326,378 ms** (326,378 / 329,019 / 304,829 ms). La piedra sin cliente dio 360,124 / 334,442 / 387,689 ms, mediana **360,124 ms**, para el primer render; el bench ejecuta agua antes de piedra dentro de cada uno de esos procesos, por lo que esta referencia no es un proceso exclusivo para piedra. Agua texturizada a 128 dio 1,152 / 1,714 / 3,931 s, mediana **1,714 s**.
+
+El mallado aislado de piedra sin cliente en esas mismas corridas fue 15,255 / 14,479 / 13,184 ms (mediana 14,479 ms); por tanto, aunque el primer render total queda dentro de 2×, el mallado texturizado aislado sigue siendo mucho más lento.
+
+El OOM se reprodujo mientras se subían atlas de 4 y 16 MiB por grupo de quads translúcidos; ocurrió al crear la textura del grupo 390. Se reutilizan ahora los atlas con contenido idéntico y se agrupan los quads consecutivos compatibles, sin alterar su orden de transparencia. Antes, agua a 256 caía a CPU por OOM; después, ambos materiales completaron en GPU:
+
+| Material, 256×256×32 | Primer render, 3 procesos | Mediana primer render | Medianas de frame caliente | Mediana caliente |
+|---|---|---:|---|---:|
+| Agua | 2,463 / 1,912 / 1,706 s | 1,912 s | 1,568 / 1,238 / 1,316 ms | 1,316 ms |
+| Piedra | 1,670 / 1,584 / 1,587 s | 1,587 s | 1,033 / 0,950 / 1,017 ms | 1,017 ms |
+
+La relación de medianas calientes agua/piedra fue **1,29×**. `big_world` pasó: construcción aproximada 1,76 / 1,76 / 1,70 s, mediana **1,76 s**, y **81,6 MiB** en cada corrida. El tiempo total de la prueba también incluye exportación y lectura.
+
+Las pruebas nuevas comprueban el número de horneados para variantes independientes y ponderadas, la reutilización de oclusión por sección, la agrupación de atlas iguales y píxeles CPU con atlas sintéticos antes y después de compartirlos.

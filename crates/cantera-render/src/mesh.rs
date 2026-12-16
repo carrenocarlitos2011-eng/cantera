@@ -9,6 +9,9 @@ use cantera_world::{BlockId, SectionKind, World};
 use glam::IVec3;
 use rustc_hash::FxHashMap;
 
+#[cfg(test)]
+static OCCLUSION_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A flat rectangle of one block face. `size` is 0 along the face's normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
@@ -197,7 +200,7 @@ pub struct Mesh {
     pub lod: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextureAtlas {
     pub side: u32,
     pub rgba: Vec<u8>,
@@ -392,6 +395,18 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
             })
             .clone()
     };
+    let occlusion_models = std::cell::RefCell::new(FxHashMap::default());
+    let occlusion_model = |cache: &cantera_core::model::BakedCache, b: BlockId| {
+        occlusion_models
+            .borrow_mut()
+            .entry(b)
+            .or_insert_with(|| {
+                #[cfg(test)]
+                OCCLUSION_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                cache.get(&b.name(), 0)
+            })
+            .clone()
+    };
     let mut fluid_types = FxHashMap::default();
     let mut fluid_only = FxHashMap::default();
     for &id in &grid.cells {
@@ -467,7 +482,7 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                     };
                     let ln = look_of(next);
                     let next_cube = if let Some(cache) = baked {
-                        !ln.invisible && cache.get(&next.name(), 0).occludes[face ^ 1]
+                        !ln.invisible && occlusion_model(cache, next).occludes[face ^ 1]
                     } else {
                         is_cube_cached(&mut shapes, next)
                     };
@@ -1048,6 +1063,56 @@ mod tests {
         let mut world = World::new();
         cube(&mut world, IVec3::ZERO, IVec3::new(7, 1, 7), "water");
         (dir, world)
+    }
+
+    #[test]
+    fn full_cube_occlusion_reuses_models_within_a_section() {
+        use std::io::Write;
+        const CHILD: &str = "CANTERA_OCCLUSION_CACHE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "mesh::tests::full_cube_occlusion_reuses_models_within_a_section",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut zip =
+            zip::ZipWriter::new(std::fs::File::create(dir.path().join("client.jar")).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, contents) in [
+            ("version.json", r#"{"id":"1.21.11","world_version":4671}"#),
+            (
+                "assets/minecraft/blockstates/stone.json",
+                r#"{"variants":{"":{"model":"block/stone"}}}"#,
+            ),
+            (
+                "assets/minecraft/models/block/stone.json",
+                r##"{"textures":{"all":"block/stone"},"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"east":{"texture":"#all","cullface":"east"},"west":{"texture":"#all","cullface":"west"},"up":{"texture":"#all","cullface":"up"},"down":{"texture":"#all","cullface":"down"},"south":{"texture":"#all","cullface":"south"},"north":{"texture":"#all","cullface":"north"}}}]}"##,
+            ),
+        ] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let catalog = cantera_core::catalog::BlockCatalog::from_client(
+            &[dir.path().join("client.jar")],
+            &[],
+            &cantera_core::NoReport,
+        )
+        .unwrap();
+        cantera_core::catalog::install(catalog);
+        let mut world = World::new();
+        cube(&mut world, IVec3::ZERO, IVec3::splat(15), "stone");
+        OCCLUSION_LOOKUPS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mesh = mesh_section(&world, IVec3::ZERO, 0);
+        assert_eq!(mesh.opaque.len(), 6);
+        assert!(OCCLUSION_LOOKUPS.load(std::sync::atomic::Ordering::Relaxed) <= 1);
     }
 
     #[test]
