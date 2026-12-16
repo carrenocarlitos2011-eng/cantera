@@ -355,7 +355,7 @@ una madera nueva de un `.jar` futuro funciona sola.
 - Mallar un bloque de entidad sin NBT no debe costar más que un bloque
   horneado normal: el `EntityData` vacío se cachea.
 
-- [ ] **Paso 1: escribir las pruebas que fallan.**
+- [x] **Paso 1: escribir las pruebas que fallan.**
   - GUI, en `test_support.rs`:
     - `section_with_sign_meshes_text_quad`
     - `atlas_accepts_entity_and_dynamic_textures`
@@ -365,13 +365,13 @@ una madera nueva de un `.jar` futuro funciona sola.
     `raster`.
   - Bench `signs_heavy` con 10 000 carteles de texto distinto: ≤ +15 %
     frente a piedra.
-- [ ] **Paso 2:** implementar y medir:
+- [x] **Paso 2:** implementar y medir:
   - frame GUI con DamagedHelmet
   - `big_world`
   - latencia de recarga
 
   Todo debe quedar dentro de los límites.
-- [ ] **Paso 3:** fmt, clippy y test en verde. Commit
+- [x] **Paso 3:** fmt, clippy y test en verde. Commit
   `feat(gui,render): draw block entities with dynamic textures`.
 
 ### Tarea 7: cobertura con `.jar` real y mediciones: **luna**

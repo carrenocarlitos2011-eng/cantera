@@ -30,3 +30,7 @@ harness = false
 [[bench]]
 name = "blocks_showcase"
 harness = false
+
+[[bench]]
+name = "signs_heavy"
+harness = false

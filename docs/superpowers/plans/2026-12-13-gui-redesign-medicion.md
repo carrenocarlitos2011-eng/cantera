@@ -32,7 +32,11 @@ pendiente.
 
 ## Medición del sub-plan 2 (Tarea 6)
 
-| Medición | Estado |
-|---|---|
+Fecha: 2026-12-16.
+
+| Medición | Resultado | Estado |
+|---|---:|---|
+| `big_world` (3 corridas release, mediana) | 1.89 s; 81.6 MB; 43,710,529 bloques | Dentro del límite (≤ 1.96 s y ≤ 86 MB) |
+| `signs_heavy` (3 muestras release, mediana) | carteles 6.976 ms; piedra 7.212 ms; 96.7 % del tiempo de piedra | Dentro del límite (≤ 115 %) |
 | Frame GUI con `DamagedHelmet.glb` | Pendiente: falta el archivo `.glb`. |
 | Latencia de recarga | Pendiente: falta `CANTERA_TEST_PYTHON`. |
