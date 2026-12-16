@@ -17,6 +17,7 @@ pub mod state;
 #[cfg(test)]
 mod test_support;
 pub mod theme;
+pub mod thumbs;
 pub mod tools;
 pub mod ui_kit;
 pub mod view;

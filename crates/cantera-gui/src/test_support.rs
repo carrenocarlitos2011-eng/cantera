@@ -108,3 +108,67 @@ pub fn fake_jar(dir: &Path) -> PathBuf {
     std::fs::write(&path, zip.finish().unwrap().into_inner()).unwrap();
     path
 }
+
+#[test]
+fn replace_picker_lists_client_blocks() {
+    let catalog = cantera_core::catalog::BlockCatalog::bundled();
+    assert!(!crate::state::picker_blocks(&catalog, "stone", None).is_empty());
+}
+
+#[test]
+fn family_tab_filters() {
+    let catalog = cantera_core::catalog::BlockCatalog::bundled();
+    assert!(
+        crate::state::picker_blocks(&catalog, "", Some(cantera_core::catalog::Family::Wood))
+            .iter()
+            .all(|b| cantera_core::catalog::family(&b.info.id)
+                == cantera_core::catalog::Family::Wood)
+    );
+}
+
+#[test]
+fn property_editor_offers_valid_values() {
+    let catalog = cantera_core::catalog::BlockCatalog::bundled();
+    let editor = crate::state::BlockEditor::new(&catalog, "minecraft:oak_stairs").unwrap();
+    assert!(editor
+        .values(&catalog, "facing")
+        .unwrap()
+        .contains(&"north".to_string()));
+}
+
+#[test]
+fn invalid_state_not_applied() {
+    let catalog = cantera_core::catalog::BlockCatalog::bundled();
+    let mut editor = crate::state::BlockEditor::new(&catalog, "minecraft:oak_stairs").unwrap();
+    editor.properties.insert("facing".into(), "up".into());
+    assert!(editor.validated_state(&catalog).is_err());
+}
+
+#[test]
+fn thumbs_budget_8_per_frame() {
+    let mut thumbs = crate::thumbs::Thumbs::default();
+    thumbs.begin_frame();
+    assert_eq!(
+        (0..20)
+            .filter(|i| thumbs.request_for_test(&format!("test:{i}")))
+            .count(),
+        8
+    );
+}
+
+#[test]
+fn thumb_fallback_on_broken_model() {
+    let image = crate::thumbs::render_thumbnail("minecraft:not_a_real_block");
+    assert!(image.pixels().iter().any(|p| p.a() != 0));
+}
+
+#[test]
+fn replace_uses_full_state() {
+    let catalog = cantera_core::catalog::BlockCatalog::bundled();
+    let mut editor = crate::state::BlockEditor::new(&catalog, "minecraft:oak_stairs").unwrap();
+    editor.properties.insert("facing".into(), "north".into());
+    assert!(editor
+        .validated_state(&catalog)
+        .unwrap()
+        .contains("facing=north"));
+}

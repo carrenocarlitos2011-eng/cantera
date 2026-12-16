@@ -544,6 +544,62 @@ pub fn materials_text(counts: &[(String, u64)]) -> String {
         .collect()
 }
 
+/// Search the active catalog for the replacement picker.
+pub fn picker_blocks<'a>(
+    catalog: &'a cantera_core::catalog::BlockCatalog,
+    query: &str,
+    family: Option<cantera_core::catalog::Family>,
+) -> Vec<&'a cantera_core::catalog::CatalogBlock> {
+    cantera_core::catalog::search(catalog, query, family, usize::MAX)
+}
+
+pub struct BlockEditor {
+    pub id: String,
+    pub properties: std::collections::BTreeMap<String, String>,
+}
+impl BlockEditor {
+    pub fn new(catalog: &cantera_core::catalog::BlockCatalog, id: &str) -> Option<Self> {
+        let info = &catalog.get(id)?.info;
+        Some(Self {
+            id: info.id.clone(),
+            properties: info
+                .properties
+                .iter()
+                .filter_map(|(k, v)| v.first().map(|x| (k.clone(), x.clone())))
+                .collect(),
+        })
+    }
+    pub fn values<'a>(
+        &self,
+        catalog: &'a cantera_core::catalog::BlockCatalog,
+        key: &str,
+    ) -> Option<&'a Vec<String>> {
+        catalog.get(&self.id)?.info.properties.get(key)
+    }
+    pub fn validated_state(
+        &self,
+        catalog: &cantera_core::catalog::BlockCatalog,
+    ) -> Result<String, String> {
+        let info = &catalog
+            .get(&self.id)
+            .ok_or_else(|| "Unknown block".to_string())?
+            .info;
+        for (key, value) in &self.properties {
+            let values = info
+                .properties
+                .get(key)
+                .ok_or_else(|| format!("Unknown property: {key}"))?;
+            if !values.contains(value) {
+                return Err(format!(
+                    "{key}={value} is invalid; valid values: {}",
+                    values.join(", ")
+                ));
+            }
+        }
+        Ok(cantera_core::blockstate::join(&self.id, &self.properties))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -205,6 +205,9 @@ pub struct CanteraApp {
     active_query: String,
     replace_from: Option<String>,
     replace_query: String,
+    replace_family: Option<cantera_core::catalog::Family>,
+    replace_editor: Option<crate::state::BlockEditor>,
+    thumbs: crate::thumbs::Thumbs,
     materials_query: String,
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
@@ -396,6 +399,9 @@ impl CanteraApp {
             active_query: String::new(),
             replace_from: None,
             replace_query: String::new(),
+            replace_family: None,
+            replace_editor: None,
+            thumbs: crate::thumbs::Thumbs::default(),
             materials_query: String::new(),
             jars: settings.jars.clone(),
             packs: settings.packs.clone(),
@@ -2567,6 +2573,7 @@ impl CanteraApp {
                         if ui.button("Replace…").clicked() {
                             self.replace_from = Some(id.clone());
                             self.replace_query.clear();
+                            self.replace_editor = None;
                         }
                         let converted = !self.project.path.as_deref().is_some_and(is_schematic);
                         if ui
@@ -2690,27 +2697,91 @@ impl CanteraApp {
         let Some(from) = self.replace_from.clone() else {
             return;
         };
-        let Some(table) = self.project.table.clone() else {
-            return;
-        };
+        let catalog = cantera_core::catalog::active();
         let mut open = true;
         let mut chosen = None;
+        let mut error = None;
+        self.thumbs.begin_frame();
         egui::Window::new(format!("Replace {}", short_id(&from)))
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.label("Replace with:");
-                ui.text_edit_singleline(&mut self.replace_query)
-                    .request_focus();
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .show(ui, |ui| {
-                        for id in search_blocks(&table, &self.replace_query) {
-                            if ui.selectable_label(false, short_id(id)).clicked() {
-                                chosen = Some(id.to_string());
-                            }
+                ui.text_edit_singleline(&mut self.replace_query);
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.replace_family, None, "All");
+                    for family in [
+                        cantera_core::catalog::Family::Stone,
+                        cantera_core::catalog::Family::Wood,
+                        cantera_core::catalog::Family::Plants,
+                        cantera_core::catalog::Family::Redstone,
+                        cantera_core::catalog::Family::Decoration,
+                        cantera_core::catalog::Family::Entities,
+                        cantera_core::catalog::Family::Fluids,
+                        cantera_core::catalog::Family::Colored,
+                        cantera_core::catalog::Family::Other,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.replace_family,
+                            Some(family),
+                            format!("{family:?}"),
+                        );
+                    }
+                });
+                let blocks =
+                    crate::state::picker_blocks(&catalog, &self.replace_query, self.replace_family);
+                let columns = ((ui.available_width() / 42.0) as usize).max(1);
+                let rows = blocks.len().div_ceil(columns);
+                egui::ScrollArea::vertical().max_height(300.0).show_rows(
+                    ui,
+                    42.0,
+                    rows,
+                    |ui, range| {
+                        for row in range {
+                            ui.horizontal(|ui| {
+                                for block in blocks.iter().skip(row * columns).take(columns) {
+                                    let id = &block.info.id;
+                                    let response = if let Some(texture) = self.thumbs.get(ctx, id) {
+                                        ui.add(egui::Button::image(egui::Image::new((
+                                            texture.id(),
+                                            egui::vec2(32.0, 32.0),
+                                        ))))
+                                    } else {
+                                        ui.add_sized([36.0, 36.0], egui::Button::new("?"))
+                                    };
+                                    if response.on_hover_text(short_id(id)).clicked() {
+                                        self.replace_editor =
+                                            crate::state::BlockEditor::new(&catalog, id);
+                                    }
+                                }
+                            });
                         }
-                    });
+                    },
+                );
+                if let Some(editor) = &mut self.replace_editor {
+                    ui.label(short_id(&editor.id));
+                    if let Some(info) = catalog.get(&editor.id) {
+                        for (key, value) in &mut editor.properties {
+                            egui::ComboBox::from_id_salt(key)
+                                .selected_text(value.as_str())
+                                .show_ui(ui, |ui| {
+                                    for option in &info.info.properties[key] {
+                                        ui.selectable_value(value, option.clone(), option);
+                                    }
+                                });
+                            ui.label(key);
+                        }
+                    }
+                    if ui.button("Apply").clicked() {
+                        match editor.validated_state(&catalog) {
+                            Ok(state) => chosen = Some(state),
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                }
+                if let Some(error) = &error {
+                    ui.colored_label(egui::Color32::RED, error);
+                }
             });
         if let Some(to) = chosen {
             let cells = self.project.replace(&from, &to);
