@@ -292,14 +292,32 @@ fn draw(
             }
             let o = i * 4;
             if blend {
-                let al = u32::from(rgba[3]);
-                for k in 0..3 {
-                    let d = u32::from(color[o + k]);
-                    color[o + k] = ((u32::from(rgba[k]) * al + d * (255 - al) + 127) / 255) as u8;
+                let src_alpha = u32::from(rgba[3]);
+                let dst_alpha = u32::from(color[o + 3]);
+                if dst_alpha == 255 {
+                    for k in 0..3 {
+                        let dst = u32::from(color[o + k]);
+                        color[o + k] = ((u32::from(rgba[k]) * src_alpha
+                            + dst * (255 - src_alpha)
+                            + 127)
+                            / 255) as u8;
+                    }
+                } else if src_alpha > 0 {
+                    let src_weight = src_alpha * 255;
+                    let dst_weight = dst_alpha * (255 - src_alpha);
+                    let total = src_weight + dst_weight;
+                    for k in 0..3 {
+                        let src = u32::from(rgba[k]);
+                        let dst = u32::from(color[o + k]);
+                        color[o + k] =
+                            ((src * src_weight + dst * dst_weight + total / 2) / total) as u8;
+                    }
+                    color[o + 3] = ((total + 127) / 255) as u8;
                 }
             } else {
                 depth[i] = z;
                 color[o..o + 3].copy_from_slice(&rgba[..3]);
+                color[o + 3] = 255;
             }
         }
     }
@@ -367,7 +385,6 @@ pub fn render_cpu(
         height: h as u32,
         rgba: color,
     };
-    // Opaque background pixels stay as given; alpha comes from the fill.
     if ssaa > 1 {
         big = big.downsample(ssaa);
     }

@@ -40,6 +40,18 @@ fn close(a: [u8; 4], b: [u8; 3], tol: i32) -> bool {
 }
 
 #[test]
+fn transparent_background_keeps_rendered_pixels() {
+    let mut options = cpu(View::Top);
+    options.background = [0; 4];
+    for (block, alpha) in [("stone", 255..=255), ("glass", 1..=254)] {
+        let mut world = world_of(&[(IVec3::ZERO, IVec3::ZERO, block)]);
+        let image = cantera_render::render(&mut world, &options).unwrap().image;
+        assert_eq!(image.pixel(0, 0), [0; 4]);
+        assert!(alpha.contains(&image.pixel(image.width / 2, image.height / 2)[3]));
+    }
+}
+
+#[test]
 fn top_view_of_a_cube_is_its_top_color_with_background_around() {
     let mut w = world_of(&[(IVec3::ZERO, IVec3::splat(9), "stone")]);
     let r = render(&mut w, &cpu(View::Top)).unwrap();
