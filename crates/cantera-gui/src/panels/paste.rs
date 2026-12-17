@@ -2,7 +2,9 @@
 //! the user clicks or scattered over a region, turned and mirrored.
 
 use crate::world_ops::op_edit;
-use cantera_world::{EditedWorld, IBox, IVec3, Orient, PasteMode, Result, Template, WorldEdit};
+use cantera_world::{
+    EditedWorld, IBox, IVec3, Orient, PasteMode, Result, Template, World, WorldEdit,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +81,13 @@ impl Default for PasteDialog {
 }
 
 impl PasteDialog {
+    pub fn rotate_stamp(&mut self) {
+        if let Some(p) = self.params() {
+            self.rotate =
+                RotatePick::Fixed(u16::from((stamp_orientation(&p).quarter_turns + 1) % 4) * 90);
+        }
+    }
+
     pub fn params(&self) -> Option<PasteParams> {
         let (_, t) = self.template.as_ref()?;
         Some(PasteParams {
@@ -131,8 +140,50 @@ fn orient(p: &PasteParams, rng: &mut Rng, mirror_rng: &mut Rng, index: usize) ->
 
 /// One copy with the template's anchor at `at`.
 pub fn paste_edit(world: &EditedWorld, at: IVec3, p: &PasteParams) -> Result<WorldEdit> {
-    let o = orient(p, &mut Rng(p.seed), &mut Rng(p.seed ^ 0xA5A5_5A5A), 0);
+    let o = stamp_orientation(p);
     Ok(op_edit(world, |w| Ok(w.paste(&p.template, at, o, p.mode)))?.0)
+}
+
+fn stamp_orientation(p: &PasteParams) -> Orient {
+    orient(p, &mut Rng(p.seed), &mut Rng(p.seed ^ 0xA5A5_5A5A), 0)
+}
+
+pub struct PastePreview {
+    at: IVec3,
+    template: Arc<Template>,
+    orient: Orient,
+    mode: PasteMode,
+}
+
+impl PartialEq for PastePreview {
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at
+            && Arc::ptr_eq(&self.template, &other.template)
+            && self.orient == other.orient
+            && self.mode == other.mode
+    }
+}
+
+impl PastePreview {
+    pub fn new(at: IVec3, dialog: &PasteDialog) -> Option<Self> {
+        let p = dialog.params()?;
+        Some(Self {
+            at,
+            orient: stamp_orientation(&p),
+            template: p.template,
+            mode: p.mode,
+        })
+    }
+
+    pub fn blocks(&self, world: &EditedWorld) -> Vec<(IVec3, cantera_world::BlockId)> {
+        let mut preview = World::new();
+        preview.paste(&self.template, self.at, self.orient, PasteMode::IgnoreAir);
+        let mut cells = crate::view::render::ghost_blocks(&preview);
+        if self.mode == PasteMode::OnlyAir {
+            cells.retain(|(pos, _)| world.get(*pos).is_air());
+        }
+        cells
+    }
 }
 
 /// Up to `count` copies on the ground of `region`, at least `min_dist`

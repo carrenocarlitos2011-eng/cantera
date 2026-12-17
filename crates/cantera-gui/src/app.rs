@@ -55,7 +55,6 @@ use cantera_core::model::BakedModel;
 use cantera_core::{
     python::find_python, version, BlockFaces, BlockTable, ModelParams, SizeSpec, Stage,
 };
-use cantera_world::IVec2;
 use cantera_world::{BlockId, EditedWorld, IBox, World, WorldEdit};
 use eframe::egui::{self};
 use eframe::egui_wgpu;
@@ -208,6 +207,8 @@ pub struct CanteraApp {
     pub(crate) selection: Option<Selection>,
     /// The first corner is set; the next Select click sets the second.
     pub(crate) selecting: bool,
+    pub(crate) transform_selection: bool,
+    pub(crate) viewport_edit: crate::ui::overlays::ViewportEdit,
     pub(crate) active: Option<String>,
     pub(crate) catalog: CatalogState,
     pub(crate) favorite_blocks: Vec<String>,
@@ -496,6 +497,8 @@ impl CanteraApp {
             tool_options: ToolOptions::default(),
             selection: None,
             selecting: false,
+            transform_selection: false,
+            viewport_edit: Default::default(),
             active: None,
             catalog: CatalogState::default(),
             favorite_blocks: settings.favorite_blocks.clone(),
@@ -956,6 +959,9 @@ impl CanteraApp {
                         }
                     }
                     Ok(Output::PictureCopied) => self.finish_photo_copy(Ok(())),
+                    Ok(Output::RoadPreview(mesh)) => {
+                        self.viewport_edit.complete_road_preview(gen, mesh);
+                    }
                     Ok(Output::Terrain { edit, revision }) => {
                         self.shaping = false;
                         if gen == self.road_gen {
@@ -2218,15 +2224,23 @@ impl CanteraApp {
         self.road_error = None;
         self.road_gen = self.worker.submit(Job::Road {
             world,
-            points: self
-                .path_points
-                .iter()
-                .map(|p| IVec2::new(p.x, p.z))
-                .collect(),
+            points: self.path_points.clone(),
             params: self.road.clone(),
             revision: self.project.revision,
         });
         self.shaping = true;
+    }
+
+    pub(crate) fn road_node(&self, mut cell: IVec3) -> IVec3 {
+        if let Some(world) = &self.project.world {
+            if let Some(y) = world
+                .bounds()
+                .and_then(|b| crate::panels::road::ground_y(world, b, cell))
+            {
+                cell.y = y;
+            }
+        }
+        cell
     }
 
     pub(crate) fn start_paste(&mut self, target: PasteTarget) {
@@ -2312,7 +2326,7 @@ impl CanteraApp {
             return;
         }
         if self.tool == Tool::Path {
-            self.path_points.push(hit.cell);
+            self.path_points.push(self.road_node(hit.cell));
             self.road_error = None;
             return;
         }
@@ -2466,6 +2480,13 @@ impl CanteraApp {
         }
         if ctx.input(|i| i.key_pressed(egui::Key::T)) {
             self.camera_rig.turntable = !self.camera_rig.turntable;
+        }
+        if self.viewport_edit.entity_popover
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.entity_dialog = None;
+            self.viewport_edit.entity_popover = false;
+            return;
         }
         if self.tool == Tool::Path && !self.path_points.is_empty() {
             if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {

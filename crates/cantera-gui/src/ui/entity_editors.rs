@@ -5,6 +5,19 @@ use crate::theme::Palette;
 use crate::ui::block_field::{block_field, BlockFieldCtx};
 use eframe::egui::{self, Color32, Rect, Sense};
 
+pub fn contextual_kind(block: cantera_world::BlockId) -> Option<crate::panels::entity::EntityKind> {
+    use crate::panels::entity::{compatible_block, EntityKind};
+
+    [
+        EntityKind::Sign,
+        EntityKind::Chest,
+        EntityKind::Barrel,
+        EntityKind::Banner,
+    ]
+    .into_iter()
+    .find(|&kind| compatible_block(kind, block))
+}
+
 pub fn dye_rgb(dye: &str) -> Color32 {
     match dye {
         "white" => Color32::from_rgb(0xf0, 0xf0, 0xf0),

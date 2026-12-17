@@ -8,7 +8,7 @@ use super::mesher::{face_axes, quad_indices, BoxQuad, Quad, AO_CURVE, FACE_DIRS,
 use bytemuck::{Pod, Zeroable};
 use cantera_core::mesh::{Mesh, Texture};
 use cantera_core::model::BakedQuad;
-use cantera_world::IBox;
+use cantera_world::{BlockId, IBox, SectionKind, World};
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use glam::{IVec3, Mat4, Vec3};
@@ -436,7 +436,7 @@ struct Uniforms {
     bloom_enabled: u32,
     overlay_opacity: f32,
     ground_y: f32,
-    pad_cad0: f32,
+    ghost_time: f32,
     pad_cad1: f32,
     grid_eye_radius: [f32; 4],
     grid_color: [f32; 4],
@@ -511,6 +511,13 @@ pub struct CadBox {
     pub selection: bool,
 }
 
+pub struct CadGizmo {
+    pub from: Option<Vec3>,
+    pub center: Vec3,
+    pub radius: f32,
+    pub color: egui::Color32,
+}
+
 pub fn dimension_rulers(bounds: IBox) -> [[Vec3; 2]; 3] {
     let min = bounds.min.as_vec3();
     let max = bounds.max.as_vec3() + Vec3::ONE;
@@ -547,6 +554,7 @@ fn cad_vertices(
 
 fn cad_geometry(
     boxes: &[CadBox],
+    gizmos: &[CadGizmo],
     rulers: Option<IBox>,
     ruler_color: egui::Color32,
 ) -> (Vec<CadVertex>, Vec<CadVertex>, Vec<CadVertex>) {
@@ -575,6 +583,27 @@ fn cad_geometry(
                 corner_brackets(min, max).into_iter().flatten(),
                 [bright[0], bright[1], bright[2], 1.0],
             ));
+        }
+    }
+    for gizmo in gizmos {
+        let [r, g, b] = rgb(gizmo.color);
+        let color = [r, g, b, 1.0];
+        if let Some(start) = gizmo.from {
+            brackets.extend(cad_vertices([start, gizmo.center], color));
+        }
+        for axis in 0..3 {
+            for &a in &FACE_DIRS[axis * 2..axis * 2 + 2] {
+                let next = (axis + 1) % 3;
+                for &b in &FACE_DIRS[next * 2..next * 2 + 2] {
+                    brackets.extend(cad_vertices(
+                        [
+                            gizmo.center + a.as_vec3() * gizmo.radius,
+                            gizmo.center + b.as_vec3() * gizmo.radius,
+                        ],
+                        color,
+                    ));
+                }
+            }
         }
     }
     if let Some(bounds) = rulers {
@@ -756,6 +785,69 @@ impl BrushPreview {
     }
 }
 
+pub fn ghost_blocks(world: &World) -> Vec<(IVec3, BlockId)> {
+    let mut blocks = Vec::new();
+    let mut section = [BlockId::AIR; 4096];
+    for key in world.section_keys() {
+        match world.read_section(key, &mut section) {
+            SectionKind::Missing => continue,
+            SectionKind::Cells => {}
+            SectionKind::Uniform(block) => section.fill(block),
+        }
+        blocks.extend(
+            section
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| !block.is_air())
+                .map(|(i, &block)| (key * SIDE + super::mesher::local_of(i), block)),
+        );
+    }
+    blocks
+}
+
+/// Mesh the preview's exposed faces, including the actual geometry of stairs,
+/// slabs and other non-cube block states.
+pub fn ghost_vertices(blocks: Vec<(IVec3, BlockId)>) -> Arc<[OverlayVertex]> {
+    let catalog = cantera_core::catalog::active();
+    let mut models = HashMap::new();
+    let occupied: HashMap<_, _> = blocks.into_iter().filter(|(_, b)| !b.is_air()).collect();
+    for &block in occupied.values() {
+        models.entry(block).or_insert_with(|| {
+            let name = block.name();
+            catalog.baked().map_or_else(
+                || Arc::new(cantera_core::model::fallback(&name)),
+                |cache| cache.get(&name, 0),
+            )
+        });
+    }
+    let mut vertices = Vec::new();
+    for (&pos, block) in &occupied {
+        for quad in &models[block].quads {
+            if let Some(face) = quad.cull {
+                let side = face.index();
+                if let Some(neighbor) = occupied.get(&pos.saturating_add(FACE_DIRS[side])) {
+                    if models[neighbor].occludes[side ^ 1] {
+                        continue;
+                    }
+                }
+            }
+            let [a, b, c, _] = quad.pos.map(Vec3::from);
+            let indices = if (b - a).cross(c - a).dot(Vec3::from(quad.normal)) < 0.0 {
+                [0, 3, 2, 0, 2, 1]
+            } else {
+                [0, 1, 2, 0, 2, 3]
+            };
+            for i in indices {
+                vertices.push(OverlayVertex {
+                    pos: (pos.as_vec3() + Vec3::from(quad.pos[i])).into(),
+                    normal: quad.normal,
+                });
+            }
+        }
+    }
+    vertices.into()
+}
+
 pub fn screen_pos(rect: egui::Rect, view: Mat4, point: Vec3) -> Option<egui::Pos2> {
     let clip = view * point.extend(1.0);
     (clip.w > 0.0).then(|| {
@@ -876,7 +968,7 @@ struct Uniforms {
     bloom_enabled: u32,
     overlay_opacity: f32,
     ground_y: f32,
-    pad_cad0: f32,
+    ghost_time: f32,
     pad_cad1: f32,
     eye_radius: vec4<f32>,
     grid_color: vec4<f32>,
@@ -936,7 +1028,7 @@ struct Uniforms {
     bloom_enabled: u32,
     overlay_opacity: f32,
     ground_y: f32,
-    pad_cad0: f32,
+    ghost_time: f32,
     pad_cad1: f32,
     eye_radius: vec4<f32>,
     grid_color: vec4<f32>,
@@ -1098,7 +1190,7 @@ struct Uniforms {
     bloom_enabled: u32,
     overlay_opacity: f32,
     ground_y: f32,
-    pad_cad0: f32,
+    ghost_time: f32,
     pad_cad1: f32,
     eye_radius: vec4<f32>,
     grid_color: vec4<f32>,
@@ -1132,6 +1224,17 @@ fn fs(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let shade = 0.45 + 0.55 * abs(dot(normalize(in.normal), light));
     let c = vec3<f32>(1.0, 0.65, 0.28) * shade;
     return vec4<f32>(OUTPUT, 0.38);
+}
+
+@fragment
+fn fs_ghost(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if !front {
+        discard;
+    }
+    let light = normalize(vec3<f32>(0.4, 0.9, 0.3));
+    let shade = 0.62 + 0.38 * abs(dot(normalize(in.normal), light));
+    let c = vec3<f32>(0.36, 0.83, 1.0) * shade;
+    return vec4<f32>(OUTPUT, 0.50 + 0.035 * sin(u.ghost_time * 2.5));
 }
 "#;
 
@@ -1412,6 +1515,9 @@ pub struct SceneResources {
     brush_pipeline: wgpu::RenderPipeline,
     brush_mesh: Arc<[OverlayVertex]>,
     brush_buffer: Option<wgpu::Buffer>,
+    ghost_pipeline: wgpu::RenderPipeline,
+    ghost_mesh: Arc<[OverlayVertex]>,
+    preview_ghost: Option<wgpu::Buffer>,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
     atlas_layout: wgpu::BindGroupLayout,
@@ -1645,37 +1751,41 @@ impl SceneResources {
             label: Some("cantera brush"),
             source: wgpu::ShaderSource::Wgsl(BRUSH_SHADER.replace("OUTPUT", output).into()),
         });
-        let brush_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cantera brush"),
-            layout: Some(&cad_layout),
-            vertex: wgpu::VertexState {
-                module: &brush_shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<OverlayVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &brush_shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &overlay_targets,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let preview_pipeline = |label, fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&cad_layout),
+                vertex: wgpu::VertexState {
+                    module: &brush_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<OverlayVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &brush_shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &overlay_targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let brush_pipeline = preview_pipeline("cantera brush", "fs");
+        let ghost_pipeline = preview_pipeline("cantera preview ghost", "fs_ghost");
         let bloom_extract_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cantera bloom extract"),
             source: wgpu::ShaderSource::Wgsl(BLOOM_EXTRACT_SHADER.into()),
@@ -1856,6 +1966,9 @@ impl SceneResources {
             brush_pipeline,
             brush_mesh: Arc::default(),
             brush_buffer: None,
+            ghost_pipeline,
+            ghost_mesh: Arc::default(),
+            preview_ghost: None,
             uniforms,
             uniform_group,
             atlas_layout,
@@ -2175,7 +2288,8 @@ impl SceneResources {
     }
 
     fn upload_cad(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &SceneCallback) {
-        let (faces, edges, brackets) = cad_geometry(&frame.boxes, frame.rulers, frame.grid_color);
+        let (faces, edges, brackets) =
+            cad_geometry(&frame.boxes, &frame.gizmos, frame.rulers, frame.grid_color);
         let edges_end = (faces.len() + edges.len()) as u32;
         self.cad_ranges = [
             0..faces.len() as u32,
@@ -2299,10 +2413,13 @@ pub struct SceneCallback {
     pub water_time: f32,
     /// Volumetric brush ghost mesh.
     pub brush_mesh: Arc<[OverlayVertex]>,
+    pub ghost_mesh: Arc<[OverlayVertex]>,
+    pub ghost_time: f32,
     pub ground_y: f32,
     pub grid_radius: f32,
     pub grid_color: egui::Color32,
     pub boxes: Vec<CadBox>,
+    pub gizmos: Vec<CadGizmo>,
     pub rulers: Option<IBox>,
 }
 
@@ -2324,6 +2441,24 @@ impl SceneCallback {
                 })
             });
             scene.brush_mesh = Arc::clone(&self.brush_mesh);
+        }
+        if !Arc::ptr_eq(&self.ghost_mesh, &scene.ghost_mesh) {
+            let bytes: &[u8] = bytemuck::cast_slice(&self.ghost_mesh);
+            if !bytes.is_empty() {
+                let capacity = scene.preview_ghost.as_ref().map_or(0, wgpu::Buffer::size);
+                if let Upload::Grow(size) = plan_upload(capacity, bytes.len() as u64) {
+                    scene.preview_ghost = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("cantera preview ghost"),
+                        size,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                if let Some(buffer) = &scene.preview_ghost {
+                    queue.write_buffer(buffer, 0, bytes);
+                }
+            }
+            scene.ghost_mesh = Arc::clone(&self.ghost_mesh);
         }
         let changed = scene.sort_state.update(self.eye);
         if changed || !scene.translucent_dirty.is_empty() {
@@ -2382,7 +2517,7 @@ impl SceneCallback {
                 Comparison::Off => 0.0,
             },
             ground_y: self.ground_y,
-            pad_cad0: 0.0,
+            ghost_time: self.ghost_time,
             pad_cad1: 0.0,
             grid_eye_radius: self.eye.extend(self.grid_radius).to_array(),
             grid_color: [r, g, b, 1.0],
@@ -2490,6 +2625,16 @@ impl SceneCallback {
         {
             scene.paint_original(pass);
         }
+        if let Some(vertices) = scene
+            .preview_ghost
+            .as_ref()
+            .filter(|_| !scene.ghost_mesh.is_empty())
+        {
+            pass.set_pipeline(&scene.ghost_pipeline);
+            pass.set_bind_group(0, &scene.uniform_group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.draw(0..scene.ghost_mesh.len() as u32, 0..1);
+        }
         scene.paint_cad(pass);
         if let Some(vertices) = &scene.brush_buffer {
             pass.set_pipeline(&scene.brush_pipeline);
@@ -2543,6 +2688,12 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
                 if let Some([x, y, w, h]) = blocks {
                     pass.set_scissor_rect(x, y, w, h);
                     scene.paint_blocks(pass, self.view_proj);
+                    if let Some(vertices) = &scene.preview_ghost {
+                        pass.set_pipeline(&scene.ghost_pipeline);
+                        pass.set_bind_group(0, &scene.uniform_group, &[]);
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.draw(0..scene.ghost_mesh.len() as u32, 0..1);
+                    }
                     scene.paint_cad(pass);
                 }
                 let [x, y, w, h] = scissor_rect(info);
@@ -3037,88 +3188,92 @@ mod tests {
         let proj = Mat4::perspective_rh(45f32.to_radians(), 1.0, 0.1, 50.0);
         let view_proj = proj * view;
 
-        let render_preset = |scene: &mut SceneResources, preset: AtmospherePreset| -> Vec<u8> {
-            let cb = SceneCallback {
-                view_proj,
-                eye,
-                highlight: NO_HIGHLIGHT,
-                ao_enabled: true,
-                atmosphere: preset.params(),
-                bloom_enabled: true,
-                water_time: 0.0,
-                brush_mesh: Arc::default(),
-                ground_y: 0.0,
-                grid_radius: 100.0,
-                grid_color: egui::Color32::GRAY,
-                boxes: Vec::new(),
-                rulers: None,
-                comparison: Comparison::Off,
-            };
-            let mut encoder = device.create_command_encoder(&Default::default());
-            cb.prepare_with_size(&device, &queue, [w, h], &mut encoder, scene);
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("test main"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &color_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &depth_view,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(1.0),
-                            store: wgpu::StoreOp::Discard,
+        let render_preset =
+            |scene: &mut SceneResources, preset: AtmospherePreset, ghost_mesh| -> Vec<u8> {
+                let cb = SceneCallback {
+                    view_proj,
+                    eye,
+                    highlight: NO_HIGHLIGHT,
+                    ao_enabled: true,
+                    atmosphere: preset.params(),
+                    bloom_enabled: true,
+                    water_time: 0.0,
+                    brush_mesh: Arc::default(),
+                    ghost_mesh,
+                    ghost_time: 0.0,
+                    gizmos: Vec::new(),
+                    ground_y: 0.0,
+                    grid_radius: 100.0,
+                    grid_color: egui::Color32::GRAY,
+                    boxes: Vec::new(),
+                    rulers: None,
+                    comparison: Comparison::Off,
+                };
+                let mut encoder = device.create_command_encoder(&Default::default());
+                cb.prepare_with_size(&device, &queue, [w, h], &mut encoder, scene);
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("test main"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &color_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &depth_view,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
                         }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    cb.paint_scene(&mut pass, scene);
+                }
+                let bpr = w * 4;
+                let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("test readback"),
+                    size: u64::from(bpr * h),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
                 });
-                cb.paint_scene(&mut pass, scene);
-            }
-            let bpr = w * 4;
-            let readback = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("test readback"),
-                size: u64::from(bpr * h),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                color_tex.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &readback,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(bpr),
-                        rows_per_image: Some(h),
+                encoder.copy_texture_to_buffer(
+                    color_tex.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(bpr),
+                            rows_per_image: Some(h),
+                        },
                     },
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit([encoder.finish()]);
-            let slice = readback.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            });
-            slice.get_mapped_range().expect("mapped").to_vec()
-        };
+                    wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                queue.submit([encoder.finish()]);
+                let slice = readback.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                let _ = device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                slice.get_mapped_range().expect("mapped").to_vec()
+            };
 
         let mut night_pixels = Vec::new();
         let mut clay_pixels = Vec::new();
         for preset in AtmospherePreset::ALL {
-            let pixels = render_preset(&mut scene, preset);
+            let pixels = render_preset(&mut scene, preset, Arc::default());
             assert_eq!(pixels.len(), (w * h * 4) as usize);
             if preset == AtmospherePreset::NightGlow {
                 night_pixels = pixels;
@@ -3165,6 +3320,24 @@ mod tests {
         assert!(
             clay_left_samples > 0,
             "expected rendered pixels on left cube"
+        );
+
+        let ghost = ghost_vertices(vec![(
+            IVec3::new(0, 0, 2),
+            BlockId::parse("stone").unwrap(),
+        )]);
+        assert_eq!(ghost.len(), 36);
+        let with_ghost = render_preset(
+            &mut scene,
+            AtmospherePreset::ClayMaquette,
+            Arc::clone(&ghost),
+        );
+        assert_ne!(clay_pixels, with_ghost);
+        let with_same_ghost = render_preset(&mut scene, AtmospherePreset::ClayMaquette, ghost);
+        assert_eq!(with_ghost, with_same_ghost);
+        assert_eq!(
+            clay_pixels,
+            render_preset(&mut scene, AtmospherePreset::ClayMaquette, Arc::default())
         );
     }
 }

@@ -2,7 +2,7 @@
 
 use cantera_world::{mix, BlockId, CanteraError, Pattern, Result};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PatternEditor {
     /// Block name and weight.
     pub entries: Vec<(String, u32)>,

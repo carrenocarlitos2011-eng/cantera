@@ -1,20 +1,202 @@
 use crate::app::*;
-use crate::panels::shapes::{preview_box, ShapeDialog};
+use crate::panels::paste::PastePreview;
+use crate::panels::pattern::PatternEditor;
+use crate::panels::road::{self, RoadParams};
+use crate::panels::shapes::{preview_box, shape_preview, ShapeDialog, ShapeKind};
 use crate::theme::{self, Palette};
 use crate::tools::{
-    brush_targets, fill_selection, hollow_selection, outline_cells, replace_in_selection,
-    viewport_accepts_pointer, Anchor, BrushShape, PlaneLock, StrokeSession, Tool, MAX_RADIUS,
+    brush_targets, cycle_block_orientation, edit_control_node, fill_selection, hollow_selection,
+    node_midpoint, outline_cells, replace_in_selection, transform_selection,
+    viewport_accepts_pointer, Anchor, BrushShape, NodeEdit, PlaneLock, Selection, StrokeSession,
+    Tool, MAX_RADIUS,
 };
 use crate::ui_kit;
 use crate::view::camera::{GizmoAxis, NavMode, ProjectionMode};
-use crate::view::pick::{pick, Hit};
-use crate::view::render::{
-    dimension_rulers, screen_pos, AtmospherePreset, CadBox, Comparison, SceneCallback,
+use crate::view::pick::{
+    axis_position, box_handles, neighbor, pick, pick_box_handle, pick_control_node,
+    resize_box_handle, Hit, Ray,
 };
-use cantera_world::{BlockId, IBox};
+use crate::view::render::{
+    dimension_rulers, ghost_blocks, ghost_vertices, screen_pos, AtmospherePreset, CadBox, CadGizmo,
+    Comparison, OverlayVertex, SceneCallback,
+};
+use cantera_world::{BlockId, IBox, Orient};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, Vec2, Vec3};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct ViewportEdit {
+    drag: Option<GizmoDrag>,
+    pending_click: Option<PendingClick>,
+    ghost_key: GhostKey,
+    ghost: Arc<[OverlayVertex]>,
+    structure_ghost: Arc<[OverlayVertex]>,
+    road_ghost: Arc<[OverlayVertex]>,
+    road_preview_gen: Option<u64>,
+    routed_road: Option<Arc<[OverlayVertex]>>,
+    pub entity_popover: bool,
+    pub entity_anchor: Option<egui::Pos2>,
+}
+
+impl ViewportEdit {
+    pub(crate) fn complete_road_preview(&mut self, gen: u64, mesh: Arc<[OverlayVertex]>) {
+        if self.road_preview_gen == Some(gen) {
+            self.routed_road = Some(mesh);
+        }
+    }
+
+    fn combine_ghosts(&mut self) {
+        self.ghost = match (self.structure_ghost.is_empty(), self.road_ghost.is_empty()) {
+            (true, _) => Arc::clone(&self.road_ghost),
+            (_, true) => Arc::clone(&self.structure_ghost),
+            _ => [&*self.structure_ghost, &*self.road_ghost].concat().into(),
+        };
+    }
+}
+
+struct PendingClick {
+    hit: Hit,
+    tool: Tool,
+    ctrl: bool,
+    deadline: f64,
+    revision: u64,
+}
+
+#[derive(Default, PartialEq)]
+struct GhostKey {
+    paste: Option<PastePreview>,
+    shape: Option<(Selection, ShapeKind, PatternEditor)>,
+    road: Option<(Vec<IVec3>, RoadParams)>,
+    revision: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Curve {
+    Road,
+    Sweep,
+}
+
+enum GizmoDrag {
+    Node {
+        curve: Curve,
+        index: usize,
+        start: IVec3,
+        along: Option<f32>,
+        vertical: bool,
+    },
+    Box {
+        bounds: IBox,
+        handle: usize,
+        point: Vec3,
+        along: f32,
+    },
+    Move {
+        selection: Selection,
+        axis: usize,
+        point: Vec3,
+        along: f32,
+        offset: IVec3,
+        clone: bool,
+        revision: u64,
+    },
+}
+
+struct Gizmos {
+    radius: f32,
+    curve: Option<Curve>,
+    nodes: Vec<Vec3>,
+    midpoints: Vec<Vec3>,
+    bounds: Option<IBox>,
+    axes: Option<[Vec3; 4]>,
+}
+
+const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
+
+impl Gizmos {
+    fn geometry(&self, pal: &Palette) -> Vec<CadGizmo> {
+        let mut marks = Vec::new();
+        for (i, &center) in self.nodes.iter().enumerate() {
+            marks.push(CadGizmo {
+                from: i.checked_sub(1).map(|j| self.nodes[j]),
+                center,
+                radius: self.radius,
+                color: pal.accent,
+            });
+        }
+        if let Some(bounds) = self.bounds {
+            marks.extend(box_handles(bounds).map(|center| CadGizmo {
+                from: None,
+                center,
+                radius: self.radius,
+                color: pal.selection,
+            }));
+        }
+        if let Some(axes) = self.axes {
+            for (&center, color) in axes[1..].iter().zip(axis_colors()) {
+                marks.push(CadGizmo {
+                    from: Some(axes[0]),
+                    center,
+                    radius: self.radius,
+                    color,
+                });
+            }
+        }
+        marks
+    }
+
+    fn labels(&self, painter: &egui::Painter, rect: Rect, view: Mat4, pal: &Palette) {
+        let painter = painter.with_clip_rect(rect);
+        let paint = |point, text: &str, color| {
+            if let Some(pos) = screen_pos(rect, view, point).filter(|p| rect.contains(*p)) {
+                painter.circle_filled(pos, 8.0, pal.card_elevated);
+                painter.text(
+                    pos,
+                    egui::Align2::CENTER_CENTER,
+                    text,
+                    egui::FontId::monospace(11.0),
+                    color,
+                );
+            }
+        };
+        for (i, &point) in self.nodes.iter().enumerate() {
+            paint(point, &(i + 1).to_string(), pal.text);
+        }
+        for &point in &self.midpoints {
+            paint(point, crate::i18n::INSERT_NODE_MARK, pal.accent);
+        }
+        if let Some(axes) = self.axes {
+            for ((&point, text), color) in axes[1..]
+                .iter()
+                .zip(crate::i18n::AXIS_MARKS)
+                .zip(axis_colors())
+            {
+                paint(point, text, color);
+            }
+        }
+    }
+}
+
+fn axis_colors() -> [Color32; 3] {
+    [
+        Color32::from_rgb(245, 110, 108),
+        Color32::from_rgb(115, 214, 140),
+        Color32::from_rgb(103, 162, 248),
+    ]
+}
+
+fn selection_size(sel: Selection, s: &crate::i18n::Strings) -> String {
+    let dim = sel.max().as_i64vec3() - sel.min().as_i64vec3() + 1;
+    format!(
+        "{} × {} × {} ({} {})",
+        dim.x,
+        dim.y,
+        dim.z,
+        sel.len(),
+        s.cells_unit
+    )
+}
 
 impl CanteraApp {
     pub(crate) fn banners(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
@@ -129,8 +311,8 @@ impl CanteraApp {
         let mut edit = None;
         let mut clear = false;
         let mut save_template = false;
-        let dim = sel.max() - sel.min() + IVec3::ONE;
-        ui.label(ui_kit::num_text(format!("{}×{}×{}", dim.x, dim.y, dim.z)));
+        let mut orient = None;
+        ui.label(ui_kit::num_text(selection_size(sel, s)));
         let (active, grid) = (self.active.clone(), self.project.world.as_ref());
         let Some(grid) = grid else {
             return;
@@ -147,6 +329,22 @@ impl CanteraApp {
             edit = Some(fill_selection(sel, BlockId::AIR, grid));
         }
         ui.menu_button("▾", |ui| {
+            ui.checkbox(&mut self.transform_selection, s.selection_transform)
+                .on_hover_text(s.selection_transform_hint);
+            if self.transform_selection {
+                if ui.button(s.selection_rotate).clicked() {
+                    orient = Orient::turned(90);
+                    ui.close();
+                }
+                if ui.button(s.selection_mirror).clicked() {
+                    orient = Some(Orient {
+                        mirror_x: true,
+                        ..Orient::IDENTITY
+                    });
+                    ui.close();
+                }
+            }
+            ui.separator();
             for (label, corner) in [(s.from_label, &mut sel.a), (s.to_label, &mut sel.b)] {
                 ui.horizontal(|ui| {
                     ui.label(label);
@@ -217,9 +415,491 @@ impl CanteraApp {
         if clear {
             self.selection = None;
             self.selecting = false;
+            self.transform_selection = false;
         }
         if let Some(e) = edit {
             self.apply_edit(e);
+        }
+        if let Some(orient) = orient {
+            self.apply_selection_transform(sel, IVec3::ZERO, orient, false);
+        }
+    }
+
+    fn apply_selection_transform(
+        &mut self,
+        sel: Selection,
+        offset: IVec3,
+        orient: Orient,
+        clone: bool,
+    ) {
+        if let Some((edit, after)) = self
+            .project
+            .world
+            .as_ref()
+            .and_then(|world| transform_selection(sel, world, offset, orient, clone))
+        {
+            self.apply_edit(edit);
+            self.selection = Some(after);
+        }
+    }
+
+    fn curve_nodes(&self, curve: Curve) -> Option<&[IVec3]> {
+        match curve {
+            Curve::Road if self.tool == Tool::Path => Some(&self.path_points),
+            Curve::Sweep => match &self.shape.as_ref()?.kind {
+                ShapeKind::Sweep { points, .. } => Some(points),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn edit_curve(&mut self, curve: Curve, edit: NodeEdit) {
+        match curve {
+            Curve::Road if self.tool == Tool::Path => {
+                let grounded_midpoint = if let NodeEdit::Insert(i) = edit {
+                    self.path_points
+                        .get(i..)
+                        .and_then(|points| {
+                            let [a, b, ..] = points else { return None };
+                            (*a == self.road_node(*a) && *b == self.road_node(*b))
+                                .then(|| self.road_node(node_midpoint(*a, *b).round().as_ivec3()))
+                        })
+                        .map(|point| (i + 1, point))
+                } else {
+                    None
+                };
+                edit_control_node(&mut self.path_points, edit);
+                if let Some((i, point)) = grounded_midpoint {
+                    edit_control_node(&mut self.path_points, NodeEdit::Move(i, point));
+                }
+                self.road_error = None;
+            }
+            Curve::Sweep => {
+                if let Some(dialog) = &mut self.shape {
+                    if let ShapeKind::Sweep { points, .. } = &mut dialog.kind {
+                        edit_control_node(points, edit);
+                        dialog.error = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn gizmos(&self, viewport_height: f32) -> Gizmos {
+        let curve = [Curve::Sweep, Curve::Road].into_iter().find(|&curve| {
+            self.curve_nodes(curve)
+                .is_some_and(|nodes| !nodes.is_empty())
+        });
+        let nodes = curve.and_then(|c| self.curve_nodes(c)).unwrap_or_default();
+        let lift = Vec3::new(0.5, 1.15, 0.5);
+        let radius = (self.camera.distance * 7.0 / viewport_height.max(1.0)).clamp(0.18, 8.0);
+        let bounds = self
+            .selection
+            .filter(|_| !self.selecting && (self.tool == Tool::Select || self.transform_selection))
+            .and_then(|sel| sel.to_box());
+        let axes = bounds.filter(|_| self.transform_selection).map(|b| {
+            let start = b.max.as_vec3() + Vec3::ONE + Vec3::splat(radius * 2.0);
+            [
+                start,
+                start + Vec3::X * radius * 6.0,
+                start + Vec3::Y * radius * 6.0,
+                start + Vec3::Z * radius * 6.0,
+            ]
+        });
+        Gizmos {
+            radius,
+            curve,
+            nodes: nodes.iter().map(|n| n.as_vec3() + lift).collect(),
+            midpoints: nodes
+                .windows(2)
+                .map(|n| node_midpoint(n[0], n[1]) + lift)
+                .collect(),
+            bounds,
+            axes,
+        }
+    }
+
+    /// Claims pointer gestures for gizmos before the active world tool runs.
+    fn interact_gizmos(
+        &mut self,
+        response: &egui::Response,
+        ray: Option<Ray>,
+        hover: Option<Hit>,
+        gizmos: &Gizmos,
+    ) -> bool {
+        let (mods, pressed, held, released, focused, moved) = response.ctx.input(|i| {
+            let button = egui::PointerButton::Primary;
+            (
+                i.modifiers,
+                i.pointer.button_pressed(button),
+                i.pointer.button_down(button),
+                i.pointer.button_released(button),
+                i.focused,
+                i.pointer.delta() != egui::Vec2::ZERO,
+            )
+        });
+        if let Some(mut drag) = self.viewport_edit.drag.take() {
+            if focused {
+                if let Some(ray) = ray.filter(|_| moved) {
+                    self.update_gizmo_drag(&mut drag, ray, hover, mods.alt);
+                }
+                if held {
+                    self.viewport_edit.drag = Some(drag);
+                } else if released {
+                    if let GizmoDrag::Move {
+                        selection,
+                        offset,
+                        clone,
+                        revision,
+                        ..
+                    } = drag
+                    {
+                        if self.project.revision == revision {
+                            self.apply_selection_transform(
+                                selection,
+                                offset,
+                                Orient::IDENTITY,
+                                clone,
+                            );
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let Some(ray) = ray else { return false };
+        if let Some(curve) = gizmos.curve {
+            if let Some(index) = pick_control_node(ray, &gizmos.nodes, gizmos.radius) {
+                if response.secondary_clicked() {
+                    self.edit_curve(curve, NodeEdit::Delete(index));
+                }
+                if pressed && response.is_pointer_button_down_on() {
+                    if let Some(start) = self
+                        .curve_nodes(curve)
+                        .and_then(|nodes| nodes.get(index))
+                        .copied()
+                    {
+                        self.viewport_edit.drag = Some(GizmoDrag::Node {
+                            curve,
+                            index,
+                            start,
+                            vertical: mods.alt,
+                            along: axis_position(ray, start.as_vec3() + Vec3::splat(0.5), Vec3::Y),
+                        });
+                    }
+                }
+                response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                return true;
+            }
+            if let Some(index) = pick_control_node(ray, &gizmos.midpoints, gizmos.radius * 0.7) {
+                if response.clicked() {
+                    self.edit_curve(curve, NodeEdit::Insert(index));
+                }
+                response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                return true;
+            }
+        }
+        if let (Some(selection), Some(axes)) = (self.selection, gizmos.axes) {
+            if let Some(axis) = pick_control_node(ray, &axes[1..], gizmos.radius) {
+                if pressed && response.is_pointer_button_down_on() {
+                    if let Some(along) = axis_position(ray, axes[0], AXES[axis]) {
+                        self.viewport_edit.drag = Some(GizmoDrag::Move {
+                            selection,
+                            axis,
+                            point: axes[0],
+                            along,
+                            offset: IVec3::ZERO,
+                            clone: mods.alt,
+                            revision: self.project.revision,
+                        });
+                    }
+                }
+                response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                return true;
+            }
+        }
+        if let Some(bounds) = gizmos.bounds {
+            if let Some(handle) = pick_box_handle(ray, bounds, gizmos.radius) {
+                if pressed && response.is_pointer_button_down_on() {
+                    let point = box_handles(bounds)[handle];
+                    if let Some(along) = axis_position(ray, point, AXES[handle / 2]) {
+                        self.viewport_edit.drag = Some(GizmoDrag::Box {
+                            bounds,
+                            handle,
+                            point,
+                            along,
+                        });
+                    }
+                }
+                response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn update_gizmo_drag(&mut self, drag: &mut GizmoDrag, ray: Ray, hover: Option<Hit>, alt: bool) {
+        match drag {
+            GizmoDrag::Node {
+                curve,
+                index,
+                start,
+                along,
+                vertical,
+            } => {
+                let Some(current) = self
+                    .curve_nodes(*curve)
+                    .and_then(|nodes| nodes.get(*index))
+                    .copied()
+                else {
+                    return;
+                };
+                if *vertical != alt {
+                    *start = current;
+                    *along = axis_position(ray, start.as_vec3() + Vec3::splat(0.5), Vec3::Y);
+                    *vertical = alt;
+                }
+                let target = if alt {
+                    along.and_then(|initial| {
+                        let at = axis_position(ray, start.as_vec3() + Vec3::splat(0.5), Vec3::Y)?;
+                        Some(start.saturating_add(IVec3::Y * (at - initial).round() as i32))
+                    })
+                } else {
+                    hover.map(|hit| {
+                        if *curve == Curve::Road {
+                            self.road_node(hit.cell)
+                        } else {
+                            hit.cell
+                        }
+                    })
+                };
+                if let Some(mut target) = target {
+                    target.y = target.y.clamp(crate::tools::Y_MIN, crate::tools::Y_MAX);
+                    if current != target {
+                        self.edit_curve(*curve, NodeEdit::Move(*index, target));
+                    }
+                }
+            }
+            GizmoDrag::Box {
+                bounds,
+                handle,
+                point,
+                along,
+            } => {
+                let axis = *handle / 2;
+                if let Some(at) = axis_position(ray, *point, AXES[axis]) {
+                    let face = if handle.is_multiple_of(2) {
+                        bounds.max
+                    } else {
+                        bounds.min
+                    };
+                    let mut cell = face[axis].saturating_add((at - *along).round() as i32);
+                    if axis == 1 {
+                        cell = cell.clamp(crate::tools::Y_MIN, crate::tools::Y_MAX);
+                    }
+                    let resized = resize_box_handle(*bounds, *handle, cell);
+                    self.selection = Some(Selection {
+                        a: resized.min,
+                        b: resized.max,
+                    });
+                }
+            }
+            GizmoDrag::Move {
+                axis,
+                point,
+                along,
+                offset,
+                ..
+            } => {
+                if let Some(at) = axis_position(ray, *point, AXES[*axis]) {
+                    offset[*axis] = (at - *along).round() as i32;
+                }
+            }
+        }
+    }
+
+    fn update_preview_ghost(&mut self, hover: Option<Hit>) {
+        let Some(world) = self.project.world.as_ref() else {
+            return;
+        };
+        let paste = hover
+            .filter(|_| self.tool == Tool::Paste)
+            .and_then(|hit| PastePreview::new(neighbor(hit.cell, hit.face), &self.paste));
+        let shape = self
+            .selection
+            .zip(self.shape.as_ref())
+            .map(|(sel, d)| (sel, d.kind.clone(), d.pattern.clone()));
+        let road = (self.tool == Tool::Path)
+            .then(|| {
+                let mut points = self.path_points.clone();
+                if !points.is_empty() && self.viewport_edit.drag.is_none() {
+                    if let Some(hit) = hover {
+                        let cursor = self.road_node(hit.cell);
+                        if points.last() != Some(&cursor) {
+                            points.push(cursor);
+                        }
+                    }
+                }
+                (points, self.road.clone())
+            })
+            .filter(|(points, _)| points.len() >= 2);
+        let key = GhostKey {
+            paste,
+            shape,
+            road,
+            revision: self.project.revision,
+        };
+        let state = &mut self.viewport_edit;
+        let revision_changed = key.revision != state.ghost_key.revision;
+        let structure_changed = key.paste != state.ghost_key.paste
+            || key.shape != state.ghost_key.shape
+            || (key.paste.is_some() && revision_changed);
+        let road_changed =
+            key.road != state.ghost_key.road || (key.road.is_some() && revision_changed);
+        if structure_changed {
+            let mut blocks = Vec::new();
+            if let Some(paste) = &key.paste {
+                blocks.extend(paste.blocks(world));
+            }
+            if let (Some((sel, _, _)), Some(dialog)) = (&key.shape, &self.shape) {
+                if let Ok(preview) = shape_preview(*sel, dialog) {
+                    blocks.extend(ghost_blocks(&preview));
+                }
+            }
+            state.structure_ghost = ghost_vertices(blocks);
+        }
+        let routed = state.routed_road.take();
+        if road_changed {
+            state.road_preview_gen = None;
+            state.road_ghost = Arc::default();
+            if let Some((points, params)) = &key.road {
+                if let Ok(block) = BlockId::parse(params.block.trim()) {
+                    state.road_ghost =
+                        ghost_vertices(road::ribbon(world, points, params.width, block));
+                    if params.max_slope.is_some() {
+                        state.road_preview_gen =
+                            Some(self.worker.submit(crate::jobs::Job::RoadPreview {
+                                world: world.clone(),
+                                points: points.clone(),
+                                params: params.clone(),
+                            }));
+                    }
+                }
+            }
+        } else if let Some(mesh) = &routed {
+            state.road_ghost = Arc::clone(mesh);
+        }
+        if structure_changed || road_changed || routed.is_some() {
+            state.combine_ghosts();
+        }
+        state.ghost_key = key;
+    }
+
+    fn contextual_click(
+        &mut self,
+        response: &egui::Response,
+        hit: Hit,
+        kind: crate::panels::entity::EntityKind,
+        mods: egui::Modifiers,
+    ) {
+        let ctx = &response.ctx;
+        let now = ctx.input(|i| i.time);
+        let prior = self.viewport_edit.pending_click.take();
+        if mods.alt
+            || (response.double_clicked() && prior.as_ref().is_some_and(|p| p.hit.cell == hit.cell))
+        {
+            if let Some(world) = &self.project.world {
+                use crate::panels::entity::{error_text, EntityDialog};
+                let version = self.project.mc.map_or(i32::MAX, |mc| mc.data_version);
+                match EntityDialog::from_world(kind, hit.cell, world, version) {
+                    Ok(dialog) => {
+                        self.entity_dialog = Some(dialog);
+                        self.viewport_edit.entity_popover = true;
+                    }
+                    Err(error) => {
+                        self.project.error = Some(error_text(&error, self.locale.strings()))
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(click) = prior {
+            self.finish_pending_click(click);
+        }
+        let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+        self.viewport_edit.pending_click = Some(PendingClick {
+            hit,
+            tool: self.tool,
+            ctrl: mods.ctrl,
+            deadline: now + delay,
+            revision: self.project.revision,
+        });
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay));
+    }
+
+    fn finish_pending_click(&mut self, click: PendingClick) {
+        if self.tool == click.tool && self.project.revision == click.revision {
+            self.use_tool(click.hit, click.ctrl);
+        }
+    }
+
+    fn viewport_orientation(
+        &mut self,
+        ctx: &egui::Context,
+        hover: Option<Hit>,
+        mods: egui::Modifiers,
+    ) {
+        if ctx.egui_wants_keyboard_input()
+            || mods.command
+            || mods.ctrl
+            || self.stroke.is_some()
+            || self.viewport_edit.drag.is_some()
+        {
+            return;
+        }
+        let (r, m) = ctx.input(|i| (i.key_pressed(egui::Key::R), i.key_pressed(egui::Key::M)));
+        if let Some(sel) = self
+            .selection
+            .filter(|_| self.transform_selection && !self.selecting)
+        {
+            if mods.alt && r {
+                self.apply_selection_transform(
+                    sel,
+                    IVec3::ZERO,
+                    Orient::turned(90).unwrap(),
+                    false,
+                );
+                return;
+            }
+            if m && !mods.alt {
+                self.apply_selection_transform(
+                    sel,
+                    IVec3::ZERO,
+                    Orient {
+                        mirror_x: true,
+                        ..Orient::IDENTITY
+                    },
+                    false,
+                );
+                return;
+            }
+        }
+        if !r || mods.alt {
+            return;
+        }
+        if self.tool == Tool::Paste {
+            self.paste.rotate_stamp();
+        } else if let (Some(hit), Some(world)) = (hover, &self.project.world) {
+            if let Some(block) = cycle_block_orientation(world.get(hit.cell), mods.shift) {
+                let edit = if let Some(nbt) = world.entity(hit.cell) {
+                    world.plan_entity(hit.cell, block, Some(nbt.clone()))
+                } else {
+                    world.plan_set(cantera_world::EditKind::Paint, &[(hit.cell, block)])
+                };
+                self.apply_edit(edit);
+            }
         }
     }
 
@@ -258,7 +938,9 @@ impl CanteraApp {
                 i.focused,
             )
         });
-        let orbiting = self.tool == Tool::Orbit && response.dragged_by(primary);
+        let orbiting = self.tool == Tool::Orbit
+            && response.dragged_by(primary)
+            && self.viewport_edit.drag.is_none();
         if orbiting {
             let d = response.drag_delta();
             self.camera_rig.goal.orbit(Vec2::new(d.x, d.y));
@@ -372,6 +1054,39 @@ impl CanteraApp {
         if let Some(hit) = hover {
             self.last_hover = Some(hit.cell);
         }
+        let gizmos = self.gizmos(rect.height());
+        let grabbed = self.interact_gizmos(&response, ray, hover, &gizmos);
+        let now = ctx.input(|i| i.time);
+        let entity = hover.and_then(|hit| {
+            let world = self.project.world.as_ref()?;
+            Some((
+                hit,
+                crate::ui::entity_editors::contextual_kind(world.get(hit.cell))?,
+            ))
+        });
+        let contextual = !grabbed && self.stroke.is_none() && entity.is_some();
+        if contextual && response.clicked() {
+            if let Some((hit, kind)) = entity {
+                self.contextual_click(&response, hit, kind, mods);
+            }
+        } else if self
+            .viewport_edit
+            .pending_click
+            .as_ref()
+            .is_some_and(|p| p.deadline <= now || response.clicked())
+        {
+            if let Some(click) = self.viewport_edit.pending_click.take() {
+                self.finish_pending_click(click);
+            }
+        }
+        if pointer.is_some() && focused {
+            self.viewport_orientation(&ctx, hover, mods);
+        }
+        if self.selecting && self.tool == Tool::Select && !grabbed {
+            if let (Some(sel), Some(hit)) = (&mut self.selection, hover) {
+                sel.b = hit.cell;
+            }
+        }
         let active = self.active.as_deref().map_or(BlockId::AIR, BlockId::intern);
         let brush_hit = if let Some(stroke) = &self.stroke {
             ray.and_then(|(origin, dir)| {
@@ -390,7 +1105,11 @@ impl CanteraApp {
             hover
         };
         let guide = brush_hit
-            .filter(|_| self.tool.uses_brush() && (!active.is_air() || self.tool == Tool::Remove))
+            .filter(|_| {
+                !grabbed
+                    && self.tool.uses_brush()
+                    && (!active.is_air() || self.tool == Tool::Remove)
+            })
             .map(|hit| self.guide(hit, mods));
         if guide != self.brush_guide {
             self.brush_preview
@@ -398,7 +1117,11 @@ impl CanteraApp {
             self.brush_guide = guide;
         }
         if let Some(kind) = self.tool.brush_kind() {
-            if pressed && (response.is_pointer_button_down_on() || response.clicked()) {
+            let ordinary_press = pressed
+                && !contextual
+                && (response.is_pointer_button_down_on() || response.clicked());
+            let entity_drag = contextual && !mods.alt && response.drag_started_by(primary);
+            if !grabbed && (ordinary_press || entity_drag) {
                 if let (Some(hit), Some(world)) = (brush_hit, &self.project.world) {
                     if guide.is_some_and(|g| g.from.is_some()) {
                         let targets = brush_targets(
@@ -422,7 +1145,7 @@ impl CanteraApp {
                 }
             }
             self.update_stroke(brush_hit.filter(|_| focused && !panning), active, mods.ctrl);
-        } else if response.clicked() {
+        } else if !grabbed && !contextual && response.clicked() {
             if let Some(hit) = hover {
                 self.use_tool(hit, mods.ctrl);
             }
@@ -430,6 +1153,16 @@ impl CanteraApp {
         if !held || !focused {
             self.finish_stroke();
         }
+        self.update_preview_ghost(hover.filter(|_| !grabbed));
+        if !self.viewport_edit.ghost.is_empty() {
+            ctx.request_repaint();
+        }
+        self.viewport_edit.entity_anchor = self
+            .entity_dialog
+            .as_ref()
+            .and_then(|dialog| screen_pos(rect, view_proj, dialog.pos.as_vec3() + Vec3::splat(0.5)))
+            .filter(|pos| rect.contains(*pos));
+        let gizmos = self.gizmos(rect.height());
 
         let atmosphere = self.current_atmosphere(dt);
         if self.atmosphere_t < 1.0 {
@@ -467,12 +1200,18 @@ impl CanteraApp {
                 selection: false,
             });
         }
-        if self.tool == Tool::Path {
-            for &p in &self.path_points {
+        if let Some(GizmoDrag::Move {
+            selection, offset, ..
+        }) = &self.viewport_edit.drag
+        {
+            if *offset != IVec3::ZERO {
                 boxes.push(CadBox {
-                    bounds: IBox::new(p, p),
+                    bounds: IBox::new(
+                        selection.min().saturating_add(*offset),
+                        selection.max().saturating_add(*offset),
+                    ),
                     color: pal.accent,
-                    selection: false,
+                    selection: true,
                 });
             }
         }
@@ -504,15 +1243,19 @@ impl CanteraApp {
                 bloom_enabled: self.bloom_enabled,
                 water_time: 0.0,
                 brush_mesh: std::sync::Arc::clone(&self.brush_preview.vertices),
+                ghost_mesh: Arc::clone(&self.viewport_edit.ghost),
+                ghost_time: (now % 2500.0) as f32,
                 ground_y: bounds.map_or(0.0, |b| b.min.y as f32),
                 grid_radius: (self.camera.distance * 3.0).max(64.0),
                 grid_color: pal.text_weak,
                 boxes,
+                gizmos: gizmos.geometry(&pal),
                 rulers,
             },
         ));
         self.brush_preview
             .paint_outline(ui.painter(), rect, view_proj, pal.hover_outline);
+        gizmos.labels(ui.painter(), rect, view_proj, &pal);
         if let Some(bounds) = rulers {
             let clip = rect.with_min_x(split.unwrap_or(rect.left()));
             paint_dimensions(
@@ -533,7 +1276,6 @@ impl CanteraApp {
             );
             painter.circle_filled(egui::pos2(x, rect.center().y), 5.0, pal.accent);
         }
-        let now = ctx.input(|i| i.time);
         if let Some(flash) = &self.fill_flash {
             let t = ((now - flash.start) / 0.32) as f32;
             if t < 1.0 {
@@ -555,15 +1297,17 @@ impl CanteraApp {
             }
         }
         if let Some(pos) = pointer {
-            let caption = if now < self.brush_size_until && self.tool.uses_brush() {
+            let caption = if let Some(sel) = self
+                .selection
+                .filter(|_| self.selecting && self.tool == Tool::Select)
+            {
+                Some(selection_size(sel, self.locale.strings()))
+            } else if now < self.brush_size_until && self.tool.uses_brush() {
                 Some(brush_label(self.tool_options.brush.radius))
             } else {
                 guide
                     .and_then(BrushGuide::length)
-                    .map(|length| match self.locale {
-                        crate::i18n::Locale::En => format!("{length} blocks"),
-                        crate::i18n::Locale::Es => format!("{length} bloques"),
-                    })
+                    .map(|length| format!("{length}{}", self.locale.strings().blocks_unit))
             };
             if let Some(caption) = caption {
                 let galley =

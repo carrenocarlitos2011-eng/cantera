@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const INSERT_NODE_MARK: &str = "+";
+pub const AXIS_MARKS: [&str; 3] = ["X", "Y", "Z"];
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Locale {
     #[default]
@@ -48,6 +51,13 @@ pub struct Strings {
     pub history_start: &'static str,
     pub history_region: &'static str,
     pub history_replace: &'static str,
+    pub selection_transform: &'static str,
+    pub selection_transform_hint: &'static str,
+    pub selection_rotate: &'static str,
+    pub selection_mirror: &'static str,
+    pub curve_node_hint: &'static str,
+    pub curve_catmull_rom: &'static str,
+    pub curve_bezier: &'static str,
     pub menu_file: &'static str,
     pub menu_edit: &'static str,
     pub menu_view: &'static str,
@@ -517,6 +527,13 @@ pub static EN: Strings = Strings {
     history_start: "Before these edits",
     history_region: "Edit region",
     history_replace: "Replace blocks",
+    selection_transform: "Transform selected blocks",
+    selection_transform_hint: "Drag an axis to move · Alt+drag to clone · Alt+R rotates · M mirrors across X",
+    selection_rotate: "Rotate 90°",
+    selection_mirror: "Mirror across X",
+    curve_node_hint: "Drag a node along the terrain · Alt+drag changes its height · Click + to insert · Right-click to delete",
+    curve_catmull_rom: "Catmull–Rom",
+    curve_bezier: "Bézier",
     menu_file: "File",
     menu_edit: "Edit",
     menu_view: "View",
@@ -971,6 +988,13 @@ pub static ES: Strings = Strings {
     history_start: "Antes de estas ediciones",
     history_region: "Editar región",
     history_replace: "Reemplazar bloques",
+    selection_transform: "Transformar bloques seleccionados",
+    selection_transform_hint: "Arrastra un eje para mover · Alt+arrastrar clona · Alt+R gira · M refleja en X",
+    selection_rotate: "Girar 90°",
+    selection_mirror: "Reflejar en X",
+    curve_node_hint: "Arrastra un nodo sobre el terreno · Alt+arrastrar cambia su altura · Pulsa + para insertar · Clic derecho para eliminar",
+    curve_catmull_rom: "Catmull–Rom",
+    curve_bezier: "Bézier",
     menu_file: "Archivo",
     menu_edit: "Editar",
     menu_view: "Ver",

@@ -68,7 +68,7 @@ pub use inspect::{SliceAxis, MAX_SLICE_SIDE};
 pub use mcstructure::McstructureSummary;
 pub use noise::{NoiseKind, NoiseSpec};
 pub use orient::Orient;
-pub use pathfind::{find_path, PathError, RoadRules, WaterMode, MAX_CUT};
+pub use pathfind::{find_path, PathError, RoadPlan, RoadRules, WaterMode, MAX_CUT};
 pub use pattern::{mix, Pattern};
 pub use shape::{dome, Axis, Coverage, Cuboid, Cylinder, Ellipsoid, Prism, Shape, Torus};
 pub use template::{PasteMode, Template};

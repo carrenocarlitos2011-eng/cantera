@@ -98,6 +98,59 @@ pub fn neighbor(cell: IVec3, face: u8) -> IVec3 {
     cell + FACE_DIRS[face as usize]
 }
 
+pub type Ray = (Vec3, Vec3);
+
+/// Index of the first control sphere intersected by the forward ray.
+pub fn pick_control_node((origin, direction): Ray, nodes: &[Vec3], radius: f32) -> Option<usize> {
+    let dir = direction.try_normalize()?;
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &center)| {
+            let delta = center - origin;
+            let along = delta.dot(dir);
+            let distance2 = (delta - along * dir).length_squared();
+            let half_chord = (radius * radius - distance2).sqrt();
+            (along + half_chord >= 0.0).then(|| (i, (along - half_chord).max(0.0)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+pub fn box_handles(bounds: IBox) -> [Vec3; 6] {
+    let lo = bounds.min.as_vec3();
+    let hi = bounds.max.as_vec3() + Vec3::ONE;
+    let center = (lo + hi) * 0.5;
+    FACE_DIRS.map(|face| center + face.as_vec3() * (hi - lo) * 0.5)
+}
+
+pub fn pick_box_handle(ray: Ray, bounds: IBox, radius: f32) -> Option<usize> {
+    pick_control_node(ray, &box_handles(bounds), radius)
+}
+
+/// Move one inclusive face coordinate while its opposite stays fixed.
+pub fn resize_box_handle(bounds: IBox, handle: usize, cell: i32) -> IBox {
+    let axis = handle / 2;
+    let (mut lo, mut hi) = (bounds.min, bounds.max);
+    if handle.is_multiple_of(2) {
+        hi[axis] = cell;
+    } else {
+        lo[axis] = cell;
+    }
+    IBox::new(lo, hi)
+}
+
+/// Closest point on a drag axis to the pointer ray, in axis coordinates.
+pub fn axis_position((origin, dir): Ray, point: Vec3, axis: Vec3) -> Option<f32> {
+    let alignment = dir.dot(axis);
+    let denominator = dir.length_squared() - alignment * alignment;
+    if denominator < 1e-5 {
+        return None;
+    }
+    let d = origin - point;
+    Some((d.dot(axis) * dir.length_squared() - d.dot(dir) * alignment) / denominator)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +180,16 @@ mod tests {
         min: IVec3::ZERO,
         max: IVec3::splat(3),
     };
+
+    #[test]
+    fn pick_box_handle_selects_frontmost_face_and_resizes_axis_cleanly() {
+        let ray = (Vec3::new(10.0, 2.0, 2.0), -Vec3::X);
+        let handle = pick_box_handle(ray, BOX, 0.4).unwrap();
+        assert_eq!(handle, 0);
+        let resized = resize_box_handle(BOX, handle, -2);
+        assert_eq!(resized.min, IVec3::new(-2, 0, 0));
+        assert_eq!(resized.max, IVec3::new(0, 3, 3));
+    }
 
     fn grid(solid: &[[i32; 3]]) -> Sparse {
         Sparse {

@@ -5,7 +5,7 @@ use crate::tools::Selection;
 use crate::world_ops::op_edit;
 use cantera_world::{
     dome, spline, Axis, Cuboid, CurveKind, Cylinder, DVec3, EditedWorld, Ellipsoid, IBox, IVec3,
-    Pattern, Result, RoofKind, Shape, Torus, WorldEdit,
+    Pattern, Result, RoofKind, Shape, Torus, World, WorldEdit,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +94,14 @@ impl ShapeDialog {
             error: None,
         }
     }
+
+    pub fn material(&self) -> Result<Pattern> {
+        if matches!(self.kind, ShapeKind::Roof { .. }) {
+            Ok(Pattern::Block(cantera_world::BlockId::AIR))
+        } else {
+            self.pattern.to_pattern()
+        }
+    }
 }
 
 /// The box the shape may touch, outlined while the window is open: the
@@ -180,86 +188,94 @@ pub fn shape_edit(
     kind: &ShapeKind,
     pat: &Pattern,
 ) -> Result<WorldEdit> {
+    Ok(op_edit(world, |w| build_shape(w, sel, kind, pat))?.0)
+}
+
+pub fn shape_preview(sel: Selection, dialog: &ShapeDialog) -> Result<World> {
+    let mut preview = World::new();
+    let pat = dialog.material()?;
+    build_shape(&mut preview, sel, &dialog.kind, &pat)?;
+    Ok(preview)
+}
+
+fn build_shape(w: &mut World, sel: Selection, kind: &ShapeKind, pat: &Pattern) -> Result<()> {
     let (lo, hi) = (sel.min(), sel.max());
     let area = IBox::new(lo, hi);
     let size = hi - lo + IVec3::ONE;
     let mid = (lo + hi) / 2;
-    let edit = op_edit(world, |w| {
-        match kind {
-            ShapeKind::Box { hollow: false } => w.fill(&Cuboid(area), pat),
-            ShapeKind::Box { hollow: true } => w.fill_hollow(area, pat),
-            ShapeKind::Sphere => {
-                let ball = Ellipsoid {
-                    center: (lo + hi + IVec3::ONE).as_dvec3() / 2.0,
-                    radii: DVec3::splat(size.min_element() as f64 / 2.0),
-                };
-                w.fill(&Clip { inner: ball, area }, pat)
-            }
-            ShapeKind::Cylinder { axis } => {
-                let u = axis.unit();
-                let base = mid * (IVec3::ONE - u) + lo * u;
-                let column = Cylinder {
-                    base,
-                    axis: *axis,
-                    radius: across(size, *axis) as f64 / 2.0,
-                    length: along(size, *axis),
-                };
-                w.fill(
-                    &Clip {
-                        inner: column,
-                        area,
-                    },
-                    pat,
-                )
-            }
-            ShapeKind::Dome { hollow } => {
-                let center = IVec3::new(mid.x, lo.y, mid.z);
-                let radius = (size.x.min(size.z) as f64 / 2.0).min(size.y as f64);
-                w.fill(
-                    &Clip {
-                        inner: dome(center, radius, *hollow),
-                        area,
-                    },
-                    pat,
-                )
-            }
-            ShapeKind::Torus { minor, axis } => {
-                let ring = Torus {
-                    center: mid,
-                    major: (across(size, *axis) as f64 / 2.0 - minor).max(0.0),
-                    minor: minor.max(0.5),
-                    axis: *axis,
-                };
-                w.fill(&Clip { inner: ring, area }, pat)
-            }
-            ShapeKind::Roof {
-                kind,
-                stairs,
-                slab,
-                full,
-            } => {
-                w.roof(area, *kind, stairs, slab, full.as_deref())?;
-            }
-            ShapeKind::Arch { rise, thickness } => w.arch(sel.a, sel.b, *rise, *thickness, pat)?,
-            ShapeKind::Sweep {
-                points,
-                radius,
-                curve,
-                spacing,
-            } => {
-                let controls: Vec<_> = points.iter().map(|p| p.as_dvec3()).collect();
-                let path = spline(&controls, *curve, *spacing)?;
-                if path.len() > 5_000_000 {
-                    return Err(cantera_world::CanteraError::InvalidArgument(
-                        "the curve has more than 5000000 samples; increase spacing".into(),
-                    ));
-                }
-                w.sweep(&path, *radius, pat)?;
-            }
+    match kind {
+        ShapeKind::Box { hollow: false } => w.fill(&Cuboid(area), pat),
+        ShapeKind::Box { hollow: true } => w.fill_hollow(area, pat),
+        ShapeKind::Sphere => {
+            let ball = Ellipsoid {
+                center: (lo + hi + IVec3::ONE).as_dvec3() / 2.0,
+                radii: DVec3::splat(size.min_element() as f64 / 2.0),
+            };
+            w.fill(&Clip { inner: ball, area }, pat)
         }
-        Ok(())
-    })?;
-    Ok(edit.0)
+        ShapeKind::Cylinder { axis } => {
+            let u = axis.unit();
+            let base = mid * (IVec3::ONE - u) + lo * u;
+            let column = Cylinder {
+                base,
+                axis: *axis,
+                radius: across(size, *axis) as f64 / 2.0,
+                length: along(size, *axis),
+            };
+            w.fill(
+                &Clip {
+                    inner: column,
+                    area,
+                },
+                pat,
+            )
+        }
+        ShapeKind::Dome { hollow } => {
+            let center = IVec3::new(mid.x, lo.y, mid.z);
+            let radius = (size.x.min(size.z) as f64 / 2.0).min(size.y as f64);
+            w.fill(
+                &Clip {
+                    inner: dome(center, radius, *hollow),
+                    area,
+                },
+                pat,
+            )
+        }
+        ShapeKind::Torus { minor, axis } => {
+            let ring = Torus {
+                center: mid,
+                major: (across(size, *axis) as f64 / 2.0 - minor).max(0.0),
+                minor: minor.max(0.5),
+                axis: *axis,
+            };
+            w.fill(&Clip { inner: ring, area }, pat)
+        }
+        ShapeKind::Roof {
+            kind,
+            stairs,
+            slab,
+            full,
+        } => {
+            w.roof(area, *kind, stairs, slab, full.as_deref())?;
+        }
+        ShapeKind::Arch { rise, thickness } => w.arch(sel.a, sel.b, *rise, *thickness, pat)?,
+        ShapeKind::Sweep {
+            points,
+            radius,
+            curve,
+            spacing,
+        } => {
+            let controls: Vec<_> = points.iter().map(|p| p.as_dvec3()).collect();
+            let path = spline(&controls, *curve, *spacing)?;
+            if path.len() > 5_000_000 {
+                return Err(cantera_world::CanteraError::InvalidArgument(
+                    "the curve has more than 5000000 samples; increase spacing".into(),
+                ));
+            }
+            w.sweep(&path, *radius, pat)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

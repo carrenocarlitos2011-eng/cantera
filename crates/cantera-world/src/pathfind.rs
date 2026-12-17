@@ -176,6 +176,12 @@ pub fn find_path(
     Ok(path)
 }
 
+/// A smart road's ordered centerline and all block writes, including cuts.
+pub struct RoadPlan {
+    pub path: Vec<IVec3>,
+    pub blocks: Vec<(IVec3, BlockId)>,
+}
+
 impl World {
     /// A road from column `from` to column `to` (`x`, `z`) that follows the
     /// ground as `rules` allow: it picks the way with A*, lays `pat` on the
@@ -193,6 +199,24 @@ impl World {
         rules: &RoadRules,
         ignore: &[BlockId],
     ) -> Result<Vec<IVec3>> {
+        let plan = self.plan_smart_road(from, to, width, pat, slab, rules, ignore)?;
+        self.set_many(&plan.blocks);
+        Ok(plan.path)
+    }
+
+    /// Compute the same route and block writes as `road_smart` without
+    /// altering the world, including writes that reuse the existing block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_smart_road(
+        &self,
+        from: IVec2,
+        to: IVec2,
+        width: i32,
+        pat: &Pattern,
+        slab: Option<&Pattern>,
+        rules: &RoadRules,
+        ignore: &[BlockId],
+    ) -> Result<RoadPlan> {
         let fail = |msg: String| CanteraError::InvalidArgument(format!("road: {msg}"));
         if !rules.max_slope.is_finite() || rules.max_slope <= 0.0 {
             return Err(fail("max_slope must be a number above 0".into()));
@@ -324,8 +348,7 @@ impl World {
         all.extend(cells);
         all.sort_by_key(|(p, _)| (p.x, p.y, p.z));
         all.dedup_by_key(|(p, _)| *p);
-        self.set_many(&all);
-        Ok(path)
+        Ok(RoadPlan { path, blocks: all })
     }
 }
 

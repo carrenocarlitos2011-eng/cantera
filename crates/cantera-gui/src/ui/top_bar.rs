@@ -209,7 +209,10 @@ impl CanteraApp {
                                 let version =
                                     self.project.mc.map_or(i32::MAX, |mc| mc.data_version);
                                 match EntityDialog::from_world(kind, pos, world, version) {
-                                    Ok(dialog) => self.entity_dialog = Some(dialog),
+                                    Ok(dialog) => {
+                                        self.entity_dialog = Some(dialog);
+                                        self.viewport_edit.entity_popover = false;
+                                    }
                                     Err(e) => self.project.error = Some(entity_error_text(&e, s)),
                                 }
                             }

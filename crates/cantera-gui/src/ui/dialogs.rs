@@ -349,6 +349,7 @@ impl CanteraApp {
     pub(crate) fn shape_window(&mut self, ctx: &egui::Context) {
         let s = self.locale.strings();
         let (danger, has_sel) = (self.pal().danger, self.selection.is_some());
+        let selection = self.selection;
         let active = self.active.clone();
         let Some(d) = self.shape.as_mut() else {
             return;
@@ -372,10 +373,15 @@ impl CanteraApp {
                     s.shape_sweep,
                 ];
                 ui.horizontal_wrapped(|ui| {
-                    for (k, name) in ShapeKind::all().into_iter().zip(names) {
+                    for (mut k, name) in ShapeKind::all().into_iter().zip(names) {
                         if ui.selectable_label(d.kind.same_kind(&k), name).clicked()
                             && !d.kind.same_kind(&k)
                         {
+                            if let (ShapeKind::Sweep { points, .. }, Some(sel)) =
+                                (&mut k, selection)
+                            {
+                                *points = vec![sel.a, sel.b];
+                            }
                             d.kind = k;
                         }
                     }
@@ -450,6 +456,7 @@ impl CanteraApp {
                         curve,
                         spacing,
                     } => {
+                        ui.weak(s.curve_node_hint);
                         ui.horizontal(|ui| {
                             ui.label(s.sweep_radius);
                             ui.add(egui::DragValue::new(radius).range(0.0..=32.0).speed(0.1));
@@ -459,9 +466,13 @@ impl CanteraApp {
                             ui.selectable_value(
                                 curve,
                                 cantera_world::CurveKind::CatmullRom,
-                                "Catmull–Rom",
+                                s.curve_catmull_rom,
                             );
-                            ui.selectable_value(curve, cantera_world::CurveKind::Bezier, "Bézier");
+                            ui.selectable_value(
+                                curve,
+                                cantera_world::CurveKind::Bezier,
+                                s.curve_bezier,
+                            );
                             ui.selectable_value(
                                 curve,
                                 cantera_world::CurveKind::Polyline,
@@ -574,68 +585,78 @@ impl CanteraApp {
         let mut open = true;
         let mut apply = false;
         let mut new_chest_item = String::new();
-        egui::Window::new(title.trim_end_matches('…'))
+        let mut window = egui::Window::new(title.trim_end_matches('…'))
             .open(&mut open)
-            .resizable(true)
-            .show(ctx, |ui| {
-                let Some(d) = self.entity_dialog.as_mut() else {
-                    return;
-                };
-                match d.kind {
-                    EntityKind::Sign => {
-                        crate::ui::entity_editors::wysiwyg_sign_canvas(
-                            ui,
-                            &mut d.lines,
-                            &d.color,
-                            d.glow,
-                        );
-                        ui.checkbox(&mut d.glow, s.entity_glow);
-                    }
-                    EntityKind::Chest | EntityKind::Barrel => {
-                        let mut bf = crate::ui::block_field::BlockFieldCtx {
-                            ctx,
-                            pal: &pal,
-                            s,
-                            thumbs: &mut self.thumbs,
-                            catalog: &mut self.catalog,
-                            active_eyedropper_field: &mut self.eyedropper_field,
-                        };
-                        crate::ui::entity_editors::chest_grid_ui(
-                            ui,
-                            &pal,
-                            s,
-                            &mut d.items,
-                            &mut new_chest_item,
-                            &mut bf,
-                        );
-                        d.item_origins.resize(d.items.len(), None);
-                    }
-                    EntityKind::Banner => {
-                        Self::banner_editor_ui(ui, ctx, d, &mut self.banner_preview, s);
-                    }
+            .resizable(true);
+        if self.viewport_edit.entity_popover {
+            let Some(anchor) = self.viewport_edit.entity_anchor else {
+                return;
+            };
+            window = window
+                .fixed_pos(anchor + egui::vec2(14.0, 12.0))
+                .order(egui::Order::Foreground)
+                .collapsible(false);
+        }
+        window.show(ctx, |ui| {
+            let Some(d) = self.entity_dialog.as_mut() else {
+                return;
+            };
+            match d.kind {
+                EntityKind::Sign => {
+                    crate::ui::entity_editors::wysiwyg_sign_canvas(
+                        ui,
+                        &mut d.lines,
+                        &d.color,
+                        d.glow,
+                    );
+                    ui.checkbox(&mut d.glow, s.entity_glow);
                 }
-                let Some(d) = self.entity_dialog.as_mut() else {
-                    return;
-                };
-                if d.kind == EntityKind::Sign {
-                    ui.horizontal(|ui| {
-                        ui.label(s.entity_color);
-                        egui::ComboBox::from_id_salt("entity_color")
-                            .selected_text(d.color.as_str())
-                            .show_ui(ui, |ui| {
-                                for dye in cantera_world::DYES {
-                                    ui.selectable_value(&mut d.color, dye.to_string(), dye);
-                                }
-                            });
-                    });
+                EntityKind::Chest | EntityKind::Barrel => {
+                    let mut bf = crate::ui::block_field::BlockFieldCtx {
+                        ctx,
+                        pal: &pal,
+                        s,
+                        thumbs: &mut self.thumbs,
+                        catalog: &mut self.catalog,
+                        active_eyedropper_field: &mut self.eyedropper_field,
+                    };
+                    crate::ui::entity_editors::chest_grid_ui(
+                        ui,
+                        &pal,
+                        s,
+                        &mut d.items,
+                        &mut new_chest_item,
+                        &mut bf,
+                    );
+                    d.item_origins.resize(d.items.len(), None);
                 }
-                if let Some(error) = &d.error {
-                    ui.colored_label(egui::Color32::RED, error);
+                EntityKind::Banner => {
+                    Self::banner_editor_ui(ui, ctx, d, &mut self.banner_preview, s);
                 }
-                apply = ui.button(s.apply).clicked();
-            });
+            }
+            let Some(d) = self.entity_dialog.as_mut() else {
+                return;
+            };
+            if d.kind == EntityKind::Sign {
+                ui.horizontal(|ui| {
+                    ui.label(s.entity_color);
+                    egui::ComboBox::from_id_salt("entity_color")
+                        .selected_text(d.color.as_str())
+                        .show_ui(ui, |ui| {
+                            for dye in cantera_world::DYES {
+                                ui.selectable_value(&mut d.color, dye.to_string(), dye);
+                            }
+                        });
+                });
+            }
+            if let Some(error) = &d.error {
+                ui.colored_label(egui::Color32::RED, error);
+            }
+            apply = ui.button(s.apply).clicked();
+        });
         if !open {
             self.entity_dialog = None;
+            self.viewport_edit.entity_popover = false;
             return;
         }
         if apply {
@@ -645,6 +666,7 @@ impl CanteraApp {
                     match d.edit(world, version) {
                         Ok(edit) => {
                             self.entity_dialog = None;
+                            self.viewport_edit.entity_popover = false;
                             self.apply_edit(edit);
                         }
                         Err(e) => {
@@ -1029,6 +1051,7 @@ impl CanteraApp {
             .min_size([260.0, 220.0])
             .show(ctx, |ui| {
                 ui.weak(s.road_hint);
+                ui.weak(s.curve_node_hint);
                 egui::Grid::new("road_params")
                     .num_columns(2)
                     .show(ui, |ui| {

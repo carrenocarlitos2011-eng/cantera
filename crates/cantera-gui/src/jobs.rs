@@ -14,7 +14,7 @@ use cantera_core::{
     ModelParams, Pipeline, Report, Stage, TextureLibrary, Warning,
 };
 use cantera_world::{
-    CheckOptions, CheckReport, EditedWorld, IBox, Template, UVec3, World, WorldOptions,
+    CheckOptions, CheckReport, EditedWorld, IBox, IVec3, Template, UVec3, World, WorldOptions,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -119,12 +119,17 @@ pub enum Job {
         op: crate::panels::terrain::TerrainOp,
         revision: u64,
     },
-    /// Lays a road through `points` (`x`, `z`) on what `world` shows.
+    /// Lays a road through `points` (`x`, `y`, `z`) on what `world` shows.
     Road {
         world: EditedWorld,
-        points: Vec<cantera_world::IVec2>,
+        points: Vec<IVec3>,
         params: crate::panels::road::RoadParams,
         revision: u64,
+    },
+    RoadPreview {
+        world: EditedWorld,
+        points: Vec<IVec3>,
+        params: crate::panels::road::RoadParams,
     },
     /// Pastes a template at one spot or scattered over a region.
     Paste {
@@ -157,6 +162,7 @@ impl Job {
             Job::Check { .. } => 5,
             Job::Render { .. } => 6,
             Job::Terrain { .. } | Job::Road { .. } | Job::Paste { .. } => 7,
+            Job::RoadPreview { .. } => 8,
         }
     }
 }
@@ -211,6 +217,7 @@ pub enum Output {
         edit: cantera_world::WorldEdit,
         revision: u64,
     },
+    RoadPreview(Arc<[crate::view::render::OverlayVertex]>),
 }
 
 pub enum Event {
@@ -533,9 +540,20 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             params,
             revision,
         } => Ok(Output::Terrain {
-            edit: crate::panels::road::road_edit(&world, &points, &params)?,
+            edit: crate::panels::road::road_from_nodes(&world, &points, &params)?,
             revision,
         }),
+        Job::RoadPreview {
+            world,
+            points,
+            params,
+        } => {
+            let blocks = crate::panels::road::smart_preview(&world, &points, &params);
+            let mesh = blocks
+                .ok()
+                .map_or_else(Arc::default, crate::view::render::ghost_vertices);
+            Ok(Output::RoadPreview(mesh))
+        }
         Job::Paste {
             world,
             target,

@@ -3,7 +3,9 @@
 
 use crate::view::mesher::FACE_DIRS;
 use crate::view::pick::{neighbor, Hit};
-use cantera_world::{BlockId, EditKind, EditedWorld, IBox, Template, WorldChange, WorldEdit};
+use cantera_world::{
+    BlockId, EditKind, EditedWorld, IBox, Orient, PasteMode, Template, WorldChange, WorldEdit,
+};
 use glam::{IVec3, Vec3};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -13,6 +15,56 @@ pub const Y_MAX: i32 = 319;
 
 fn in_height(p: IVec3) -> bool {
     (Y_MIN..=Y_MAX).contains(&p.y)
+}
+
+pub fn cycle_block_orientation(block: BlockId, half: bool) -> Option<BlockId> {
+    use cantera_core::blockstate::{base_id, join, properties};
+
+    let name = block.name();
+    let mut props = properties(&name);
+    let choices: &[(&str, &[&str])] = if half {
+        &[("half", &["bottom", "top"])]
+    } else {
+        &[
+            ("facing", &["north", "east", "south", "west"]),
+            ("axis", &["y", "x", "z"]),
+        ]
+    };
+    for &(key, values) in choices {
+        if let Some(value) = props.get_mut(key) {
+            if let Some(i) = values.iter().position(|v| *v == value) {
+                *value = values[(i + 1) % values.len()].into();
+                return Some(BlockId::intern(&join(base_id(&name), &props)));
+            }
+        }
+    }
+    None
+}
+
+pub enum NodeEdit {
+    Insert(usize),
+    Move(usize, IVec3),
+    Delete(usize),
+}
+
+pub fn node_midpoint(a: IVec3, b: IVec3) -> Vec3 {
+    (a.as_vec3() + b.as_vec3()) * 0.5
+}
+
+pub fn edit_control_node(nodes: &mut Vec<IVec3>, edit: NodeEdit) {
+    match edit {
+        NodeEdit::Insert(i) if i < nodes.len().saturating_sub(1) => {
+            nodes.insert(
+                i + 1,
+                node_midpoint(nodes[i], nodes[i + 1]).round().as_ivec3(),
+            );
+        }
+        NodeEdit::Move(i, p) if i < nodes.len() => nodes[i] = p,
+        NodeEdit::Delete(i) if i < nodes.len() => {
+            nodes.remove(i);
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -437,7 +489,9 @@ impl Selection {
 
     pub fn len(&self) -> u64 {
         let d = self.max().as_i64vec3() - self.min().as_i64vec3() + 1;
-        d.x as u64 * d.y as u64 * d.z as u64
+        (d.x as u64)
+            .saturating_mul(d.y as u64)
+            .saturating_mul(d.z as u64)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -501,6 +555,72 @@ pub fn selection_to_template(
     Some(world.materialize().copy_region(b, anchor.position(&b)))
 }
 
+/// Move the selected blocks or transform them around the center of their
+/// footprint. A half-cell difference is rounded toward the original minimum.
+pub fn transform_selection(
+    sel: Selection,
+    world: &EditedWorld,
+    offset: IVec3,
+    orient: Orient,
+    clone: bool,
+) -> Option<(WorldEdit, Selection)> {
+    let source = sel.to_box()?;
+    let checked = |p: glam::I64Vec3| (p == p.as_ivec3().as_i64vec3()).then(|| p.as_ivec3());
+    let template = world.materialize().copy_region(source, source.min);
+    let rotated = template.placed_bounds(IVec3::ZERO, orient);
+    let old_span = source.max.as_i64vec3() - source.min.as_i64vec3();
+    let new_span = rotated.max.as_i64vec3() - rotated.min.as_i64vec3();
+    let target_min =
+        checked(source.min.as_i64vec3() + (old_span - new_span) / 2 + offset.as_i64vec3())?;
+    let at = checked(target_min.as_i64vec3() - rotated.min.as_i64vec3())?;
+    let target_max = checked(at.as_i64vec3() + rotated.max.as_i64vec3())?;
+    let dest = IBox::new(target_min, target_max);
+    if !in_height(dest.min)
+        || !in_height(dest.max)
+        || (clone && source.intersect(&dest).is_some())
+        || (offset == IVec3::ZERO && orient.is_identity())
+    {
+        return None;
+    }
+    let (edit, _) = crate::world_ops::op_edit(world, |w| {
+        // Clearing existing destination entities also handles a replacement
+        // whose old and new block states happen to be identical.
+        let entities: Vec<_> = w
+            .entities(Some(&dest))
+            .into_iter()
+            .map(|(pos, _)| pos)
+            .collect();
+        for pos in entities {
+            if clone {
+                let d = pos - at;
+                let (x, z) = orient.unoffset(d.x, d.z);
+                let from = source.min + IVec3::new(x, d.y, z);
+                if template.cells().get(from).is_air() {
+                    continue;
+                }
+            }
+            w.set(pos, BlockId::AIR);
+        }
+        if !clone {
+            w.clear_box(source);
+        }
+        let mode = if clone {
+            PasteMode::IgnoreAir
+        } else {
+            PasteMode::Replace
+        };
+        Ok(w.paste(&template, at, orient, mode))
+    })
+    .ok()?;
+    Some((
+        edit,
+        Selection {
+            a: dest.min,
+            b: dest.max,
+        },
+    ))
+}
+
 /// Every cell of the selection becomes an edit of `block` (air included).
 pub fn fill_selection(sel: Selection, block: BlockId, world: &EditedWorld) -> WorldEdit {
     match sel.to_box() {
@@ -553,6 +673,74 @@ pub fn hollow_selection(sel: Selection, world: &EditedWorld) -> WorldEdit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycle_block_orientation_rotates_facing_axis_and_half() {
+        let mut stairs = id("oak_stairs[facing=north,half=bottom]");
+        for facing in ["east", "south", "west", "north"] {
+            stairs = cycle_block_orientation(stairs, false).unwrap();
+            assert!(stairs.name().contains(&format!("facing={facing}")));
+        }
+        let top = cycle_block_orientation(stairs, true).unwrap();
+        assert!(top.name().contains("half=top"));
+        assert_eq!(cycle_block_orientation(top, true), Some(stairs));
+        let mut log = id("oak_log[axis=y]");
+        for axis in ["x", "z", "y"] {
+            log = cycle_block_orientation(log, false).unwrap();
+            assert!(log.name().contains(&format!("axis={axis}")));
+        }
+        assert_eq!(cycle_block_orientation(id("stone"), false), None);
+        assert_eq!(cycle_block_orientation(id("stone"), true), None);
+    }
+
+    #[test]
+    fn control_node_insert_drag_and_delete_preserve_curve_order() {
+        let mut nodes = vec![IVec3::ZERO, IVec3::X * 4, IVec3::X * 8];
+        edit_control_node(&mut nodes, NodeEdit::Insert(0));
+        assert_eq!(
+            nodes,
+            [IVec3::ZERO, IVec3::X * 2, IVec3::X * 4, IVec3::X * 8]
+        );
+        edit_control_node(&mut nodes, NodeEdit::Move(1, IVec3::Y));
+        edit_control_node(&mut nodes, NodeEdit::Delete(2));
+        assert_eq!(nodes, [IVec3::ZERO, IVec3::Y, IVec3::X * 8]);
+    }
+
+    #[test]
+    fn selection_clone_and_rotate_90_preserve_blocks_and_entities() {
+        let mut base = World::new();
+        let stairs = id("oak_stairs[facing=north,half=bottom]");
+        base.set(IVec3::ZERO, stairs);
+        base.set(IVec3::X, id("oak_sign[rotation=0]"));
+        let nbt = cantera_world::sign(&["shop"], false, "black", false, 4000).unwrap();
+        base.set_entity(IVec3::X, nbt.clone());
+        let mut world = EditedWorld::new(Arc::new(base));
+        let sel = Selection {
+            a: IVec3::ZERO,
+            b: IVec3::X,
+        };
+        let offset = IVec3::X * 4;
+        let (edit, bounds) = transform_selection(
+            sel,
+            &world,
+            offset,
+            cantera_world::Orient::turned(90).unwrap(),
+            true,
+        )
+        .unwrap();
+        let mut history = cantera_world::WorldEditStack::new(1 << 20);
+        history.push(&mut world, edit);
+        assert_eq!(world.get(IVec3::ZERO), stairs);
+        assert_eq!(world.entity(IVec3::X), Some(&nbt));
+        assert_eq!(bounds.b, offset + IVec3::Z);
+        assert!(world.get(offset).name().contains("facing=east"));
+        assert!(world.get(bounds.b).name().contains("rotation=4"));
+        assert_eq!(world.entity(bounds.b), Some(&nbt));
+        history.undo(&mut world);
+        assert!(world.get(bounds.b).is_air());
+        assert!(world.entity(bounds.b).is_none());
+        assert_eq!(world.entity(IVec3::X), Some(&nbt));
+    }
 
     #[test]
     fn floating_ui_blocks_viewport_clicks() {

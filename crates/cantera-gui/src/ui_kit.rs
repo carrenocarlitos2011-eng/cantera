@@ -343,6 +343,44 @@ pub fn block_label_with_chips(
     .response
 }
 
+/// Smoothly animates a sliding tab indicator X coordinate over ~150 ms.
+pub fn animate_tab_x(
+    ctx: &egui::Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    target_x: f32,
+) -> f32 {
+    ctx.animate_value_with_time(egui::Id::unique(id), target_x, 0.15)
+}
+
+/// Smoothly animates a 0..1 progress/percentage bar value over ~140 ms.
+pub fn animate_fraction(
+    ctx: &egui::Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    target: f32,
+) -> f32 {
+    ctx.animate_value_with_time(egui::Id::unique(id), target.clamp(0.0, 1.0), 0.14)
+}
+
+/// Smoothly animates hover elevation (0.0..=1.0) over ~120 ms.
+pub fn animate_hover_lift(
+    ctx: &egui::Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    hovered: bool,
+) -> f32 {
+    ctx.animate_bool_with_time(egui::Id::unique(id), hovered, 0.12)
+}
+
+/// Returns a gentle 0.45..=1.0 pulse factor when a background job is active,
+/// requesting repaints only while `active` is true (zero idle cost).
+pub fn job_pulse(ctx: &egui::Context, active: bool) -> f32 {
+    if !active {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    let t = ctx.input(|i| i.time) as f32;
+    0.725 + 0.275 * (t * 4.0).sin()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

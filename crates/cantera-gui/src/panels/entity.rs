@@ -78,7 +78,7 @@ fn block_base(block: BlockId) -> String {
         .to_string()
 }
 
-fn compatible_block(kind: EntityKind, block: BlockId) -> bool {
+pub fn compatible_block(kind: EntityKind, block: BlockId) -> bool {
     let name = block_base(block);
     match kind {
         EntityKind::Sign => name.ends_with("_sign"),
