@@ -1,7 +1,8 @@
 //! What the app remembers between runs, and where Minecraft's jars are.
 
 use crate::i18n::Locale;
-use crate::theme::ThemeMode;
+use crate::theme::{AccentPreset, Density, ThemeMode};
+use crate::workspaces::{PanelLayout, WorkspacePreset};
 use cantera_core::textures::jar_version;
 use cantera_core::version::{self, McVersion};
 use cantera_core::{GridParams, ModelParams};
@@ -12,7 +13,88 @@ pub const STORAGE_KEY: &str = "cantera-settings";
 /// A jar is usable for textures when it has the game's block assets.
 const PROBE: &str = "assets/minecraft/blockstates/stone.json";
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_swatch_size() -> f32 {
+    22.0
+}
+
+fn default_console_font_size() -> f32 {
+    12.5
+}
+
+pub const MAX_RECENT_PROJECTS: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProject {
+    pub path: PathBuf,
+    pub kind_badge: String,
+    pub dims: [u32; 3],
+    pub blocks: u64,
+    pub saved_epoch_secs: u64,
+    pub thumb_png: Option<PathBuf>,
+}
+
+pub fn push_recent_project(list: &mut Vec<RecentProject>, entry: RecentProject) {
+    list.retain(|r| r.path != entry.path);
+    list.insert(0, entry);
+    list.truncate(MAX_RECENT_PROJECTS);
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarSize {
+    Small28,
+    #[default]
+    Medium36,
+    Large44,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolbarDock {
+    #[default]
+    LeftVertical,
+    TopHorizontal,
+    BottomCenterDock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolbarConfig {
+    pub size: ToolbarSize,
+    pub dock: ToolbarDock,
+    pub show_labels: bool,
+    pub show_shortcut_badges: bool,
+}
+
+impl Default for ToolbarConfig {
+    fn default() -> Self {
+        Self {
+            size: ToolbarSize::Medium36,
+            dock: ToolbarDock::LeftVertical,
+            show_labels: false,
+            show_shortcut_badges: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MaterialViewMode {
+    #[default]
+    List,
+    Grid,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuantityUnit {
+    #[default]
+    Blocks,
+    Stacks64,
+    Shulkers1728,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Client jars for textures (and for "Generate from my jars…").
@@ -30,6 +112,76 @@ pub struct Settings {
     pub locale: Locale,
     /// Dark or light look.
     pub theme: ThemeMode,
+    /// Accent color preset.
+    pub accent: AccentPreset,
+    /// Floating card opacity (`0.88..=0.96`).
+    #[serde(default = "default_card_opacity")]
+    pub card_opacity: f32,
+    /// Global UI scale (`0.80..=1.50`).
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    /// Spacing density profile.
+    pub density: Density,
+    /// Active workspace preset.
+    pub workspace: WorkspacePreset,
+    /// Persistent panel open/closed state and widths.
+    pub layout: PanelLayout,
+    /// Starred block IDs in the unified block catalog.
+    pub favorite_blocks: Vec<String>,
+    /// Recently used block IDs (LRU capped at 16).
+    pub recent_blocks: Vec<String>,
+    /// Materials panel / catalog display mode.
+    pub material_view_mode: MaterialViewMode,
+    /// Thumbnail size in Materials & Catalog (`20.0..=72.0`).
+    #[serde(default = "default_swatch_size")]
+    pub swatch_size: f32,
+    /// Quantity unit in Materials (Blocks / Stacks / Shulkers).
+    pub quantity_unit: QuantityUnit,
+    /// Configurable floating/docked tool rail.
+    pub toolbar: ToolbarConfig,
+    /// Python console font size (`11.0..=20.0`).
+    #[serde(default = "default_console_font_size")]
+    pub console_font_size: f32,
+    /// Whether the Python console is docked in the bottom panel.
+    pub docked_console: bool,
+    /// Recently opened/saved projects (max 12).
+    pub recent_projects: Vec<RecentProject>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            jars: Vec::new(),
+            packs: Vec::new(),
+            colors: None,
+            last_dir: None,
+            model: ModelParams::default(),
+            grid: GridParams::default(),
+            first_run_done: false,
+            python: None,
+            locale: Locale::default(),
+            theme: ThemeMode::default(),
+            accent: AccentPreset::default(),
+            card_opacity: default_card_opacity(),
+            ui_scale: default_ui_scale(),
+            density: Density::default(),
+            workspace: WorkspacePreset::default(),
+            layout: PanelLayout::default(),
+            favorite_blocks: Vec::new(),
+            recent_blocks: Vec::new(),
+            material_view_mode: MaterialViewMode::default(),
+            swatch_size: default_swatch_size(),
+            quantity_unit: QuantityUnit::default(),
+            toolbar: ToolbarConfig::default(),
+            console_font_size: default_console_font_size(),
+            docked_console: false,
+            recent_projects: Vec::new(),
+        }
+    }
+}
+
+fn default_card_opacity() -> f32 {
+    0.93
 }
 
 /// Remembers what was last written, so settings are saved as soon as they
@@ -301,5 +453,48 @@ mod tests {
         assert_eq!(s.theme, ThemeMode::Dark);
         assert_eq!(s.locale, Locale::Es);
         assert!(s.first_run_done);
+    }
+
+    #[test]
+    fn old_settings_default_to_normal_density_and_unit_scale() {
+        let s: Settings = serde_json::from_str(r#"{"locale":"En"}"#).unwrap();
+        assert_eq!(s.ui_scale, 1.0);
+        assert_eq!(s.density, Density::Normal);
+        assert_eq!(s.workspace, WorkspacePreset::Conversion3D);
+        assert!(s.layout.left_open && s.layout.right_open && !s.layout.bottom_open);
+    }
+
+    #[test]
+    fn recent_projects_dedup_by_path_and_cap_at_12() {
+        let mut list = Vec::new();
+        for i in 0..15 {
+            push_recent_project(
+                &mut list,
+                RecentProject {
+                    path: PathBuf::from(format!("p{i}.cantera")),
+                    kind_badge: "CANTERA".into(),
+                    dims: [10, 20, 30],
+                    blocks: 100,
+                    saved_epoch_secs: i,
+                    thumb_png: None,
+                },
+            );
+        }
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0].path, PathBuf::from("p14.cantera"));
+        push_recent_project(
+            &mut list,
+            RecentProject {
+                path: PathBuf::from("p5.cantera"),
+                kind_badge: "CANTERA".into(),
+                dims: [10, 20, 30],
+                blocks: 200,
+                saved_epoch_secs: 99,
+                thumb_png: None,
+            },
+        );
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0].path, PathBuf::from("p5.cantera"));
+        assert_eq!(list[0].blocks, 200);
     }
 }

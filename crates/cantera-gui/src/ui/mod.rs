@@ -1,0 +1,14 @@
+//! UI rendering submodules for [`crate::app::CanteraApp`].
+
+pub mod block_field;
+pub mod bottom_panel;
+pub mod catalog;
+pub mod dialogs;
+pub mod entity_editors;
+pub mod export_hub;
+pub mod left_panel;
+pub mod materials;
+pub mod overlays;
+pub mod toolbar;
+pub mod top_bar;
+pub mod welcome;

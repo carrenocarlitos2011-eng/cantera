@@ -84,6 +84,10 @@ impl Thumbs {
         }
     }
 
+    pub fn generation(&self) -> usize {
+        self.generation.load(Ordering::Relaxed)
+    }
+
     pub fn cancel_pending(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.pending.clear();
@@ -113,7 +117,7 @@ impl Thumbs {
             return Some(texture.clone());
         }
         self.request(id);
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
         None
     }
 }

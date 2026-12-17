@@ -59,7 +59,7 @@ pub use edited::{EditedWorld, WorldChange, WorldEdit, WorldEditStack};
 pub use edits_file::{EditEntry, EditsFile, EDITS_FORMAT};
 pub use entities::{
     banner, banner_pattern_name, container, from_file as entity_from_file, sign, Nbt,
-    CONTAINER_SLOTS, DYES, MAX_SIGN_LINE,
+    BANNER_PATTERNS, CONTAINER_SLOTS, DYES, MAX_PATTERNS, MAX_SIGN_LINE,
 };
 pub use export::{write_litematic, write_schem, PartInfo, PartsSummary, SaveSummary, NBT_TILE_MAX};
 pub use geom::IBox;

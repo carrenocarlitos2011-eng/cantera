@@ -43,6 +43,40 @@ pub fn search<'a>(
         .collect()
 }
 
+/// Search catalog ids using technical id and localized human names.
+pub fn search_localized<'a>(
+    catalog: &'a BlockCatalog,
+    query: &str,
+    family_filter: Option<Family>,
+    lang: crate::lang::UiLang,
+    limit: usize,
+) -> Vec<&'a CatalogBlock> {
+    let norm_query = normalize_name(query);
+    let mut matches: Vec<_> = catalog
+        .blocks()
+        .iter()
+        .filter_map(|block| {
+            if family_filter.is_some_and(|filter| family(&block.info.id) != filter) {
+                return None;
+            }
+            if !catalog.names().matches_query(&block.info.id, query, lang) {
+                return None;
+            }
+            let name = normalize_name(&block.info.id);
+            let rank = match_name(&name, &norm_query).unwrap_or(4);
+            Some((rank, block))
+        })
+        .collect();
+    matches.sort_by(|(rank_a, a), (rank_b, b)| {
+        rank_a.cmp(rank_b).then_with(|| a.info.id.cmp(&b.info.id))
+    });
+    matches
+        .into_iter()
+        .take(limit)
+        .map(|(_, block)| block)
+        .collect()
+}
+
 /// Return the closest catalog ids, combining edit distance and search rank.
 pub fn suggest(catalog: &BlockCatalog, name: &str, n: usize) -> Vec<String> {
     let query = normalize_name(name);
@@ -131,6 +165,7 @@ pub struct BlockCatalog {
     jars: Vec<PathBuf>,
     packs: Vec<PathBuf>,
     baked: Option<Arc<crate::model::BakedCache>>,
+    names: Arc<crate::lang::BlockNames>,
     measured_colors: Arc<OnceLock<crate::blocks::BlockTable>>,
 }
 
@@ -225,11 +260,13 @@ impl BlockCatalog {
             packs,
             Arc::new(crate::report::NoReport),
         )?));
+        let names = Arc::new(crate::lang::BlockNames::from_archives(jars, packs)?);
         Ok(BlockCatalog {
             blocks,
             jars: jars.to_vec(),
             packs: packs.to_vec(),
             baked,
+            names,
             measured_colors: Arc::new(OnceLock::new()),
         })
     }
@@ -250,6 +287,7 @@ impl BlockCatalog {
             jars,
             packs,
             baked: None,
+            names: Arc::new(crate::lang::BlockNames::empty()),
             measured_colors: Arc::new(OnceLock::new()),
         }
     }
@@ -273,6 +311,12 @@ impl BlockCatalog {
     }
     pub fn baked(&self) -> Option<&crate::model::BakedCache> {
         self.baked.as_deref()
+    }
+    pub fn names(&self) -> &crate::lang::BlockNames {
+        &self.names
+    }
+    pub fn names_arc(&self) -> &Arc<crate::lang::BlockNames> {
+        &self.names
     }
 
     /// Per-face measurements are computed once for this catalog instance.

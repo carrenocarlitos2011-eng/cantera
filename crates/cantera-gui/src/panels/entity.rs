@@ -2,7 +2,7 @@
 
 use cantera_world::{
     banner, banner_pattern_name, container, sign, BlockId, CanteraError, EditedWorld, IVec3,
-    Result, WorldEdit, DYES,
+    Result, WorldEdit, DYES, MAX_PATTERNS,
 };
 use fastnbt::Value;
 use std::collections::HashMap;
@@ -43,6 +43,7 @@ pub struct EntityDialog {
     pub item_origins: Vec<Option<usize>>,
     pub patterns: Vec<(String, String)>,
     pub pattern_origins: Vec<Option<usize>>,
+    pub new_pattern_color: String,
     pub error: Option<String>,
     original: Option<(BlockId, Value)>,
     baseline: Option<(BlockId, Option<Value>)>,
@@ -280,6 +281,34 @@ fn merge_entity(
 }
 
 impl EntityDialog {
+    pub fn add_pattern(&mut self, pattern: &str) {
+        if self.patterns.len() >= MAX_PATTERNS {
+            return;
+        }
+        self.patterns
+            .push((pattern.to_owned(), self.new_pattern_color.clone()));
+        self.pattern_origins.push(None);
+    }
+
+    pub fn remove_pattern(&mut self, index: usize) {
+        if index < self.patterns.len() {
+            self.patterns.remove(index);
+            self.pattern_origins.remove(index);
+        }
+    }
+
+    pub fn move_pattern(&mut self, from: usize, to: usize) {
+        if from < self.patterns.len() && to < self.patterns.len() && from != to {
+            self.patterns.swap(from, to);
+            self.pattern_origins.swap(from, to);
+        }
+    }
+
+    pub fn clear_patterns(&mut self) {
+        self.patterns.clear();
+        self.pattern_origins.clear();
+    }
+
     pub fn new(kind: EntityKind, pos: IVec3) -> Self {
         Self {
             kind,
@@ -291,6 +320,7 @@ impl EntityDialog {
             item_origins: Vec::new(),
             patterns: Vec::new(),
             pattern_origins: Vec::new(),
+            new_pattern_color: "white".into(),
             error: None,
             original: None,
             baseline: None,
@@ -311,6 +341,11 @@ impl EntityDialog {
         if kind == EntityKind::Banner {
             if let Some(color) = banner_color(world.get(pos)) {
                 dialog.color = color;
+            } else {
+                dialog.color = "white".into();
+            }
+            if dialog.color == "white" {
+                dialog.new_pattern_color = "black".into();
             }
         }
         let Some(value) = world.entity(pos) else {

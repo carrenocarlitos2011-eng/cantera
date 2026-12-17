@@ -14,6 +14,52 @@ const SURVIVAL_EXCLUDE: &str = include_str!("../data/palettes/survival-exclude.t
 /// Built-in palette names accepted by `--palette`.
 pub const PRESETS: &[&str] = &["all", "survival", "wool", "concrete", "terracotta"];
 
+/// Six representative block IDs for visual palette preset cards.
+pub fn representative_blocks(preset: &str) -> &'static [&'static str; 6] {
+    match preset {
+        "wool" => &[
+            "minecraft:white_wool",
+            "minecraft:red_wool",
+            "minecraft:yellow_wool",
+            "minecraft:lime_wool",
+            "minecraft:light_blue_wool",
+            "minecraft:purple_wool",
+        ],
+        "concrete" => &[
+            "minecraft:white_concrete",
+            "minecraft:orange_concrete",
+            "minecraft:yellow_concrete",
+            "minecraft:cyan_concrete",
+            "minecraft:blue_concrete",
+            "minecraft:magenta_concrete",
+        ],
+        "terracotta" => &[
+            "minecraft:terracotta",
+            "minecraft:red_terracotta",
+            "minecraft:orange_terracotta",
+            "minecraft:yellow_terracotta",
+            "minecraft:cyan_terracotta",
+            "minecraft:brown_terracotta",
+        ],
+        "survival" => &[
+            "minecraft:stone",
+            "minecraft:oak_planks",
+            "minecraft:bricks",
+            "minecraft:copper_block",
+            "minecraft:deepslate_tiles",
+            "minecraft:white_concrete",
+        ],
+        _ => &[
+            "minecraft:stone",
+            "minecraft:oak_planks",
+            "minecraft:bricks",
+            "minecraft:gold_block",
+            "minecraft:diamond_block",
+            "minecraft:white_wool",
+        ],
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlockColor {
     pub id: String,
@@ -235,6 +281,95 @@ fn lookup<'a>(table: &'a BlockTable, ids: Vec<String>, report: &dyn Report) -> V
     found
 }
 
+fn state_prop<'a>(props: &'a str, key: &str) -> Option<&'a str> {
+    props.split(',').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k.trim() == key).then(|| v.trim())
+    })
+}
+
+/// Light emission level (`0..=15`) of a Minecraft block id (with optional `[prop=val,...]`).
+pub fn block_emission(id: &str) -> u8 {
+    let (raw_name, props) = match id.split_once('[') {
+        Some((name, rest)) => (name, rest.strip_suffix(']').unwrap_or(rest)),
+        None => (id, ""),
+    };
+    let name = raw_name.strip_prefix("minecraft:").unwrap_or(raw_name);
+    match name {
+        "lava"
+        | "glowstone"
+        | "shroomlight"
+        | "sea_lantern"
+        | "ochre_froglight"
+        | "pearlescent_froglight"
+        | "verdant_froglight"
+        | "lantern"
+        | "beacon"
+        | "conduit"
+        | "jack_o_lantern" => 15,
+        "torch" | "wall_torch" | "end_rod" => 14,
+        "soul_lantern" | "soul_torch" | "soul_wall_torch" | "crying_obsidian" => 10,
+        "amethyst_cluster" => 5,
+        "magma_block" => 3,
+        "redstone_torch" | "redstone_wall_torch" => {
+            if state_prop(props, "lit") == Some("false") {
+                0
+            } else {
+                7
+            }
+        }
+        "redstone_lamp" => {
+            if state_prop(props, "lit") == Some("true") {
+                15
+            } else {
+                0
+            }
+        }
+        "campfire" => {
+            if state_prop(props, "lit") == Some("false") {
+                0
+            } else {
+                15
+            }
+        }
+        "soul_campfire" => {
+            if state_prop(props, "lit") == Some("false") {
+                0
+            } else {
+                10
+            }
+        }
+        "respawn_anchor" => state_prop(props, "charges")
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|&c| c > 0)
+            .map_or(0, |c| (c.min(4) * 4).saturating_sub(1)),
+        "cave_vines" | "cave_vines_plant" => {
+            if state_prop(props, "berries") == Some("true") {
+                14
+            } else {
+                0
+            }
+        }
+        "sculk_catalyst" => {
+            if state_prop(props, "bloom") == Some("true") {
+                6
+            } else {
+                0
+            }
+        }
+        _ if (name == "candle" || name.ends_with("_candle") || name.ends_with("_candle_cake"))
+            && state_prop(props, "lit") == Some("true") =>
+        {
+            let count = state_prop(props, "candles")
+                .and_then(|v| v.parse::<u8>().ok())
+                .unwrap_or(1)
+                .clamp(1, 4);
+            count * 3
+        }
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,5 +567,49 @@ mod tests {
                 "{name}: {r:?}"
             );
         }
+    }
+
+    #[test]
+    fn every_palette_preset_has_6_valid_representative_blocks() {
+        let table = BlockTable::bundled().unwrap();
+        for p in PRESETS {
+            let blocks = representative_blocks(p);
+            assert_eq!(blocks.len(), 6);
+            for id in blocks {
+                assert!(
+                    table.get(id).is_some(),
+                    "preset {p} representative block {id} missing from bundled table"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn emissive_blocks_respect_lit_and_charges_states() {
+        assert_eq!(block_emission("minecraft:redstone_lamp[lit=false]"), 0);
+        assert_eq!(block_emission("minecraft:redstone_lamp"), 0);
+        assert_eq!(block_emission("minecraft:redstone_lamp[lit=true]"), 15);
+        assert_eq!(block_emission("minecraft:lava"), 15);
+        assert_eq!(block_emission("lava[level=0]"), 15);
+        assert_eq!(block_emission("minecraft:stone"), 0);
+        assert_eq!(block_emission("minecraft:respawn_anchor[charges=0]"), 0);
+        assert_eq!(block_emission("minecraft:respawn_anchor[charges=1]"), 3);
+        assert_eq!(block_emission("minecraft:respawn_anchor[charges=4]"), 15);
+        assert_eq!(block_emission("minecraft:lantern"), 15);
+        assert_eq!(block_emission("minecraft:soul_lantern"), 10);
+        assert_eq!(block_emission("minecraft:campfire[lit=true]"), 15);
+        assert_eq!(block_emission("minecraft:campfire[lit=false]"), 0);
+        assert_eq!(
+            block_emission("minecraft:white_candle[candles=4,lit=true]"),
+            12
+        );
+        assert_eq!(
+            block_emission("minecraft:white_candle[candles=4,lit=false]"),
+            0
+        );
+        assert_eq!(block_emission("minecraft:cave_vines[berries=true]"), 14);
+        assert_eq!(block_emission("minecraft:cave_vines[berries=false]"), 0);
+        assert_eq!(block_emission("minecraft:sculk_catalyst[bloom=true]"), 6);
+        assert_eq!(block_emission("minecraft:sculk_catalyst[bloom=false]"), 0);
     }
 }

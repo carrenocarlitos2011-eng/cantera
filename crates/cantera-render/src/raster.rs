@@ -1,7 +1,7 @@
 //! A software rasterizer over the same quads the GPU draws: slower, but it
 //! needs no graphics adapter at all and gives the same picture.
 
-use crate::mesh::{FreeQuad, TextureQuad, SHADE};
+use crate::mesh::{FreeQuad, TextureQuad, AO_CURVE, SHADE};
 use crate::view::Camera;
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
@@ -94,6 +94,7 @@ struct Tri<'a> {
     rgba: [u8; 4],
     uv: [[f32; 2]; 3],
     inv_w: [f32; 3],
+    ao: [f32; 3],
     texture: Option<&'a TextureQuad>,
     y_min: f32,
     y_max: f32,
@@ -121,7 +122,7 @@ fn facing_camera(q: &FreeQuad, cam: &Camera) -> bool {
 
 /// Clip-space polygon cut against the near plane (z >= 0 in the 0..1 depth
 /// convention); for a perspective camera that also drops what is behind it.
-fn clip_near(poly: &[(Vec4, [f32; 2])]) -> Vec<(Vec4, [f32; 2])> {
+fn clip_near(poly: &[(Vec4, [f32; 2], f32)]) -> Vec<(Vec4, [f32; 2], f32)> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -137,6 +138,7 @@ fn clip_near(poly: &[(Vec4, [f32; 2])]) -> Vec<(Vec4, [f32; 2])> {
                     a.1[0] + (b.1[0] - a.1[0]) * t,
                     a.1[1] + (b.1[1] - a.1[1]) * t,
                 ],
+                a.2 + (b.2 - a.2) * t,
             ));
         }
     }
@@ -164,6 +166,7 @@ fn triangles<'a>(
                     (
                         cam.view_proj * Vec4::new(c[0], c[1], c[2], 1.0),
                         texture.map_or([0.0; 2], |t| t.uv[i]),
+                        AO_CURVE[q.ao[i] as usize],
                     )
                 })
                 .collect();
@@ -173,12 +176,13 @@ fn triangles<'a>(
             }
             let pts: Vec<_> = poly
                 .iter()
-                .map(|(c, uv)| {
+                .map(|(c, uv, ao)| {
                     let n = c.truncate() / c.w;
                     (
                         [(n.x * 0.5 + 0.5) * w, (1.0 - (n.y * 0.5 + 0.5)) * h, n.z],
                         *uv,
                         1.0 / c.w,
+                        *ao,
                     )
                 })
                 .collect();
@@ -189,19 +193,39 @@ fn triangles<'a>(
             } else {
                 shaded(q)
             };
-            for i in 1..pts.len() - 1 {
-                let vertices = [pts[0], pts[i], pts[i + 1]];
-                let p = vertices.map(|v| v.0);
-                let ys = [p[0][1], p[1][1], p[2][1]];
-                out.push(Tri {
-                    p,
-                    rgba,
-                    uv: vertices.map(|v| v.1),
-                    inv_w: vertices.map(|v| v.2),
-                    texture: *texture,
-                    y_min: ys.iter().copied().fold(f32::MAX, f32::min),
-                    y_max: ys.iter().copied().fold(f32::MIN, f32::max),
-                });
+            let flip_diag = pts.len() == 4 && q.ao[0] + q.ao[2] < q.ao[1] + q.ao[3];
+            if flip_diag {
+                for tri in [[0usize, 1, 3], [1, 2, 3]] {
+                    let vertices = tri.map(|k| pts[k]);
+                    let p = vertices.map(|v| v.0);
+                    let ys = [p[0][1], p[1][1], p[2][1]];
+                    out.push(Tri {
+                        p,
+                        rgba,
+                        uv: vertices.map(|v| v.1),
+                        inv_w: vertices.map(|v| v.2),
+                        ao: vertices.map(|v| v.3),
+                        texture: *texture,
+                        y_min: ys.iter().copied().fold(f32::MAX, f32::min),
+                        y_max: ys.iter().copied().fold(f32::MIN, f32::max),
+                    });
+                }
+            } else {
+                for i in 1..pts.len() - 1 {
+                    let vertices = [pts[0], pts[i], pts[i + 1]];
+                    let p = vertices.map(|v| v.0);
+                    let ys = [p[0][1], p[1][1], p[2][1]];
+                    out.push(Tri {
+                        p,
+                        rgba,
+                        uv: vertices.map(|v| v.1),
+                        inv_w: vertices.map(|v| v.2),
+                        ao: vertices.map(|v| v.3),
+                        texture: *texture,
+                        y_min: ys.iter().copied().fold(f32::MAX, f32::min),
+                        y_max: ys.iter().copied().fold(f32::MIN, f32::max),
+                    });
+                }
             }
             out.into_iter()
         })
@@ -263,6 +287,12 @@ fn draw(
                 continue;
             }
             let mut rgba = t.rgba;
+            let ao = w0 * t.ao[0] + w1 * t.ao[1] + w2 * t.ao[2];
+            if ao < 1.0 {
+                for ch in &mut rgba[..3] {
+                    *ch = (f32::from(*ch) * ao).round() as u8;
+                }
+            }
             if let Some(texture) = t.texture {
                 let weights = [w0 * t.inv_w[0], w1 * t.inv_w[1], w2 * t.inv_w[2]];
                 let sum = weights.iter().sum::<f32>();

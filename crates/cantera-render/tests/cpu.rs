@@ -567,3 +567,32 @@ fn render_waterlogged_stairs_has_water() {
     );
     assert!(!mesh.opaque.is_empty() || !mesh.free_opaque.is_empty());
 }
+
+#[test]
+fn ambient_occlusion_darkens_concave_corner() {
+    let mut w = world_of(&[
+        (IVec3::new(0, 0, 0), IVec3::new(2, 0, 2), "stone"),
+        (IVec3::new(0, 1, 0), IVec3::new(0, 1, 2), "stone"),
+        (IVec3::new(0, 1, 0), IVec3::new(2, 1, 0), "stone"),
+    ]);
+    let mesh = mesh_section(&w, IVec3::ZERO, 0);
+    let corner_quad = mesh
+        .opaque
+        .iter()
+        .find(|q| q.face == 2 && q.min == [1.0, 1.0, 1.0])
+        .expect("top face at (1,0,1)");
+    assert_eq!(corner_quad.ao[0], 0);
+    assert_eq!(corner_quad.ao[2], 3);
+
+    let img = render(&mut w, &cpu(View::Top)).unwrap().image;
+    let bounds = w.bounds().unwrap();
+    let cam = camera(&View::Top, &bounds, 200, 200);
+    let (ix, iy, _) = cam.project(Vec3::new(1.05, 1.0, 1.05)).unwrap();
+    let (ox, oy, _) = cam.project(Vec3::new(2.95, 1.0, 2.95)).unwrap();
+    let inner = img.pixel(ix as u32, iy as u32);
+    let outer = img.pixel(ox as u32, oy as u32);
+    assert!(
+        inner[0] < outer[0],
+        "inner corner {inner:?} should be darker than outer corner {outer:?}"
+    );
+}

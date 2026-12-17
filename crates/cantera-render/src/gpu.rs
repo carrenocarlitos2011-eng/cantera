@@ -35,9 +35,14 @@ struct Out {
 @vertex
 fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u32, @location(3) uv: vec2<f32>, @location(4) textured: u32, @location(5) rect: vec4<f32>) -> Out {
     var shade = array<f32, 6>(0.72, 0.72, 1.0, 0.5, 0.86, 0.86);
+    var ao_curve = array<f32, 4>(0.48, 0.68, 0.84, 1.0);
+    let f = face & 7u;
+    let ao = ao_curve[(face >> 3u) & 3u];
+    let em = f32((face >> 5u) & 15u) / 15.0;
+    let effective_shade = mix(shade[f] * ao, 1.0, em);
     var o: Out;
     o.pos = u.view_proj * vec4<f32>(p, 1.0);
-    o.color = vec4<f32>(c.rgb * shade[face], c.a);
+    o.color = vec4<f32>(c.rgb * effective_shade, c.a);
     o.uv = uv;
     o.textured = textured;
     o.rect = rect;
@@ -70,6 +75,7 @@ struct Vertex {
     textured: u32,
     rect: [f32; 4],
 }
+const _: () = assert!(std::mem::size_of::<Vertex>() == 48);
 
 struct Context {
     device: wgpu::Device,
@@ -111,7 +117,9 @@ fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
             out.push(Vertex {
                 pos: c,
                 rgba: texture.map_or(q.rgba, |t| t.tint),
-                face: q.face() as u32,
+                face: (q.face() as u32)
+                    | (u32::from(q.ao[i]) << 3)
+                    | (u32::from(q.emission.min(15)) << 5),
                 uv: texture.map_or([0.0; 2], |t| t.uv[i]),
                 rect: texture.and_then(|t| t.repeat_rect).unwrap_or([0.0; 4]),
                 textured: if texture.is_some() {
@@ -129,11 +137,16 @@ fn vertices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Vertex> {
     out
 }
 
-fn quad_indices(n: usize, order: impl Iterator<Item = usize>) -> Vec<u32> {
-    let mut out = Vec::with_capacity(n * 6);
-    for q in order {
+fn quad_indices(quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(quads.len() * 6);
+    for (q, (fq, _)) in quads.iter().enumerate() {
         let b = (q * 4) as u32;
-        out.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        let ao = fq.ao;
+        if ao[0] + ao[2] < ao[1] + ao[3] {
+            out.extend_from_slice(&[b, b + 1, b + 3, b + 1, b + 2, b + 3]);
+        } else {
+            out.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
     }
     out
 }
@@ -341,7 +354,7 @@ fn upload(ctx: &Context, quads: &[(&FreeQuad, Option<&TextureQuad>)]) -> Vec<Chu
         }
         let part = &quads[start..end];
         let v = vertices(part);
-        let i = quad_indices(part.len(), 0..part.len());
+        let i = quad_indices(part);
         chunks.push(Chunk {
             vertices: ctx
                 .device
@@ -654,6 +667,8 @@ mod atlas_reuse_tests {
             normal: [0.0, 1.0, 0.0],
             rgba: [255; 4],
             layer: RenderLayer::Solid,
+            ao: [3; 4],
+            emission: 0,
         };
         let texture = || TextureQuad {
             atlas: Arc::new(TextureAtlas {
@@ -690,6 +705,8 @@ mod atlas_reuse_tests {
             normal: [0.0, 1.0, 0.0],
             rgba: [255; 4],
             layer: RenderLayer::Translucent,
+            ao: [3; 4],
+            emission: 0,
         };
         let texture = || TextureQuad {
             atlas: Arc::new(TextureAtlas {

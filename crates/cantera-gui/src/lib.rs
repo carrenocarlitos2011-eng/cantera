@@ -1,6 +1,6 @@
 //! Everything behind the cantera desktop app; `main.rs` only starts it.
-//! Modules other than `app`, `theme`, `ui_kit` and `view::render` hold no
-//! egui/wgpu code.
+//! Modules other than `app`, `ui`, `theme`, `ui_kit`, `thumbs` and `view::render`
+//! hold no egui/wgpu code.
 
 pub mod app;
 pub mod frame_stats;
@@ -19,6 +19,8 @@ mod test_support;
 pub mod theme;
 pub mod thumbs;
 pub mod tools;
+pub mod ui;
 pub mod ui_kit;
 pub mod view;
+pub mod workspaces;
 pub mod world_ops;

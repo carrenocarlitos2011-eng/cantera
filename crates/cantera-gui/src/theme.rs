@@ -6,25 +6,137 @@ use eframe::egui::{self, Color32};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ThemeMode {
+pub enum Density {
+    Compact,
     #[default]
-    Dark,
-    Light,
+    Normal,
+    Comfortable,
 }
 
-impl ThemeMode {
-    pub const ALL: [ThemeMode; 2] = [ThemeMode::Dark, ThemeMode::Light];
+impl Density {
+    pub const ALL: [Density; 3] = [Density::Compact, Density::Normal, Density::Comfortable];
 
-    pub fn palette(self) -> Palette {
+    pub fn spacing_multiplier(self) -> f32 {
         match self {
-            ThemeMode::Dark => Palette::dark(),
-            ThemeMode::Light => Palette::light(),
+            Density::Compact => 0.82,
+            Density::Normal => 1.0,
+            Density::Comfortable => 1.20,
+        }
+    }
+}
+
+pub const SCALE_MIN: f32 = 0.80;
+pub const SCALE_MAX: f32 = 1.50;
+pub const SCALE_STEP: f32 = 0.10;
+
+pub fn clamp_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return 1.0;
+    }
+    scale.clamp(SCALE_MIN, SCALE_MAX)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccentPreset {
+    #[default]
+    Terracotta,
+    Emerald,
+    Amber,
+    Cobalt,
+    Coral,
+}
+
+impl AccentPreset {
+    pub const ALL: [AccentPreset; 5] = [
+        AccentPreset::Terracotta,
+        AccentPreset::Emerald,
+        AccentPreset::Amber,
+        AccentPreset::Cobalt,
+        AccentPreset::Coral,
+    ];
+
+    pub fn colors(self) -> (Color32, Color32, Color32) {
+        match self {
+            AccentPreset::Terracotta => (hex(0xd97742), hex(0xe8895a), hex(0x16130f)),
+            AccentPreset::Emerald => (hex(0x3eb489), hex(0x4ec99c), hex(0x0f1a15)),
+            AccentPreset::Amber => (hex(0xe0a12b), hex(0xf0b23c), hex(0x16130f)),
+            AccentPreset::Cobalt => (hex(0x5a9cf8), hex(0x74adfa), hex(0x0b1526)),
+            AccentPreset::Coral => (hex(0xe86452), hex(0xf27968), hex(0x16130f)),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppearanceConfig {
+    pub mode: ThemePreset,
+    pub accent: AccentPreset,
+    pub ui_scale: f32,
+    pub density: Density,
+    pub card_opacity: f32,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            mode: ThemePreset::default(),
+            accent: AccentPreset::default(),
+            ui_scale: 1.0,
+            density: Density::default(),
+            card_opacity: 0.93,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreset {
+    #[default]
+    #[serde(alias = "Dark")]
+    WarmDark,
+    #[serde(alias = "Light")]
+    CreamLight,
+    CoolSlate,
+    OledBlack,
+    SandLight,
+}
+
+pub type ThemeMode = ThemePreset;
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 5] = [
+        ThemePreset::WarmDark,
+        ThemePreset::CreamLight,
+        ThemePreset::CoolSlate,
+        ThemePreset::OledBlack,
+        ThemePreset::SandLight,
+    ];
+    #[allow(non_upper_case_globals)]
+    pub const Dark: Self = Self::WarmDark;
+    #[allow(non_upper_case_globals)]
+    pub const Light: Self = Self::CreamLight;
+
+    pub fn is_light(self) -> bool {
+        matches!(self, ThemePreset::CreamLight | ThemePreset::SandLight)
+    }
+
+    pub fn palette(self) -> Palette {
+        self.palette_with(AccentPreset::default(), 0.93)
+    }
+
+    pub fn palette_with(self, accent: AccentPreset, card_opacity: f32) -> Palette {
+        Palette::from_presets(self, accent, card_opacity)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
+    /// Level 0: sunken wells, inputs, status bar.
+    pub bg_sunken: Color32,
+    /// Level 1: docked side/bottom panels.
+    pub panel_base: Color32,
+    /// Level 2: floating cards, popovers, dialogs.
+    pub card_elevated: Color32,
+    /// Level 3: 16% tinted accent surface for chips and selected rows.
+    pub accent_soft: Color32,
     pub bg: Color32,
     pub panel: Color32,
     pub widget: Color32,
@@ -42,6 +154,8 @@ pub struct Palette {
     pub selection: Color32,
     pub danger: Color32,
     pub warning: Color32,
+    pub is_light: bool,
+    pub card_opacity: f32,
 }
 
 /// Color of a check issue's mark, as `highlight_issues` in AGENTS.md: red for
@@ -56,46 +170,144 @@ pub fn issue_color(kind: IssueKind, pal: &Palette) -> Color32 {
 
 impl Palette {
     pub fn dark() -> Self {
-        Self {
-            bg: hex(0x16130f),
-            panel: hex(0x1e1a16),
-            widget: hex(0x2a251f),
-            widget_hover: hex(0x342e27),
-            border: hex(0x3a332b),
-            text: hex(0xeae5dc),
-            text_weak: hex(0x9c948a),
-            accent: hex(0xd97742),
-            accent_hover: hex(0xe8895a),
-            accent_text: hex(0x16130f),
-            viewport_top: hex(0x2a241e),
-            viewport_bottom: hex(0x121010),
-            hover_outline: hex(0xeae5dc),
-            selection: hex(0xd97742),
-            danger: hex(0xc4553f),
-            warning: hex(0xd9a441),
-        }
+        Self::from_presets(ThemePreset::WarmDark, AccentPreset::Terracotta, 0.93)
     }
 
     pub fn light() -> Self {
+        Self::from_presets(ThemePreset::CreamLight, AccentPreset::Terracotta, 0.93)
+    }
+
+    pub fn accent_rgb_norm(&self) -> [f32; 3] {
+        [
+            self.accent.r() as f32 / 255.0,
+            self.accent.g() as f32 / 255.0,
+            self.accent.b() as f32 / 255.0,
+        ]
+    }
+
+    pub fn from_presets(
+        theme: ThemePreset,
+        accent_preset: AccentPreset,
+        card_opacity: f32,
+    ) -> Self {
+        let (accent, accent_hover, accent_text) = accent_preset.colors();
+        let opacity = card_opacity.clamp(0.88, 0.96);
+        let (
+            bg_sunken,
+            panel_base,
+            card_elevated,
+            widget_hover,
+            border,
+            text,
+            text_weak,
+            viewport_top,
+            viewport_bottom,
+            danger,
+            warning,
+            is_light,
+        ) = match theme {
+            ThemePreset::WarmDark => (
+                hex(0x16130f),
+                hex(0x1e1a16),
+                hex(0x2a251f),
+                hex(0x342e27),
+                hex(0x3a332b),
+                hex(0xeae5dc),
+                hex(0x9c948a),
+                hex(0x2a241e),
+                hex(0x121010),
+                hex(0xc4553f),
+                hex(0xd9a441),
+                false,
+            ),
+            ThemePreset::CreamLight => (
+                hex(0xeae5dc),
+                hex(0xf3efe8),
+                hex(0xfaf7f2),
+                hex(0xd8d0c4),
+                hex(0xcfc6b8),
+                hex(0x1e1a16),
+                hex(0x6b6259),
+                hex(0xf3efe8),
+                hex(0xd9d1c4),
+                hex(0xb3412c),
+                hex(0xa8731a),
+                true,
+            ),
+            ThemePreset::CoolSlate => (
+                hex(0x11161d),
+                hex(0x18202a),
+                hex(0x222c3a),
+                hex(0x2c3849),
+                hex(0x334154),
+                hex(0xe4eaf2),
+                hex(0x93a1b5),
+                hex(0x1d2633),
+                hex(0x0d1117),
+                hex(0xd05c4a),
+                hex(0xdca846),
+                false,
+            ),
+            ThemePreset::OledBlack => (
+                hex(0x050506),
+                hex(0x0e0f12),
+                hex(0x181a1f),
+                hex(0x23262e),
+                hex(0x2c303a),
+                hex(0xf0eee9),
+                hex(0x989a9f),
+                hex(0x121318),
+                hex(0x040405),
+                hex(0xd05c4a),
+                hex(0xe0ad48),
+                false,
+            ),
+            ThemePreset::SandLight => (
+                hex(0xe6dccb),
+                hex(0xf0e8da),
+                hex(0xf8f3ea),
+                hex(0xd7cab6),
+                hex(0xc8b9a2),
+                hex(0x241d15),
+                hex(0x695d4e),
+                hex(0xf0e8da),
+                hex(0xd4c6b0),
+                hex(0xb3412c),
+                hex(0x9e6c18),
+                true,
+            ),
+        };
+        let accent_soft = blend(panel_base, accent, 0.16);
         Self {
-            bg: hex(0xeae5dc),
-            panel: hex(0xf3efe8),
-            widget: hex(0xe2dcd2),
-            widget_hover: hex(0xd8d0c4),
-            border: hex(0xcfc6b8),
-            text: hex(0x1e1a16),
-            text_weak: hex(0x6b6259),
-            accent: hex(0xd97742),
-            accent_hover: hex(0xc4662f),
-            accent_text: hex(0x16130f),
-            viewport_top: hex(0xf3efe8),
-            viewport_bottom: hex(0xd9d1c4),
-            hover_outline: hex(0x1e1a16),
-            selection: hex(0xd97742),
-            danger: hex(0xb3412c),
-            warning: hex(0xa8731a),
+            bg_sunken,
+            panel_base,
+            card_elevated,
+            accent_soft,
+            bg: bg_sunken,
+            panel: panel_base,
+            widget: card_elevated,
+            widget_hover,
+            border,
+            text,
+            text_weak,
+            accent,
+            accent_hover,
+            accent_text,
+            viewport_top,
+            viewport_bottom,
+            hover_outline: text,
+            selection: accent,
+            danger,
+            warning,
+            is_light,
+            card_opacity: opacity,
         }
     }
+}
+
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| ((x as f32) * (1.0 - t) + (y as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 /// Font family for headings and emphasis.
@@ -144,15 +356,29 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// Builds the egui style for `mode` and makes it current. Called at startup
-/// and when the mode changes, never every frame.
+/// Builds the egui style for `mode` at default scale/density.
 pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
+    apply_appearance(
+        ctx,
+        AppearanceConfig {
+            mode,
+            ..AppearanceConfig::default()
+        },
+    );
+}
+
+/// Builds the egui style for `cfg` and makes it current. Called at startup
+/// and when appearance changes, never every frame.
+pub fn apply_appearance(ctx: &egui::Context, cfg: AppearanceConfig) {
     use egui::{CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
-    let p = mode.palette();
-    let (theme, mut v) = match mode {
-        ThemeMode::Dark => (egui::Theme::Dark, egui::Visuals::dark()),
-        ThemeMode::Light => (egui::Theme::Light, egui::Visuals::light()),
+    let scale = clamp_scale(cfg.ui_scale);
+    let space = scale * cfg.density.spacing_multiplier();
+    let p = cfg.mode.palette_with(cfg.accent, cfg.card_opacity);
+    let (theme, mut v) = if cfg.mode.is_light() {
+        (egui::Theme::Light, egui::Visuals::light())
+    } else {
+        (egui::Theme::Dark, egui::Visuals::dark())
     };
     v.panel_fill = p.panel;
     v.window_fill = p.panel;
@@ -165,9 +391,10 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.danger;
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same((8.0 * scale).round().clamp(4.0, 24.0) as u8);
+    v.menu_corner_radius = CornerRadius::same((6.0 * scale).round().clamp(3.0, 20.0) as u8);
     let w = &mut v.widgets;
+    let cr = CornerRadius::same((6.0 * scale).round().clamp(3.0, 20.0) as u8);
     for (state, fill, stroke) in [
         (&mut w.noninteractive, p.panel, p.border),
         (&mut w.inactive, p.widget, p.border),
@@ -178,32 +405,39 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke.color = stroke;
-        state.corner_radius = CornerRadius::same(6);
+        state.corner_radius = cr;
     }
     w.active.fg_stroke.color = p.accent_text;
 
     ctx.set_theme(theme);
     ctx.style_mut_of(theme, |style| {
         style.visuals = v;
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.item_spacing = egui::vec2(8.0 * space, 6.0 * space);
+        style.spacing.button_padding = egui::vec2(10.0 * space, 5.0 * space);
+        style.spacing.interact_size = egui::vec2(40.0 * space, 18.0 * space);
+        let mut scroll = egui::style::ScrollStyle::floating();
+        scroll.bar_width = 6.0 * scale;
+        style.spacing.scroll = scroll;
         style.text_styles = [
             (
                 TextStyle::Heading,
-                FontId::new(16.0, FontFamily::Name(SEMIBOLD.into())),
+                FontId::new(16.0 * scale, FontFamily::Name(SEMIBOLD.into())),
             ),
-            (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
+            (
+                TextStyle::Body,
+                FontId::new(13.5 * scale, FontFamily::Proportional),
+            ),
             (
                 TextStyle::Button,
-                FontId::new(13.5, FontFamily::Proportional),
+                FontId::new(13.5 * scale, FontFamily::Proportional),
             ),
             (
                 TextStyle::Small,
-                FontId::new(11.5, FontFamily::Proportional),
+                FontId::new(11.5 * scale, FontFamily::Proportional),
             ),
             (
                 TextStyle::Monospace,
-                FontId::new(12.5, FontFamily::Monospace),
+                FontId::new(12.5 * scale, FontFamily::Monospace),
             ),
         ]
         .into();
@@ -293,5 +527,69 @@ mod tests {
             assert_eq!(issue_color(IssueKind::BlockedAccess, &p), amber);
             assert_eq!(issue_color(IssueKind::Unsupported, &p), red);
         }
+    }
+
+    #[test]
+    fn scale_clamps_and_scales_fonts_and_spacing() {
+        assert_eq!(clamp_scale(0.2), SCALE_MIN);
+        assert_eq!(clamp_scale(3.0), SCALE_MAX);
+        assert_eq!(clamp_scale(f32::NAN), 1.0);
+
+        let ctx = egui::Context::default();
+        let mut body_sizes = Vec::new();
+        let mut spacings = Vec::new();
+        for scale in [0.80, 1.0, 1.50] {
+            apply_appearance(
+                &ctx,
+                AppearanceConfig {
+                    mode: ThemeMode::Dark,
+                    ui_scale: scale,
+                    density: Density::Normal,
+                    ..AppearanceConfig::default()
+                },
+            );
+            let style = ctx.style_of(egui::Theme::Dark);
+            body_sizes.push(style.text_styles[&egui::TextStyle::Body].size);
+            spacings.push(style.spacing.item_spacing.x);
+        }
+        assert!(body_sizes[0] < body_sizes[1] && body_sizes[1] < body_sizes[2]);
+        assert!(spacings[0] < spacings[1] && spacings[1] < spacings[2]);
+    }
+
+    #[test]
+    fn all_25_theme_accent_combinations_meet_wcag() {
+        for theme in ThemePreset::ALL {
+            for accent in AccentPreset::ALL {
+                let p = theme.palette_with(accent, 0.93);
+                assert!(
+                    contrast(p.text, p.bg_sunken) >= 4.5,
+                    "{theme:?} + {accent:?}: text/bg_sunken"
+                );
+                assert!(
+                    contrast(p.text, p.panel_base) >= 4.5,
+                    "{theme:?} + {accent:?}: text/panel_base"
+                );
+                assert!(
+                    contrast(p.text, p.card_elevated) >= 4.5,
+                    "{theme:?} + {accent:?}: text/card_elevated"
+                );
+                assert!(
+                    contrast(p.accent_text, p.accent) >= 4.5,
+                    "{theme:?} + {accent:?}: accent_text/accent"
+                );
+                assert!(
+                    contrast(p.text_weak, p.panel_base) >= 3.0,
+                    "{theme:?} + {accent:?}: text_weak/panel_base"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_dark_and_light_serde_strings_deserialize() {
+        let d: ThemePreset = serde_json::from_str("\"Dark\"").unwrap();
+        let l: ThemePreset = serde_json::from_str("\"Light\"").unwrap();
+        assert_eq!(d, ThemePreset::WarmDark);
+        assert_eq!(l, ThemePreset::CreamLight);
     }
 }

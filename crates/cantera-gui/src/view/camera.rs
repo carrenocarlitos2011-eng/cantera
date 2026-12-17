@@ -71,6 +71,204 @@ impl OrbitCamera {
         let far = inv.project_point3(ndc.extend(1.0));
         (near, (far - near).normalize())
     }
+
+    pub fn view_proj_with_projection(
+        &self,
+        aspect: f32,
+        projection: ProjectionMode,
+        ortho_blend: f32,
+    ) -> Mat4 {
+        let far = self.distance * 4.0 + 1000.0;
+        let view = Mat4::look_at_rh(self.eye(), self.target, Vec3::Y);
+        let persp = Mat4::perspective_rh(FOV_Y, aspect, 0.1, far);
+        let half_h = (self.distance * (FOV_Y * 0.5).tan()).max(0.5);
+        let half_w = half_h * aspect.max(0.01);
+        let ortho = Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, -far, far);
+        let _ = projection;
+        let t = ortho_blend.clamp(0.0, 1.0);
+        let proj = if t <= 0.001 {
+            persp
+        } else if t >= 0.999 {
+            ortho
+        } else {
+            Mat4::from_cols(
+                persp.x_axis.lerp(ortho.x_axis, t),
+                persp.y_axis.lerp(ortho.y_axis, t),
+                persp.z_axis.lerp(ortho.z_axis, t),
+                persp.w_axis.lerp(ortho.w_axis, t),
+            )
+        };
+        proj * view
+    }
+
+    pub fn ray_with_projection(
+        &self,
+        ndc: Vec2,
+        aspect: f32,
+        projection: ProjectionMode,
+        ortho_blend: f32,
+    ) -> (Vec3, Vec3) {
+        let inv = self
+            .view_proj_with_projection(aspect, projection, ortho_blend)
+            .inverse();
+        let near = inv.project_point3(ndc.extend(0.0));
+        let far = inv.project_point3(ndc.extend(1.0));
+        (near, (far - near).normalize())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NavMode {
+    #[default]
+    Orbit,
+    Fly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProjectionMode {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GizmoAxis {
+    PosX,
+    NegX,
+    PosY,
+    NegY,
+    PosZ,
+    NegZ,
+    Iso,
+}
+
+pub fn shortest_angle_delta(from: f32, to: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let mut d = (to - from) % tau;
+    if d > std::f32::consts::PI {
+        d -= tau;
+    } else if d < -std::f32::consts::PI {
+        d += tau;
+    }
+    d
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraRig {
+    pub current: OrbitCamera,
+    pub goal: OrbitCamera,
+    pub ortho_blend: f32,
+    pub projection: ProjectionMode,
+    pub nav_mode: NavMode,
+    pub fly_speed: f32,
+    pub turntable: bool,
+    pub turntable_rps: f32,
+}
+
+impl CameraRig {
+    pub fn from_camera(cam: OrbitCamera) -> Self {
+        Self {
+            current: cam,
+            goal: cam,
+            ortho_blend: 0.0,
+            projection: ProjectionMode::Perspective,
+            nav_mode: NavMode::Orbit,
+            fly_speed: 18.0,
+            turntable: false,
+            turntable_rps: 0.08,
+        }
+    }
+
+    pub fn snap(&mut self, cam: OrbitCamera) {
+        self.current = cam;
+        self.goal = cam;
+    }
+
+    pub fn set_goal(&mut self, cam: OrbitCamera) {
+        self.goal = cam;
+    }
+
+    pub fn toggle_projection(&mut self) {
+        self.projection = match self.projection {
+            ProjectionMode::Perspective => ProjectionMode::Orthographic,
+            ProjectionMode::Orthographic => ProjectionMode::Perspective,
+        };
+    }
+
+    pub fn snap_to_axis(&mut self, axis: GizmoAxis) {
+        let (yaw, pitch) = match axis {
+            GizmoAxis::PosX => (std::f32::consts::FRAC_PI_2, 0.0),
+            GizmoAxis::NegX => (-std::f32::consts::FRAC_PI_2, 0.0),
+            GizmoAxis::PosY => (0.0, max_pitch()),
+            GizmoAxis::NegY => (0.0, -max_pitch()),
+            GizmoAxis::PosZ => (0.0, 0.0),
+            GizmoAxis::NegZ => (std::f32::consts::PI, 0.0),
+            GizmoAxis::Iso => (45f32.to_radians(), 30f32.to_radians()),
+        };
+        self.goal.yaw = yaw;
+        self.goal.pitch = pitch;
+    }
+
+    pub fn fly_step(&mut self, forward: f32, right: f32, up: f32, dt: f32, boost: bool) {
+        let eye = self.goal.eye();
+        let fwd = (self.goal.target - eye).normalize_or(Vec3::NEG_Z);
+        let rgt = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+        let mult = if boost { 3.0 } else { 1.0 };
+        let delta = (fwd * forward + rgt * right + Vec3::Y * up) * self.fly_speed * mult * dt;
+        let new_eye = eye + delta;
+        self.goal.target = new_eye + fwd * self.goal.distance;
+    }
+
+    /// Exponentially damps `current` toward `goal` (~180 ms settle).
+    /// Returns `true` ONLY while motion remains > `1e-4` or turntable is active.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.0, 0.1);
+        if self.turntable {
+            self.goal.yaw += self.turntable_rps * std::f32::consts::TAU * dt;
+        }
+        let alpha = 1.0 - (-dt / 0.055).exp();
+        let dyaw = shortest_angle_delta(self.current.yaw, self.goal.yaw);
+        let dpitch = self.goal.pitch - self.current.pitch;
+        let ddist = self.goal.distance - self.current.distance;
+        let dtgt = self.goal.target - self.current.target;
+        let target_ortho = match self.projection {
+            ProjectionMode::Perspective => 0.0,
+            ProjectionMode::Orthographic => 1.0,
+        };
+        let dortho = target_ortho - self.ortho_blend;
+
+        let active = self.turntable
+            || dyaw.abs() > 1e-4
+            || dpitch.abs() > 1e-4
+            || ddist.abs() > 1e-4
+            || dtgt.length() > 1e-4
+            || dortho.abs() > 1e-4;
+
+        if active {
+            self.current.yaw += dyaw * alpha;
+            self.current.pitch += dpitch * alpha;
+            self.current.distance += ddist * alpha;
+            self.current.target += dtgt * alpha;
+            self.ortho_blend += dortho * alpha;
+        } else {
+            self.current.yaw = self.goal.yaw;
+            self.current.pitch = self.goal.pitch;
+            self.current.distance = self.goal.distance;
+            self.current.target = self.goal.target;
+            self.ortho_blend = target_ortho;
+        }
+        active
+    }
+
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        self.current
+            .view_proj_with_projection(aspect, self.projection, self.ortho_blend)
+    }
+
+    pub fn ray(&self, ndc: Vec2, aspect: f32) -> (Vec3, Vec3) {
+        self.current
+            .ray_with_projection(ndc, aspect, self.projection, self.ortho_blend)
+    }
 }
 
 /// Conservative frustum test (Gribb–Hartmann planes for wgpu 0..1 depth):
@@ -220,5 +418,83 @@ mod tests {
     fn huge_box_around_camera_visible() {
         let vp = test_vp();
         assert!(aabb_visible(vp, Vec3::splat(-1000.0), Vec3::splat(1000.0)));
+    }
+
+    #[test]
+    fn exponential_smoothing_converges_frame_rate_independently() {
+        let base = OrbitCamera::framing(UVec3::splat(16));
+        let mut coarse = CameraRig::from_camera(base);
+        let mut fine = CameraRig::from_camera(base);
+        coarse.goal.orbit(Vec2::new(40.0, 20.0));
+        fine.goal.orbit(Vec2::new(40.0, 20.0));
+
+        for _ in 0..10 {
+            coarse.step(0.016);
+        }
+        for _ in 0..160 {
+            fine.step(0.001);
+        }
+        assert!(
+            coarse.current.eye().abs_diff_eq(fine.current.eye(), 1e-2),
+            "coarse {:?} vs fine {:?}",
+            coarse.current.eye(),
+            fine.current.eye()
+        );
+
+        for _ in 0..200 {
+            coarse.step(0.016);
+        }
+        assert!(!coarse.step(0.016));
+    }
+
+    #[test]
+    fn yaw_interpolation_takes_shortest_arc_across_pi() {
+        let mut rig = CameraRig::from_camera(OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 179f32.to_radians(),
+            pitch: 0.0,
+            distance: 10.0,
+        });
+        rig.goal.yaw = -179f32.to_radians();
+        rig.step(0.055);
+        assert!(
+            rig.current.yaw > 179f32.to_radians() || rig.current.yaw < -179f32.to_radians(),
+            "yaw moved wrong way: {}",
+            rig.current.yaw.to_degrees()
+        );
+    }
+
+    #[test]
+    fn orthographic_ray_hits_world_cells_accurately() {
+        let mut rig = CameraRig::from_camera(OrbitCamera {
+            target: Vec3::new(5.0, 5.0, 5.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 20.0,
+        });
+        rig.projection = ProjectionMode::Orthographic;
+        rig.ortho_blend = 1.0;
+
+        let (o1, d1) = rig.ray(Vec2::new(0.0, 0.0), 1.0);
+        let (o2, d2) = rig.ray(Vec2::new(0.5, 0.5), 1.0);
+        assert!(d1.abs_diff_eq(d2, 1e-4));
+        assert!((o2 - o1).length() > 1.0);
+    }
+
+    #[test]
+    fn fly_mode_wasd_moves_eye_along_view_axes() {
+        let mut rig = CameraRig::from_camera(OrbitCamera {
+            target: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            distance: 10.0,
+        });
+        let before = rig.goal.eye();
+        rig.fly_step(1.0, 0.0, 0.0, 0.5, false);
+        let after = rig.goal.eye();
+        assert!(
+            after.z < before.z,
+            "moving forward should decrease z: {before} -> {after}"
+        );
     }
 }

@@ -66,6 +66,8 @@ pub struct Project {
     /// Edits of a loaded project, put back when its model arrives.
     pending_edits: Option<Vec<(IVec3, String)>>,
     pending_entities: Vec<EntityEdit>,
+    /// Materials marked as gathered in the Survival checklist.
+    pub checklist: std::collections::HashSet<String>,
 }
 
 impl Project {
@@ -92,6 +94,7 @@ impl Project {
             original: None,
             pending_edits: None,
             pending_entities: Vec::new(),
+            checklist: std::collections::HashSet::new(),
         }
     }
 
@@ -110,7 +113,11 @@ impl Project {
                 grid: self.grid.clone(),
             }
         };
-        Some(ProjectFile::new(source, active, self.world.as_ref()?))
+        let mut pf = ProjectFile::new(source, active, self.world.as_ref()?);
+        let mut list: Vec<String> = self.checklist.iter().cloned().collect();
+        list.sort();
+        pf.checklist = list;
+        Some(pf)
     }
 
     /// Takes the settings of a saved project. Its edits go back on the
@@ -131,6 +138,7 @@ impl Project {
                 .collect(),
         );
         self.pending_entities = file.entities.clone();
+        self.checklist = file.checklist.iter().cloned().collect();
         // Whatever is shown now is replaced, never rebased.
         self.geometry = None;
         self.history.clear();
@@ -139,6 +147,7 @@ impl Project {
 
     /// Restore a saved script project's layer before the script's first run.
     pub fn restore_script_project(&mut self, file: &ProjectFile) {
+        self.checklist = file.checklist.iter().cloned().collect();
         let mut world = EditedWorld::new(Arc::new(World::new()));
         let mut changes: Vec<_> = file
             .edits
@@ -520,6 +529,20 @@ pub fn search_blocks<'a>(table: &'a BlockTable, query: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Rows of the materials list matching `query` against technical IDs or
+/// localized human names (case- and accent-insensitive).
+pub fn filter_counts_localized<'a>(
+    counts: &'a [(String, u64)],
+    query: &str,
+    names: &cantera_core::BlockNames,
+    lang: cantera_core::UiLang,
+) -> Vec<&'a (String, u64)> {
+    counts
+        .iter()
+        .filter(|(id, _)| names.matches_query(id, query, lang))
+        .collect()
+}
+
 /// Rows of the materials list whose id (without namespace) contains
 /// `query`, ignoring case; an empty query keeps everything.
 pub fn filter_counts<'a>(counts: &'a [(String, u64)], query: &str) -> Vec<&'a (String, u64)> {
@@ -551,6 +574,16 @@ pub fn picker_blocks<'a>(
     family: Option<cantera_core::catalog::Family>,
 ) -> Vec<&'a cantera_core::catalog::CatalogBlock> {
     cantera_core::catalog::search(catalog, query, family, usize::MAX)
+}
+
+/// Search the active catalog using technical IDs and localized human names.
+pub fn picker_blocks_localized<'a>(
+    catalog: &'a cantera_core::catalog::BlockCatalog,
+    query: &str,
+    family: Option<cantera_core::catalog::Family>,
+    lang: cantera_core::UiLang,
+) -> Vec<&'a cantera_core::catalog::CatalogBlock> {
+    cantera_core::catalog::search_localized(catalog, query, family, lang, usize::MAX)
 }
 
 pub struct BlockEditor {

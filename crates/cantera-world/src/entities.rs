@@ -25,7 +25,7 @@ const NBT_TEXT: i32 = 4325;
 pub const MAX_SIGN_LINE: usize = 15;
 /// Slots of a chest or barrel.
 pub const CONTAINER_SLOTS: u8 = 27;
-const MAX_PATTERNS: usize = 16;
+pub const MAX_PATTERNS: usize = 16;
 
 pub const DYES: [&str; 16] = [
     "white",
@@ -47,7 +47,7 @@ pub const DYES: [&str; 16] = [
 ];
 
 /// `(name, 1.20 code)` of every banner pattern.
-const BANNER_PATTERNS: [(&str, &str); 40] = [
+pub const BANNER_PATTERNS: [(&str, &str); 40] = [
     ("base", "b"),
     ("square_bottom_left", "bl"),
     ("square_bottom_right", "br"),

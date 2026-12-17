@@ -4,8 +4,8 @@
 use crate::panels::pattern::PatternEditor;
 use crate::world_ops::op_edit;
 use cantera_world::{
-    BlockId, Columns, Cuboid, EditedWorld, IBox, IVec3, Layer, NoiseKind, NoiseSpec, Pattern,
-    Result, WorldEdit,
+    skip_set, BlockId, Columns, Cuboid, EditedWorld, IBox, IVec3, Layer, NoiseKind, NoiseSpec,
+    Pattern, Result, WorldEdit, NO_HEIGHT,
 };
 
 /// Fill blocks under the top one, as `World.terrain` does by default.
@@ -18,7 +18,7 @@ pub struct TerrainParams {
     /// `x`, `z` of the first column; `y` is the lowest block written.
     pub origin: IVec3,
     pub noise: NoiseSpec,
-    /// Height the hills are drawn around.
+    /// Height above `origin.y` the hills are drawn around.
     pub base: i32,
     /// How far above or below `base` the hills reach.
     pub amplitude: f64,
@@ -27,10 +27,13 @@ pub struct TerrainParams {
     pub deep: PatternEditor,
     /// Air at or under this height becomes water.
     pub water_level: Option<i32>,
+    /// Remove existing blocks above each column's generated surface.
+    pub clear_above: bool,
 }
 
 impl Default for TerrainParams {
-    /// The same landscape as `c.noise.heightmap(64)` fed to `World.terrain`.
+    /// Compact default landscape around `origin.y + 16` so it does not build
+    /// 60+ layers of stone under a small build.
     fn default() -> Self {
         TerrainParams {
             size: [64, 64],
@@ -43,12 +46,13 @@ impl Default for TerrainParams {
                 lacunarity: 2.0,
                 gain: 0.5,
             },
-            base: 64,
-            amplitude: 32.0,
+            base: 16,
+            amplitude: 12.0,
             top: PatternEditor::new(Some("grass_block")),
             fill: PatternEditor::new(Some("dirt")),
             deep: PatternEditor::new(Some("stone")),
             water_level: None,
+            clear_above: true,
         }
     }
 }
@@ -97,7 +101,7 @@ impl Default for TerrainDialog {
             tab: TerrainTab::Generate,
             params: TerrainParams::default(),
             water: false,
-            water_level: 62,
+            water_level: 14,
             iterations: 2,
             talus: 1.0,
             depth: 1,
@@ -150,8 +154,25 @@ pub fn terrain_edit(world: &EditedWorld, region: IBox, op: &TerrainOp) -> Result
                     .noise
                     .grid(cols.x0 as i64, cols.z0 as i64, cols.nx, cols.nz)
                     .iter()
-                    .map(|&n| (p.base as f64 + n as f64 * p.amplitude).round() as i32)
+                    .map(|&n| {
+                        (p.origin.y as f64 + p.base as f64 + n as f64 * p.amplitude).round() as i32
+                    })
                     .collect();
+                if p.clear_above && !cols.is_empty() {
+                    if let Some(bounds) = w.bounds() {
+                        let tops = w.column_tops(cols, p.origin.y, bounds.max.y, &skip_set(&[]));
+                        for (c, &top_y) in tops.iter().enumerate() {
+                            if top_y != NO_HEIGHT && top_y > heights[c] {
+                                let x = cols.x0 + (c / cols.nz) as i32;
+                                let z = cols.z0 + (c % cols.nz) as i32;
+                                let start_y = (heights[c] + 1).max(p.origin.y);
+                                for y in start_y..=top_y {
+                                    w.set(IVec3::new(x, y, z), BlockId::AIR);
+                                }
+                            }
+                        }
+                    }
+                }
                 w.terrain(cols, &heights, p.origin.y, &top, &fill, FILL_DEPTH, &deep);
                 if let (Some(level), false) = (p.water_level, cols.is_empty()) {
                     if level >= p.origin.y {
@@ -306,6 +327,7 @@ mod tests {
         let world = EditedWorld::new(Arc::new(base));
         let mut p = small(7);
         p.water_level = Some(130);
+        p.clear_above = false;
         let region = IBox::new(IVec3::ZERO, IVec3::ONE);
         let placed = cells(&terrain_edit(&world, region, &TerrainOp::Generate(p)).unwrap());
         let water = BlockId::parse("water").unwrap();
@@ -334,7 +356,7 @@ mod tests {
         };
         assert_eq!(level(&d), None);
         d.water = true;
-        assert_eq!(level(&d), Some(62));
+        assert_eq!(level(&d), Some(14));
         d.tab = TerrainTab::Erode;
         assert!(matches!(d.op(), TerrainOp::Erode { iterations: 2, .. }));
     }
@@ -356,5 +378,37 @@ mod tests {
             let edit = terrain_edit(&empty(), region, &op).unwrap();
             assert!(edit.changes.is_empty(), "{op:?}");
         }
+    }
+
+    #[test]
+    fn lowering_base_or_origin_lowers_existing_terrain() {
+        let mut world = empty();
+        let region = IBox::new(IVec3::ZERO, IVec3::ONE);
+        let mut p = small(7);
+        p.amplitude = 0.0;
+        p.base = 30;
+        let first = terrain_edit(&world, region, &TerrainOp::Generate(p.clone())).unwrap();
+        world.apply(&first);
+        assert!(!world.get(IVec3::new(4, 30, 4)).is_air());
+
+        p.base = 10;
+        let lowered = terrain_edit(&world, region, &TerrainOp::Generate(p.clone())).unwrap();
+        world.apply(&lowered);
+        assert!(world.get(IVec3::new(4, 30, 4)).is_air());
+        assert!(world.get(IVec3::new(4, 11, 4)).is_air());
+        assert_eq!(
+            world.get(IVec3::new(4, 10, 4)),
+            BlockId::parse("grass_block").unwrap()
+        );
+
+        p.origin.y = -5;
+        p.base = 8;
+        let shifted = terrain_edit(&world, region, &TerrainOp::Generate(p)).unwrap();
+        world.apply(&shifted);
+        assert!(world.get(IVec3::new(4, 10, 4)).is_air());
+        assert_eq!(
+            world.get(IVec3::new(4, 3, 4)),
+            BlockId::parse("grass_block").unwrap()
+        );
     }
 }

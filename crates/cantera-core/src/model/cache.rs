@@ -11,7 +11,8 @@ type BakeMap = FxHashMap<(String, u64), BakeSlot>;
 
 fn model_properties(state: &str) -> std::collections::BTreeMap<String, String> {
     let mut props = crate::blockstate::properties(state);
-    let name = crate::blockstate::base_id(state).trim_start_matches("minecraft:");
+    let base = crate::blockstate::base_id(state);
+    let name = base.trim_start_matches("minecraft:");
     let defaults: &[(&str, &str)] = if name.ends_with("_stairs") {
         &[
             ("facing", "north"),
@@ -22,6 +23,8 @@ fn model_properties(state: &str) -> std::collections::BTreeMap<String, String> {
         &[("snowy", "false")]
     } else if name.ends_with("_hanging_sign") && !name.ends_with("_wall_hanging_sign") {
         &[("attached", "false"), ("rotation", "0")]
+    } else if name.ends_with("_wall") {
+        &[("up", "true")]
     } else {
         &[]
     };
@@ -29,6 +32,26 @@ fn model_properties(state: &str) -> std::collections::BTreeMap<String, String> {
         if !props.contains_key(key) {
             props.insert(key.to_owned(), value.to_owned());
         }
+    }
+    let fill_from_info = |props: &mut std::collections::BTreeMap<String, String>,
+                          info: &crate::registry::BlockInfo| {
+        for (key, values) in &info.properties {
+            if !props.contains_key(key) {
+                if let Some(first) = values.first() {
+                    let value = if key == "axis" && values.iter().any(|v| v == "y") {
+                        "y"
+                    } else {
+                        first.as_str()
+                    };
+                    props.insert(key.clone(), value.to_owned());
+                }
+            }
+        }
+    };
+    if let Some(info) = crate::registry::BlockRegistry::bundled().get(base) {
+        fill_from_info(&mut props, info);
+    } else if let Some(block) = crate::catalog::active().get(base) {
+        fill_from_info(&mut props, &block.info);
     }
     props
 }
@@ -563,6 +586,16 @@ impl BakedCache {
         Arc::clone(slot.get_or_init(|| Arc::new(self.bake(state, 0))))
     }
 
+    /// Renders the 20x40 front face of a banner as tight RGBA bytes for UI previews.
+    pub fn banner_preview_rgba(
+        &self,
+        base_color: &str,
+        patterns: &[(&str, &str)],
+    ) -> Option<Vec<u8>> {
+        let mut layers = self.layers.lock().expect("model layers lock poisoned");
+        crate::entity_model::banner::preview_rgba(base_color, patterns, &mut layers)
+    }
+
     pub fn is_entity_rendered(&self, state: &str) -> bool {
         let mut layers = self.layers.lock().expect("model layers lock poisoned");
         let id = crate::blockstate::base_id(state);
@@ -1044,6 +1077,15 @@ mod tests {
                 "minecraft:oak_hanging_sign[rotation=0]",
                 "minecraft:oak_hanging_sign[attached=false,rotation=0]",
             ),
+            ("minecraft:acacia_log", "minecraft:acacia_log[axis=y]"),
+            (
+                "minecraft:acacia_slab",
+                "minecraft:acacia_slab[type=bottom,waterlogged=false]",
+            ),
+            (
+                "minecraft:andesite_wall",
+                "minecraft:andesite_wall[east=low,north=low,south=low,up=true,waterlogged=false,west=low]",
+            ),
         ] {
             let expected = cache.get(complete, 0);
             assert!(!expected.quads.is_empty(), "{complete}");
@@ -1053,6 +1095,21 @@ mod tests {
                 "{partial}"
             );
         }
+    }
+
+    #[test]
+    fn model_properties_fills_omitted_defaults() {
+        let log = model_properties("minecraft:acacia_log");
+        assert_eq!(log.get("axis").map(String::as_str), Some("y"));
+
+        let slab = model_properties("minecraft:acacia_slab");
+        assert_eq!(slab.get("type").map(String::as_str), Some("bottom"));
+
+        let wall = model_properties("minecraft:andesite_wall");
+        assert_eq!(wall.get("up").map(String::as_str), Some("true"));
+
+        let explicit = model_properties("minecraft:acacia_log[axis=x]");
+        assert_eq!(explicit.get("axis").map(String::as_str), Some("x"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::logo::{self, Part};
 use crate::theme::{Palette, ICONS, SEMIBOLD};
+use cantera_core::StateChip;
 use eframe::egui::{self, Color32, FontFamily, Rect, Response, RichText, Ui};
 
 /// Vertical two-color gradient covering `rect`: one quad, colors per vertex.
@@ -52,7 +53,7 @@ pub fn paint_logo(painter: &egui::Painter, rect: Rect, body: Color32, block: Col
     painter.add(logo_mesh(rect, body, block));
 }
 
-/// Collapsible panel section with a semibold title.
+/// Collapsible panel section with a semibold title and optional Phosphor icon.
 pub fn section<R>(
     ui: &mut Ui,
     id: &str,
@@ -60,10 +61,145 @@ pub fn section<R>(
     default_open: bool,
     body: impl FnOnce(&mut Ui) -> R,
 ) {
-    egui::CollapsingHeader::new(RichText::new(title).family(FontFamily::Name(SEMIBOLD.into())))
+    section_with_icon(ui, id, None, title, default_open, body);
+}
+
+/// Collapsible panel section with an optional leading Phosphor glyph.
+pub fn section_with_icon<R>(
+    ui: &mut Ui,
+    id: &str,
+    icon_glyph: Option<&str>,
+    title: &str,
+    default_open: bool,
+    body: impl FnOnce(&mut Ui) -> R,
+) {
+    if icon_glyph.is_none() {
+        egui::CollapsingHeader::new(RichText::new(title).family(FontFamily::Name(SEMIBOLD.into())))
+            .id_salt(id)
+            .default_open(default_open)
+            .show(ui, body);
+        return;
+    }
+    let mut job = egui::text::LayoutJob::default();
+    if let Some(g) = icon_glyph {
+        job.append(
+            &format!("{g} "),
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::new(14.0, FontFamily::Name(ICONS.into())),
+                ..Default::default()
+            },
+        );
+    }
+    job.append(
+        title,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(14.0, FontFamily::Name(SEMIBOLD.into())),
+            ..Default::default()
+        },
+    );
+    egui::CollapsingHeader::new(job)
         .id_salt(id)
         .default_open(default_open)
         .show(ui, body);
+}
+
+/// Monospaced tabular numbers for counters, coordinates and timings so digits
+/// never jitter horizontally as values change.
+pub fn num_text(s: impl Into<String>) -> RichText {
+    RichText::new(s.into()).family(FontFamily::Monospace)
+}
+
+/// Filled scrubby slider with drag-to-scrub, numeric value, and optional quick chips.
+pub fn scrubby_slider(
+    ui: &mut Ui,
+    pal: &Palette,
+    label: &str,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    quick_chips: &[u32],
+) -> bool {
+    let mut changed = false;
+    let min = *range.start();
+    let max = (*range.end()).max(min + 1);
+    ui.horizontal(|ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        let avail = ui.available_width().clamp(90.0, 180.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(avail, 22.0), egui::Sense::drag());
+        let frac = ((*value).clamp(min, max) - min) as f32 / (max - min) as f32;
+        ui.painter().rect_filled(rect, 4, pal.bg_sunken);
+        let fill_rect =
+            Rect::from_min_size(rect.min, egui::vec2(rect.width() * frac, rect.height()));
+        ui.painter().rect_filled(fill_rect, 4, pal.accent_soft);
+        ui.painter().rect_stroke(
+            rect,
+            4,
+            (
+                1.0,
+                if resp.hovered() {
+                    pal.accent
+                } else {
+                    pal.border
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        if resp.dragged() {
+            let delta = resp.drag_delta().x;
+            let step = ((max - min) as f32 / rect.width().max(1.0)).max(0.25);
+            let next = ((*value as f32 + delta * step).round() as i64).clamp(min as i64, max as i64)
+                as u32;
+            if next != *value {
+                *value = next;
+                changed = true;
+            }
+        }
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            value.to_string(),
+            egui::FontId::monospace(12.0),
+            pal.text,
+        );
+    });
+    if !quick_chips.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for &chip_val in quick_chips {
+                if ui
+                    .selectable_label(*value == chip_val, num_text(chip_val.to_string()).small())
+                    .clicked()
+                    && *value != chip_val
+                {
+                    *value = chip_val;
+                    changed = true;
+                }
+            }
+        });
+    }
+    changed
+}
+
+/// Illustrated empty-state block for panels or tabs without data yet.
+pub fn empty_state(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, hint: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(16.0);
+        ui.label(icon(glyph).size(28.0).color(pal.text_weak));
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(title)
+                .family(FontFamily::Name(SEMIBOLD.into()))
+                .color(pal.text),
+        );
+        if !hint.is_empty() {
+            ui.add_space(2.0);
+            ui.label(RichText::new(hint).small().color(pal.text_weak));
+        }
+        ui.add_space(12.0);
+    });
 }
 
 /// A rounded card that floats over the viewport (tool rail, option pill,
@@ -89,25 +225,46 @@ pub fn floating<R>(
         want.x.min(bounds.right() - size.x).max(bounds.left()),
         want.y.min(bounds.bottom() - size.y).max(bounds.top()),
     );
+    let anim = ctx.animate_bool_with_time(id.with("appear"), true, 0.14);
+    let alpha = (pal.card_opacity.clamp(0.88, 0.96) * 255.0 * anim).round() as u8;
+    let fill = Color32::from_rgba_unmultiplied(
+        pal.card_elevated.r(),
+        pal.card_elevated.g(),
+        pal.card_elevated.b(),
+        alpha,
+    );
+    let bevel = if pal.is_light {
+        Color32::from_white_alpha(90)
+    } else {
+        Color32::from_white_alpha(20)
+    };
     egui::Area::new(id)
         // Middle, like windows: a window opened later stacks above the card.
         .order(egui::Order::Middle)
         .fixed_pos(left_top)
         .constrain(false)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(pal.panel)
+            let resp = egui::Frame::new()
+                .fill(fill)
                 .stroke((1.0, pal.border))
                 .corner_radius(8)
                 .inner_margin(6)
                 .shadow(egui::Shadow {
-                    offset: [0, 2],
-                    blur: 8,
+                    offset: [0, 6],
+                    blur: 18,
                     spread: 0,
-                    color: Color32::from_black_alpha(60),
+                    color: Color32::from_black_alpha((70.0 * anim).round() as u8),
                 })
-                .show(ui, body)
-                .inner
+                .show(ui, body);
+            let r = resp.response.rect;
+            ui.painter().line_segment(
+                [
+                    egui::pos2(r.left() + 8.0, r.top() + 1.0),
+                    egui::pos2(r.right() - 8.0, r.top() + 1.0),
+                ],
+                (1.0, bevel),
+            );
+            resp.inner
         })
 }
 
@@ -166,6 +323,24 @@ pub fn chip(
             ui.label(RichText::new(text).small().color(text_color));
         })
         .response
+}
+
+/// Human-readable block name followed by compact state property chips.
+pub fn block_label_with_chips(
+    ui: &mut Ui,
+    pal: &Palette,
+    name: &str,
+    chips: &[StateChip],
+) -> Response {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(name);
+        for c in chips {
+            chip(ui, None, &c.label, pal.widget, pal.text_weak)
+                .on_hover_text(format!("{}={}", c.key, c.value));
+        }
+    })
+    .response
 }
 
 #[cfg(test)]
@@ -250,5 +425,22 @@ mod tests {
         assert!(m.vertices.iter().any(|v| v.color == body));
         assert!(m.vertices.iter().any(|v| v.color == block));
         assert!(!m.indices.is_empty());
+    }
+
+    #[test]
+    fn tabular_numbers_keep_constant_advance_width() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut widths = [0.0_f32; 2];
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let r1 = ui.label(num_text("1 111"));
+            let r2 = ui.label(num_text("8 888"));
+            widths = [r1.rect.width(), r2.rect.width()];
+        });
+        out.textures_delta.clear();
+        assert!(
+            (widths[0] - widths[1]).abs() <= 0.1,
+            "tabular widths differed: {widths:?}"
+        );
     }
 }

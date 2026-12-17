@@ -1,6 +1,7 @@
 //! State of the bottom panel's tabs; the drawing lives in `app`.
 
 pub mod agent;
+pub mod banner_preview;
 pub mod check;
 pub mod entity;
 pub mod inspect;

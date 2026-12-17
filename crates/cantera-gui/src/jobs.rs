@@ -1051,6 +1051,7 @@ mod tests {
             active: None,
             edits: vec![(0, -3, 0, "minecraft:stone".into())],
             entities: vec![],
+            checklist: vec![],
         };
         let path = dir.path().join("p.cantera");
         w.submit(Job::SaveProject {

@@ -29,17 +29,30 @@ pub enum Tool {
 }
 
 impl Tool {
-    /// Tools in toolbar order with their labels; keys 1-7 pick the editing ones.
-    pub const ALL: [(Tool, &'static str); 8] = [
-        (Tool::Orbit, "Orbit"),
-        (Tool::Place, "Place"),
-        (Tool::Remove, "Remove"),
-        (Tool::Paint, "Paint"),
-        (Tool::Eyedropper, "Eyedropper"),
-        (Tool::Select, "Select"),
-        (Tool::Path, "Path"),
-        (Tool::Paste, "Paste"),
+    /// Tools in toolbar order; keys 1-7 pick the editing ones.
+    pub const ALL: [Tool; 8] = [
+        Tool::Orbit,
+        Tool::Place,
+        Tool::Remove,
+        Tool::Paint,
+        Tool::Eyedropper,
+        Tool::Select,
+        Tool::Path,
+        Tool::Paste,
     ];
+
+    pub fn label(self, s: &crate::i18n::Strings) -> &'static str {
+        match self {
+            Tool::Orbit => s.tool_orbit,
+            Tool::Place => s.tool_place,
+            Tool::Remove => s.tool_remove,
+            Tool::Paint => s.tool_paint,
+            Tool::Eyedropper => s.tool_eyedropper,
+            Tool::Select => s.tool_select,
+            Tool::Path => s.tool_path,
+            Tool::Paste => s.tool_paste,
+        }
+    }
 
     /// Tools whose clicks use the brush and the symmetry.
     pub fn uses_brush(self) -> bool {

@@ -87,3 +87,48 @@ pub(crate) fn bake(
     }
     Some(super::model(&boxes, transform))
 }
+
+/// Composites the 20x40 front face of a banner as tight RGBA bytes for UI previews.
+pub(crate) fn preview_rgba(
+    base_color: &str,
+    patterns: &[(&str, &str)],
+    layers: &mut Layers,
+) -> Option<Vec<u8>> {
+    let source = load(layers, "entity/banner_base")?;
+    let base_mask = load(layers, "entity/banner/base")?;
+    let mut out = vec![0u8; 20 * 40 * 4];
+    for y in 0..40u32 {
+        for x in 0..20u32 {
+            let p = source.get_pixel(x + 1, y + 1).0;
+            let dst = &mut out[((y * 20 + x) * 4) as usize..][..4];
+            dst.copy_from_slice(&p);
+        }
+    }
+    overlay_crop(&mut out, &source, &base_mask, base_color);
+    for &(pattern, color) in patterns.iter().take(16) {
+        if let Some(mask) = pattern_texture(pattern)
+            .as_deref()
+            .and_then(|t| load(layers, t))
+        {
+            overlay_crop(&mut out, &source, &mask, color);
+        }
+    }
+    Some(out)
+}
+
+fn overlay_crop(out: &mut [u8], source: &RgbaImage, mask: &RgbaImage, color: &str) {
+    let rgb = super::sign::dye_color(color);
+    let dye = [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff];
+    for y in 0..40u32 {
+        for x in 0..20u32 {
+            let base = source.get_pixel(x + 1, y + 1).0;
+            let alpha = u32::from(mask.get_pixel(x + 1, y + 1).0[3]);
+            let dst = &mut out[((y * 20 + x) * 4) as usize..][..4];
+            for i in 0..3 {
+                let tinted = (u32::from(base[i]) * dye[i] + 127) / 255;
+                dst[i] = ((tinted * alpha + u32::from(dst[i]) * (255 - alpha) + 127) / 255) as u8;
+            }
+            dst[3] = 255;
+        }
+    }
+}

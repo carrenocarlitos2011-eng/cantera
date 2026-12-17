@@ -12,6 +12,19 @@ use rustc_hash::FxHashMap;
 #[cfg(test)]
 static OCCLUSION_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Classic voxel per-vertex ambient occlusion level (`0..=3`, where `0` is
+/// darkest and `3` is unoccluded).
+pub fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
+    if side1 && side2 {
+        0
+    } else {
+        3 - (side1 as u8 + side2 as u8 + corner as u8)
+    }
+}
+
+/// Luminance multiplier for each AO level (`0..=3`).
+pub const AO_CURVE: [f32; 4] = [0.48, 0.68, 0.84, 1.0];
+
 /// A flat rectangle of one block face. `size` is 0 along the face's normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
@@ -21,6 +34,8 @@ pub struct Quad {
     pub face: u8,
     pub rgba: [u8; 4],
     pub layer: RenderLayer,
+    pub ao: [u8; 4],
+    pub emission: u8,
 }
 
 impl Quad {
@@ -69,6 +84,8 @@ pub struct FreeQuad {
     pub normal: [f32; 3],
     pub rgba: [u8; 4],
     pub layer: RenderLayer,
+    pub ao: [u8; 4],
+    pub emission: u8,
 }
 
 impl FreeQuad {
@@ -99,6 +116,8 @@ impl From<&Quad> for FreeQuad {
             normal,
             rgba: q.rgba,
             layer: q.layer,
+            ao: q.ao,
+            emission: q.emission,
         }
     }
 }
@@ -361,6 +380,8 @@ fn push_box16(mesh: &mut Mesh, cell: IVec3, (lo, hi): Box16, color: [u8; 4]) {
             } else {
                 RenderLayer::Solid
             },
+            ao: [3; 4],
+            emission: 0,
         });
     }
 }
@@ -488,11 +509,109 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
         p[d] = if face.is_multiple_of(2) { 16 } else { -1 };
         world.get(origin + IVec3::from_array(p))
     };
-    let mut mask: Vec<Option<BlockId>> = vec![None; n * n];
+    // Preload 18×18×18 full-occluder bitmask on the stack at lod == 0,
+    // reading neighbor sections in bulk once instead of cell by cell.
+    let mut ocl = [0u32; 18 * 18];
+    if lod == 0 {
+        for y in 0..16 {
+            for z in 0..16 {
+                let mut bits = 0u32;
+                for x in 0..16 {
+                    let b = grid.at(x, y, z);
+                    if b != BlockId::AIR
+                        && !block_of(b).look.invisible
+                        && is_cube_cached(&mut shapes, b)
+                    {
+                        bits |= 1 << (x + 1);
+                    }
+                }
+                ocl[(y + 1) * 18 + (z + 1)] |= bits;
+            }
+        }
+        let mut n_cells = [BlockId::AIR; 4096];
+        for dy in -1..=1i32 {
+            for dz in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    let kind = world.read_section(key + IVec3::new(dx, dy, dz), &mut n_cells);
+                    let uniform = match kind {
+                        SectionKind::Missing => continue,
+                        SectionKind::Uniform(b) => Some(b),
+                        _ => None,
+                    };
+                    let (yr, oy0) = match dy {
+                        -1 => (15..16, 0usize),
+                        0 => (0..16, 1),
+                        _ => (0..1, 17),
+                    };
+                    let (zr, oz0) = match dz {
+                        -1 => (15..16, 0usize),
+                        0 => (0..16, 1),
+                        _ => (0..1, 17),
+                    };
+                    let (xr, ox0) = match dx {
+                        -1 => (15..16, 0usize),
+                        0 => (0..16, 1),
+                        _ => (0..1, 17),
+                    };
+                    if let Some(b) = uniform {
+                        if b != BlockId::AIR
+                            && !block_of(b).look.invisible
+                            && is_cube_cached(&mut shapes, b)
+                        {
+                            let mut bits = 0u32;
+                            for (xi, _) in xr.clone().enumerate() {
+                                bits |= 1 << (ox0 + xi);
+                            }
+                            for (yi, _) in yr.enumerate() {
+                                let oy = oy0 + yi;
+                                for (zi, _) in zr.clone().enumerate() {
+                                    let oz = oz0 + zi;
+                                    ocl[oy * 18 + oz] |= bits;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    for (yi, y) in yr.enumerate() {
+                        let oy = oy0 + yi;
+                        for (zi, z) in zr.clone().enumerate() {
+                            let oz = oz0 + zi;
+                            let row_base = (y * 16 + z) * 16;
+                            let mut bits = 0u32;
+                            for (xi, x) in xr.clone().enumerate() {
+                                let b = n_cells[row_base + x];
+                                if b != BlockId::AIR
+                                    && !block_of(b).look.invisible
+                                    && is_cube_cached(&mut shapes, b)
+                                {
+                                    bits |= 1 << (ox0 + xi);
+                                }
+                            }
+                            ocl[oy * 18 + oz] |= bits;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[inline]
+    fn ocl_at(ocl: &[u32; 18 * 18], p: IVec3) -> bool {
+        let x = (p.x + 1) as usize;
+        let y = (p.y + 1) as usize;
+        let z = (p.z + 1) as usize;
+        (ocl[y * 18 + z] >> x) & 1 != 0
+    }
+
+    let mut mask: Vec<Option<(BlockId, [u8; 4])>> = vec![None; n * n];
     for face in 0..6usize {
         let d = face / 2;
         let positive = face % 2 == 0;
         let (u, v) = ((d + 1) % 3, (d + 2) % 3);
+        let dir = if positive { 1i32 } else { -1i32 };
+        const CORNER_SIGNS: [(i32, i32); 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
         for s in 0..n {
             for b in 0..n {
                 for a in 0..n {
@@ -530,25 +649,50 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                     } else {
                         is_cube_cached(&mut shapes, next)
                     };
-                    mask[a + b * n] = exposed(&lh, &ln, next_cube).then_some(here);
+                    if exposed(&lh, &ln, next_cube) {
+                        let ao = if lod == 0 {
+                            let mut n_pos = IVec3::new(c[0] as i32, c[1] as i32, c[2] as i32);
+                            n_pos[d] += dir;
+                            let mut ao = [3u8; 4];
+                            for (i, &(su, sv)) in CORNER_SIGNS.iter().enumerate() {
+                                let mut p_s1 = n_pos;
+                                p_s1[u] += su;
+                                let mut p_s2 = n_pos;
+                                p_s2[v] += sv;
+                                let mut p_c = p_s1;
+                                p_c[v] += sv;
+                                ao[i] = vertex_ao(
+                                    ocl_at(&ocl, p_s1),
+                                    ocl_at(&ocl, p_s2),
+                                    ocl_at(&ocl, p_c),
+                                );
+                            }
+                            ao
+                        } else {
+                            [3; 4]
+                        };
+                        mask[a + b * n] = Some((here, ao));
+                    } else {
+                        mask[a + b * n] = None;
+                    }
                 }
             }
             // Merge equal neighbours into rectangles.
             for b in 0..n {
                 let mut a = 0;
                 while a < n {
-                    let Some(id) = mask[a + b * n] else {
+                    let Some((id, ao)) = mask[a + b * n] else {
                         a += 1;
                         continue;
                     };
                     let mut w = 1;
-                    while a + w < n && mask[a + w + b * n] == Some(id) {
+                    while a + w < n && mask[a + w + b * n] == Some((id, ao)) {
                         w += 1;
                     }
                     let mut h = 1;
                     'grow: while b + h < n {
                         for k in 0..w {
-                            if mask[a + k + (b + h) * n] != Some(id) {
+                            if mask[a + k + (b + h) * n] != Some((id, ao)) {
                                 break 'grow;
                             }
                         }
@@ -596,6 +740,8 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                     .and_then(|q| cache.texture_color(&q.texture))
                             })
                             .unwrap_or_else(|| rgba(&block_of(id).look)),
+                        ao,
+                        emission: cantera_core::blocks::block_emission(&id.name()),
                     };
                     if let Some(cache) = baked {
                         let model = cache.get(&id.name(), 0);
@@ -764,6 +910,8 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                 normal: q.normal,
                                 rgba: color,
                                 layer: q.layer,
+                                ao: [3; 4],
+                                emission: if fluid == Fluid::Water { 0 } else { 15 },
                             };
                             let clear = free.is_clear();
                             let index = if clear {
@@ -882,6 +1030,8 @@ fn mesh_section_impl(world: &World, key: IVec3, lod: u8, merge_textured: bool) -
                                 normal: q.normal,
                                 rgba: color,
                                 layer: q.layer,
+                                ao: [3; 4],
+                                emission: cantera_core::blocks::block_emission(&name),
                             };
                             let image = images
                                 .entry(q.texture.to_string())
@@ -1294,6 +1444,8 @@ mod tests {
                     face: 2,
                     rgba: [45, 90, 220, 128],
                     layer: RenderLayer::Translucent,
+                    ao: [3; 4],
+                    emission: 0,
                 }));
             }
         }
@@ -1543,6 +1695,8 @@ mod tests {
             face: 0,
             rgba: [0; 4],
             layer: RenderLayer::Solid,
+            ao: [3; 4],
+            emission: 0,
         };
         let c = q.corners();
         assert_eq!(c[0], [1.0, 2.0, 3.0]);

@@ -4,7 +4,7 @@
 
 use super::atlas::Atlas;
 use super::camera::aabb_visible;
-use super::mesher::{face_axes, BoxQuad, Quad, SIDE};
+use super::mesher::{face_axes, quad_indices, BoxQuad, Quad, AO_CURVE, SIDE};
 use bytemuck::{Pod, Zeroable};
 use cantera_core::model::BakedQuad;
 use eframe::egui;
@@ -25,6 +25,37 @@ pub struct Vertex {
     pub slot: [f32; 4],
     pub shade: f32,
     pub block: u32,
+    /// Packed: bits 0..8 = ao (0..255), bits 8..12 = emission (0..15),
+    /// bit 12 = is_water, bits 16..24 = normal_oct.x, bits 24..32 = normal_oct.y.
+    pub packed: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Vertex>() == 48);
+
+pub fn encode_oct_normal(n: [f32; 3]) -> [u8; 2] {
+    let v = Vec3::from(n);
+    let len = v.x.abs() + v.y.abs() + v.z.abs();
+    if len <= 1e-6 {
+        return [128, 128];
+    }
+    let mut ox = v.x / len;
+    let mut oy = v.y / len;
+    if v.z < 0.0 {
+        let nx = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
+        let ny = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
+        ox = nx;
+        oy = ny;
+    }
+    let enc = |f: f32| ((f.clamp(-1.0, 1.0) * 0.5 + 0.5) * 255.0).round() as u8;
+    [enc(ox), enc(oy)]
+}
+
+pub fn pack_vertex_data(ao: f32, emission: u8, is_water: bool, normal: [f32; 3]) -> u32 {
+    let ao_u8 = (ao.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let em = u32::from(emission.min(15));
+    let water = u32::from(is_water);
+    let [ox, oy] = encode_oct_normal(normal);
+    ao_u8 | (em << 8) | (water << 12) | (u32::from(ox) << 16) | (u32::from(oy) << 24)
 }
 
 /// Unit-cube corners of each face, counter-clockwise seen from outside, in
@@ -60,10 +91,20 @@ const CROSS_SHADE: f32 = 0.9;
 
 /// The four vertices of a quad (draw as triangles 0-1-2 and 0-2-3).
 pub fn quad_vertices(q: &BoxQuad, uv: [f32; 4]) -> [Vertex; 4] {
+    quad_vertices_lit(q, uv, 0, false)
+}
+
+/// Like [`quad_vertices`], packing block light `emission` (`0..=15`) and `is_water`.
+pub fn quad_vertices_lit(q: &BoxQuad, uv: [f32; 4], emission: u8, is_water: bool) -> [Vertex; 4] {
     let base = q.cell.as_vec3();
     let slot = [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]];
     if q.face >= 6 {
         let plane = (q.face - 6) as usize;
+        let p0 = Vec3::from(CROSS_CORNERS[plane][0]);
+        let p1 = Vec3::from(CROSS_CORNERS[plane][1]);
+        let p2 = Vec3::from(CROSS_CORNERS[plane][2]);
+        let normal: [f32; 3] = (p1 - p0).cross(p2 - p0).normalize_or_zero().into();
+        let packed = pack_vertex_data(1.0, emission, is_water, normal);
         return std::array::from_fn(|i| {
             let c = CROSS_CORNERS[plane][i];
             Vertex {
@@ -72,10 +113,19 @@ pub fn quad_vertices(q: &BoxQuad, uv: [f32; 4]) -> [Vertex; 4] {
                 slot,
                 shade: CROSS_SHADE,
                 block: q.block,
+                packed,
             }
         });
     }
     let face = q.face as usize;
+    let normal = match face {
+        0 => [1.0, 0.0, 0.0],
+        1 => [-1.0, 0.0, 0.0],
+        2 => [0.0, 1.0, 0.0],
+        3 => [0.0, -1.0, 0.0],
+        4 => [0.0, 0.0, 1.0],
+        _ => [0.0, 0.0, -1.0],
+    };
     let scale = f32::from(q.scale.max(1));
     let (lo, extent) = if q.span == [1, 1] && q.scale <= 1 {
         let lo = Vec3::from(q.min.map(f32::from)) / 16.0;
@@ -93,7 +143,8 @@ pub fn quad_vertices(q: &BoxQuad, uv: [f32; 4]) -> [Vertex; 4] {
     } else {
         extent.y
     };
-    CORNERS[face].map(|c| {
+    std::array::from_fn(|i| {
+        let c = CORNERS[face][i];
         let p = lo + Vec3::from(c) * extent;
         // LOD quads (scale > 1) signal the shader via negative UV to sample
         // the 1 px mip (average tile colour) instead of repeating the tile.
@@ -115,6 +166,7 @@ pub fn quad_vertices(q: &BoxQuad, uv: [f32; 4]) -> [Vertex; 4] {
             slot,
             shade: SHADE[face],
             block: q.block,
+            packed: pack_vertex_data(AO_CURVE[q.ao[i] as usize], emission, is_water, normal),
         }
     })
 }
@@ -126,6 +178,18 @@ const MAX_MODEL_UV: f32 = 1.0 - 1.0 / 1024.0;
 /// The vertices of quad `q` of a block's client model placed at `cell`,
 /// textured from the atlas slot `uv`.
 pub fn model_vertices(cell: IVec3, block: u32, q: &BakedQuad, uv: [f32; 4]) -> [Vertex; 4] {
+    model_vertices_lit(cell, block, q, uv, 0, false)
+}
+
+/// Like [`model_vertices`], packing block light `emission` (`0..=15`) and `is_water`.
+pub fn model_vertices_lit(
+    cell: IVec3,
+    block: u32,
+    q: &BakedQuad,
+    uv: [f32; 4],
+    emission: u8,
+    is_water: bool,
+) -> [Vertex; 4] {
     let base = cell.as_vec3();
     let slot = [uv[0], uv[1], uv[2] - uv[0], uv[3] - uv[1]];
     // Each axis lit like the box face it faces, blended for slanted quads.
@@ -135,12 +199,14 @@ pub fn model_vertices(cell: IVec3, block: u32, q: &BakedQuad, uv: [f32; 4]) -> [
     } else {
         1.0
     };
+    let packed = pack_vertex_data(1.0, emission, is_water, q.normal);
     let mut vertices = std::array::from_fn(|i| Vertex {
         pos: (base + Vec3::from(q.pos[i])).into(),
         uv: q.uv[i].map(|t| t.clamp(0.0, MAX_MODEL_UV)),
         slot,
         shade,
         block,
+        packed,
     });
     // The preview culls back faces. Match the normal supplied by the model,
     // keeping each position and its UV together when reversing the quad.
@@ -153,7 +219,18 @@ pub fn model_vertices(cell: IVec3, block: u32, q: &BakedQuad, uv: [f32; 4]) -> [
 
 /// Preserve the baked face's UV rotation and orientation over greedy repeats.
 pub fn cube_model_vertices(face: &BoxQuad, model: &BakedQuad, slot: [f32; 4]) -> [Vertex; 4] {
-    let mut vertices = quad_vertices(face, slot);
+    cube_model_vertices_lit(face, model, slot, 0, false)
+}
+
+/// Like [`cube_model_vertices`], packing block light `emission` (`0..=15`) and `is_water`.
+pub fn cube_model_vertices_lit(
+    face: &BoxQuad,
+    model: &BakedQuad,
+    slot: [f32; 4],
+    emission: u8,
+    is_water: bool,
+) -> [Vertex; 4] {
+    let mut vertices = quad_vertices_lit(face, slot, emission, is_water);
     if face.scale > 1 {
         return vertices;
     }
@@ -188,13 +265,171 @@ pub fn cube_model_vertices(face: &BoxQuad, model: &BakedQuad, slot: [f32; 4]) ->
     vertices
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum AtmospherePreset {
+    #[default]
+    CanteraStudio,
+    ClearNoon,
+    GoldenSunset,
+    NightGlow,
+    ClayMaquette,
+}
+
+impl AtmospherePreset {
+    pub const ALL: [Self; 5] = [
+        Self::CanteraStudio,
+        Self::ClearNoon,
+        Self::GoldenSunset,
+        Self::NightGlow,
+        Self::ClayMaquette,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CanteraStudio => "Cantera Studio",
+            Self::ClearNoon => "Clear Noon",
+            Self::GoldenSunset => "Golden Sunset",
+            Self::NightGlow => "Night Glow",
+            Self::ClayMaquette => "Clay Maquette",
+        }
+    }
+
+    pub fn params(self) -> AtmosphereParams {
+        match self {
+            Self::CanteraStudio => AtmosphereParams {
+                sun_dir: Vec3::new(0.42, 0.85, 0.31).normalize().into(),
+                sun_color: [0.30, 0.29, 0.27],
+                sky_color: [0.85, 0.89, 0.96],
+                ground_color: [0.58, 0.56, 0.54],
+                ambient: 0.95,
+                bloom_intensity: 0.45,
+                clay_mix: 0.0,
+                bg_top: [0.16, 0.18, 0.22],
+                bg_bottom: [0.10, 0.11, 0.14],
+            },
+            Self::ClearNoon => AtmosphereParams {
+                sun_dir: Vec3::new(0.28, 0.94, 0.18).normalize().into(),
+                sun_color: [0.42, 0.41, 0.38],
+                sky_color: [0.82, 0.92, 1.00],
+                ground_color: [0.56, 0.58, 0.55],
+                ambient: 0.92,
+                bloom_intensity: 0.25,
+                clay_mix: 0.0,
+                bg_top: [0.42, 0.66, 0.92],
+                bg_bottom: [0.76, 0.88, 0.98],
+            },
+            Self::GoldenSunset => AtmosphereParams {
+                sun_dir: Vec3::new(0.82, 0.26, 0.51).normalize().into(),
+                sun_color: [0.58, 0.36, 0.18],
+                sky_color: [0.96, 0.64, 0.44],
+                ground_color: [0.36, 0.28, 0.34],
+                ambient: 0.82,
+                bloom_intensity: 0.65,
+                clay_mix: 0.0,
+                bg_top: [0.22, 0.19, 0.34],
+                bg_bottom: [0.84, 0.48, 0.30],
+            },
+            Self::NightGlow => AtmosphereParams {
+                sun_dir: Vec3::new(-0.35, 0.78, -0.52).normalize().into(),
+                sun_color: [0.09, 0.13, 0.24],
+                sky_color: [0.16, 0.22, 0.38],
+                ground_color: [0.08, 0.10, 0.16],
+                ambient: 0.26,
+                bloom_intensity: 1.25,
+                clay_mix: 0.0,
+                bg_top: [0.03, 0.05, 0.10],
+                bg_bottom: [0.07, 0.10, 0.18],
+            },
+            Self::ClayMaquette => AtmosphereParams {
+                sun_dir: Vec3::new(0.48, 0.79, 0.38).normalize().into(),
+                sun_color: [0.34, 0.33, 0.31],
+                sky_color: [0.88, 0.87, 0.85],
+                ground_color: [0.52, 0.50, 0.48],
+                ambient: 0.92,
+                bloom_intensity: 0.0,
+                clay_mix: 1.0,
+                bg_top: [0.20, 0.20, 0.21],
+                bg_bottom: [0.13, 0.13, 0.14],
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AtmosphereParams {
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sky_color: [f32; 3],
+    pub ground_color: [f32; 3],
+    pub ambient: f32,
+    pub bloom_intensity: f32,
+    pub clay_mix: f32,
+    pub bg_top: [f32; 3],
+    pub bg_bottom: [f32; 3],
+}
+
+impl Default for AtmosphereParams {
+    fn default() -> Self {
+        AtmospherePreset::CanteraStudio.params()
+    }
+}
+
+impl AtmosphereParams {
+    pub fn from_preset(preset: AtmospherePreset) -> Self {
+        preset.params()
+    }
+
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let lerp3 = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]
+        };
+        let sun = Vec3::from(lerp3(self.sun_dir, other.sun_dir)).normalize_or_zero();
+        Self {
+            sun_dir: sun.into(),
+            sun_color: lerp3(self.sun_color, other.sun_color),
+            sky_color: lerp3(self.sky_color, other.sky_color),
+            ground_color: lerp3(self.ground_color, other.ground_color),
+            ambient: self.ambient + (other.ambient - self.ambient) * t,
+            bloom_intensity: self.bloom_intensity
+                + (other.bloom_intensity - self.bloom_intensity) * t,
+            clay_mix: self.clay_mix + (other.clay_mix - self.clay_mix) * t,
+            bg_top: lerp3(self.bg_top, other.bg_top),
+            bg_bottom: lerp3(self.bg_bottom, other.bg_bottom),
+        }
+    }
+
+    pub fn bg_colors(self) -> (egui::Color32, egui::Color32) {
+        let to_c = |c: [f32; 3]| {
+            egui::Color32::from_rgb(
+                (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        };
+        (to_c(self.bg_top), to_c(self.bg_bottom))
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
+    camera_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    sky_color: [f32; 4],
+    ground_color: [f32; 4],
     highlight: u32,
     max_mip: f32,
-    _pad: [u32; 2],
+    ao_enabled: u32,
+    bloom_enabled: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,11 +491,29 @@ fn translucent_blend() -> wgpu::BlendState {
 fn translucent_shader() -> String {
     SHADER
         .replace("if (texel.a < 0.5)", "if (texel.a <= 0.0)")
+        .replace("// TRANSLUCENT_HOOK", TRANSLUCENT_FRESNEL_WGSL)
         .replace(
             "return vec4<f32>(OUTPUT, 1.0);",
             "return vec4<f32>(OUTPUT, texel.a);",
         )
 }
+
+const TRANSLUCENT_FRESNEL_WGSL: &str = r#"
+    var n_surf = n;
+    if (in.is_water != 0u) {
+        let p = in.world_pos.xz * 2.5 + vec2<f32>(u.camera_pos.w * 1.3, u.camera_pos.w * 0.9);
+        let rx = sin(p.x * 1.7 + p.y * 0.8) * 0.04;
+        let rz = cos(p.y * 1.9 - p.x * 0.7) * 0.04;
+        n_surf = normalize(n_surf + vec3<f32>(rx, 0.0, rz));
+    }
+    let view_dir = normalize(u.camera_pos.xyz - in.world_pos);
+    let ndotv = max(dot(n_surf, view_dir), 0.0);
+    let fresnel = 0.04 + 0.96 * pow(1.0 - ndotv, 4.0);
+    let sun_d = normalize(u.sun_dir.xyz);
+    let half_vec = normalize(sun_d + view_dir);
+    let spec = pow(max(dot(n_surf, half_vec), 0.0), 48.0) * 0.45;
+    c = mix(c, u.sky_color.rgb, fresnel * 0.55) + u.sun_color.rgb * spec;
+"#;
 
 struct ChunkBuffers {
     vertices: wgpu::Buffer,
@@ -340,10 +593,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 const SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
     highlight: u32,
     max_mip: f32,
-    pad1: u32,
-    pad2: u32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -355,18 +613,36 @@ struct VOut {
     @location(1) @interpolate(flat) slot: vec4<f32>,
     @location(2) shade: f32,
     @location(3) @interpolate(flat) block: u32,
+    @location(4) ao: f32,
+    @location(5) emission: f32,
+    @location(6) @interpolate(flat) is_water: u32,
+    @location(7) normal: vec3<f32>,
+    @location(8) world_pos: vec3<f32>,
 };
 
 @vertex
 fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
       @location(2) slot: vec4<f32>, @location(3) shade: f32,
-      @location(4) block: u32) -> VOut {
+      @location(4) block: u32, @location(5) packed: u32) -> VOut {
     var out: VOut;
     out.pos = u.view_proj * vec4<f32>(pos, 1.0);
     out.uv = uv;
     out.slot = slot;
     out.shade = shade;
     out.block = block;
+    out.ao = f32(packed & 255u) / 255.0;
+    out.emission = f32((packed >> 8u) & 15u) / 15.0;
+    out.is_water = (packed >> 12u) & 1u;
+    let ox = (f32((packed >> 16u) & 255u) / 255.0) * 2.0 - 1.0;
+    let oy = (f32((packed >> 24u) & 255u) / 255.0) * 2.0 - 1.0;
+    var n = vec3<f32>(ox, oy, 1.0 - abs(ox) - abs(oy));
+    if (n.z < 0.0) {
+        let sx = select(-1.0, 1.0, n.x >= 0.0);
+        let sy = select(-1.0, 1.0, n.y >= 0.0);
+        n = vec3<f32>((1.0 - abs(n.y)) * sx, (1.0 - abs(n.x)) * sy, n.z);
+    }
+    out.normal = normalize(n);
+    out.world_pos = pos;
     return out;
 }
 
@@ -391,7 +667,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (texel.a < 0.5) {
         discard;
     }
-    var c = texel.rgb * in.shade;
+    let clay_albedo = vec3<f32>(0.910, 0.886, 0.843);
+    let base_rgb = mix(texel.rgb, clay_albedo, u.sun_color.w);
+    let ao = select(1.0, in.ao, u.ao_enabled != 0u);
+    let n = normalize(in.normal);
+    let hemi = mix(u.ground_color.rgb, u.sky_color.rgb, n.y * 0.5 + 0.5);
+    let ndotl = max(dot(n, normalize(u.sun_dir.xyz)), 0.0);
+    let env_light = hemi * u.sky_color.w + u.sun_color.rgb * ndotl;
+    let effective_shade = mix(vec3<f32>(in.shade * ao) * env_light, vec3<f32>(1.0), in.emission);
+    var c = base_rgb * effective_shade;
+    // TRANSLUCENT_HOOK
     if (in.block == u.highlight) {
         c = mix(c, vec3<f32>(0.851, 0.467, 0.259), 0.5);
     }
@@ -399,10 +684,177 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const BLOOM_EXTRACT_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
+    highlight: u32,
+    max_mip: f32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) slot: vec4<f32>,
+    @location(2) emission: f32,
+};
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
+      @location(2) slot: vec4<f32>, @location(3) _shade: f32,
+      @location(4) _block: u32, @location(5) packed: u32) -> VOut {
+    var out: VOut;
+    out.pos = u.view_proj * vec4<f32>(pos, 1.0);
+    out.uv = uv;
+    out.slot = slot;
+    out.emission = f32((packed >> 8u) & 15u) / 15.0;
+    return out;
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    var texel: vec4<f32>;
+    if (in.uv.x < 0.0) {
+        let center = in.slot.xy + 0.5 * in.slot.zw;
+        texel = textureSampleLevel(atlas, atlas_sampler, center, u.max_mip);
+    } else {
+        let local = fract(in.uv);
+        let tex = in.slot.xy + local * in.slot.zw;
+        texel = textureSampleLevel(atlas, atlas_sampler, tex, 0.0);
+    }
+    if (texel.a < 0.5) {
+        discard;
+    }
+    if (in.emission <= 0.4) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let clay_albedo = vec3<f32>(0.910, 0.886, 0.843);
+    let base_rgb = mix(texel.rgb, clay_albedo, u.sun_color.w);
+    return vec4<f32>(base_rgb * in.emission, 1.0);
+}
+"#;
+
+const BLOOM_BLUR_SHADER: &str = r#"
+@group(0) @binding(0) var src_tex: texture_2d<f32>;
+@group(0) @binding(1) var src_sampler: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -3.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(3.0, 1.0)
+    );
+    var out: VOut;
+    let p = pos[vid];
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn blur_5tap(uv: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(src_tex));
+    let step_uv = dir / max(dims, vec2<f32>(1.0));
+    var sum = textureSample(src_tex, src_sampler, uv) * 0.38774;
+    sum += textureSample(src_tex, src_sampler, uv + step_uv) * 0.24477;
+    sum += textureSample(src_tex, src_sampler, uv - step_uv) * 0.24477;
+    sum += textureSample(src_tex, src_sampler, uv + step_uv * 2.0) * 0.06136;
+    sum += textureSample(src_tex, src_sampler, uv - step_uv * 2.0) * 0.06136;
+    return sum;
+}
+
+@fragment
+fn fs_h(in: VOut) -> @location(0) vec4<f32> {
+    return blur_5tap(in.uv, vec2<f32>(1.5, 0.0));
+}
+
+@fragment
+fn fs_v(in: VOut) -> @location(0) vec4<f32> {
+    return blur_5tap(in.uv, vec2<f32>(0.0, 1.5));
+}
+"#;
+
+const BLOOM_COMPOSITE_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
+    highlight: u32,
+    max_mip: f32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var bloom_tex: texture_2d<f32>;
+@group(1) @binding(1) var bloom_sampler: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -3.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(3.0, 1.0)
+    );
+    var out: VOut;
+    let p = pos[vid];
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(bloom_tex, bloom_sampler, in.uv).rgb * u.sun_dir.w;
+    return vec4<f32>(OUTPUT, 0.0);
+}
+"#;
+
+struct BloomTargets {
+    width: u32,
+    height: u32,
+    view_a: wgpu::TextureView,
+    view_b: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    group_a: wgpu::BindGroup,
+    group_b: wgpu::BindGroup,
+}
+
 /// GPU state of the preview, kept in egui-wgpu's callback resources.
 pub struct SceneResources {
     pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
+    bloom_extract_pipeline: wgpu::RenderPipeline,
+    bloom_blur_h_pipeline: wgpu::RenderPipeline,
+    bloom_blur_v_pipeline: wgpu::RenderPipeline,
+    bloom_composite_pipeline: wgpu::RenderPipeline,
+    bloom_sampler: wgpu::Sampler,
+    bloom_targets: Option<BloomTargets>,
     sort_state: SortState,
     translucent_order: Vec<IVec3>,
     translucent_dirty: HashSet<IVec3>,
@@ -419,10 +871,13 @@ pub struct SceneResources {
 
 impl SceneResources {
     pub fn new(rs: &egui_wgpu::RenderState) -> Self {
-        let device = &rs.device;
+        Self::new_with_device(&rs.device, rs.target_format)
+    }
+
+    pub fn new_with_device(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         // The atlas holds sRGB bytes sampled as plain unorm, so shading
         // happens on gamma-encoded values; convert only for sRGB targets.
-        let output = if rs.target_format.is_srgb() {
+        let output = if target_format.is_srgb() {
             "to_linear(c)"
         } else {
             "c"
@@ -485,7 +940,8 @@ impl SceneResources {
                         1 => Float32x2,
                         2 => Float32x4,
                         3 => Float32,
-                        4 => Uint32
+                        4 => Uint32,
+                        5 => Uint32
                     ],
                 })],
             },
@@ -505,7 +961,7 @@ impl SceneResources {
                 module: &shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(rs.target_format.into())],
+                targets: &[Some(target_format.into())],
             }),
             multiview_mask: None,
             cache: None,
@@ -529,7 +985,8 @@ impl SceneResources {
                         1 => Float32x2,
                         2 => Float32x4,
                         3 => Float32,
-                        4 => Uint32
+                        4 => Uint32,
+                        5 => Uint32
                     ],
                 })],
             },
@@ -550,7 +1007,7 @@ impl SceneResources {
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: rs.target_format,
+                    format: target_format,
                     blend: Some(translucent_blend()),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -594,13 +1051,158 @@ impl SceneResources {
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: rs.target_format,
+                    format: target_format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview_mask: None,
             cache: None,
+        });
+        let bloom_extract_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera bloom extract"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_EXTRACT_SHADER.into()),
+        });
+        let bloom_extract_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cantera bloom extract"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_extract_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Float32x2,
+                            2 => Float32x4,
+                            3 => Float32,
+                            4 => Uint32,
+                            5 => Uint32
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_extract_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        let bloom_blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera bloom blur"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_BLUR_SHADER.into()),
+        });
+        let bloom_blur_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cantera bloom blur"),
+            bind_group_layouts: &[Some(&atlas_layout)],
+            immediate_size: 0,
+        });
+        let make_blur = |label: &'static str, fs: &'static str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&bloom_blur_layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_blur_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_blur_shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let bloom_blur_h_pipeline = make_blur("cantera bloom blur h", "fs_h");
+        let bloom_blur_v_pipeline = make_blur("cantera bloom blur v", "fs_v");
+        let bloom_comp_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera bloom composite"),
+            source: wgpu::ShaderSource::Wgsl(
+                BLOOM_COMPOSITE_SHADER.replace("OUTPUT", output).into(),
+            ),
+        });
+        let bloom_composite_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cantera bloom composite"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &bloom_comp_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &bloom_comp_shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        let bloom_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("cantera bloom"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cantera uniforms"),
@@ -619,6 +1221,12 @@ impl SceneResources {
         SceneResources {
             pipeline,
             translucent_pipeline,
+            bloom_extract_pipeline,
+            bloom_blur_h_pipeline,
+            bloom_blur_v_pipeline,
+            bloom_composite_pipeline,
+            bloom_sampler,
+            bloom_targets: None,
             sort_state: SortState::default(),
             translucent_order: Vec::new(),
             translucent_dirty: HashSet::new(),
@@ -632,6 +1240,78 @@ impl SceneResources {
             chunks: HashMap::new(),
             faces: 0,
         }
+    }
+
+    fn ensure_bloom_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        if self
+            .bloom_targets
+            .as_ref()
+            .is_some_and(|t| t.width == width && t.height == height)
+        {
+            return;
+        }
+        let make_tex = |label: &'static str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let view_a = make_tex("cantera bloom a").create_view(&Default::default());
+        let view_b = make_tex("cantera bloom b").create_view(&Default::default());
+        let depth_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("cantera bloom depth"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth24Plus,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let make_group = |label: &'static str, view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.atlas_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.bloom_sampler),
+                    },
+                ],
+            })
+        };
+        let group_a = make_group("cantera bloom a", &view_a);
+        let group_b = make_group("cantera bloom b", &view_b);
+        self.bloom_targets = Some(BloomTargets {
+            width,
+            height,
+            view_a,
+            view_b,
+            depth_view,
+            group_a,
+            group_b,
+        });
     }
 
     pub fn set_atlas(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, atlas: &Atlas) {
@@ -739,8 +1419,17 @@ impl SceneResources {
         } else {
             Vec::new()
         };
-        let indices: Vec<u32> = (0..quads.len() as u32)
-            .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
+        let indices: Vec<u32> = quads
+            .iter()
+            .enumerate()
+            .flat_map(|(i, q)| {
+                let ao = match q {
+                    Quad::Box(b) => b.ao,
+                    _ => [3; 4],
+                };
+                let base = i as u32 * 4;
+                quad_indices(ao).map(|k| base + k)
+            })
             .collect();
         let v_bytes = bytemuck::cast_slice::<Vertex, u8>(&vertices);
         let i_bytes = bytemuck::cast_slice::<u32, u8>(&indices);
@@ -849,56 +1538,172 @@ pub struct SceneCallback {
     pub highlight: u32,
     /// Draw the original model over the blocks.
     pub show_overlay: bool,
+    /// Apply per-vertex smooth ambient occlusion in the shader.
+    pub ao_enabled: bool,
+    /// Active atmosphere lighting parameters.
+    pub atmosphere: AtmosphereParams,
+    /// Enable quarter-res Gaussian bloom pass on emissive blocks.
+    pub bloom_enabled: bool,
+    /// Time in seconds for water normal ripple (0.0 when static).
+    pub water_time: f32,
 }
 
-impl egui_wgpu::CallbackTrait for SceneCallback {
-    fn prepare(
+impl SceneCallback {
+    fn prepare_with_size(
         &self,
-        _device: &wgpu::Device,
+        device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
-        resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(scene) = resources.get_mut::<SceneResources>() {
-            let changed = scene.sort_state.update(self.eye);
-            if changed || !scene.translucent_dirty.is_empty() {
-                scene.translucent_order = scene
-                    .chunks
-                    .keys()
-                    .filter_map(|(key, translucent)| translucent.then_some(*key))
-                    .collect();
-                sort_sections(&mut scene.translucent_order, self.eye);
-                for key in &scene.translucent_order {
-                    if !changed && !scene.translucent_dirty.contains(key) {
-                        continue;
-                    }
-                    let chunk = &scene.chunks[&(*key, true)];
-                    let indices = sorted_quad_indices(&chunk.centers, self.eye);
-                    queue.write_buffer(&chunk.indices, 0, bytemuck::cast_slice(&indices));
-                }
-                scene.translucent_dirty.clear();
-            }
-            let u = Uniforms {
-                view_proj: self.view_proj.to_cols_array_2d(),
-                highlight: self.highlight,
-                max_mip: scene.max_mip,
-                _pad: [0; 2],
-            };
-            queue.write_buffer(&scene.uniforms, 0, bytemuck::bytes_of(&u));
-        }
-        Vec::new()
-    }
-
-    fn paint(
-        &self,
-        _info: egui::PaintCallbackInfo,
-        pass: &mut wgpu::RenderPass<'static>,
-        resources: &egui_wgpu::CallbackResources,
+        size_in_pixels: [u32; 2],
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &mut SceneResources,
     ) {
-        let Some(scene) = resources.get::<SceneResources>() else {
+        let changed = scene.sort_state.update(self.eye);
+        if changed || !scene.translucent_dirty.is_empty() {
+            scene.translucent_order = scene
+                .chunks
+                .keys()
+                .filter_map(|(key, translucent)| translucent.then_some(*key))
+                .collect();
+            sort_sections(&mut scene.translucent_order, self.eye);
+            for key in &scene.translucent_order {
+                if !changed && !scene.translucent_dirty.contains(key) {
+                    continue;
+                }
+                let chunk = &scene.chunks[&(*key, true)];
+                let indices = sorted_quad_indices(&chunk.centers, self.eye);
+                queue.write_buffer(&chunk.indices, 0, bytemuck::cast_slice(&indices));
+            }
+            scene.translucent_dirty.clear();
+        }
+        let atm = self.atmosphere;
+        let u = Uniforms {
+            view_proj: self.view_proj.to_cols_array_2d(),
+            camera_pos: [self.eye.x, self.eye.y, self.eye.z, self.water_time],
+            sun_dir: [
+                atm.sun_dir[0],
+                atm.sun_dir[1],
+                atm.sun_dir[2],
+                atm.bloom_intensity,
+            ],
+            sun_color: [
+                atm.sun_color[0],
+                atm.sun_color[1],
+                atm.sun_color[2],
+                atm.clay_mix,
+            ],
+            sky_color: [
+                atm.sky_color[0],
+                atm.sky_color[1],
+                atm.sky_color[2],
+                atm.ambient,
+            ],
+            ground_color: [
+                atm.ground_color[0],
+                atm.ground_color[1],
+                atm.ground_color[2],
+                0.0,
+            ],
+            highlight: self.highlight,
+            max_mip: scene.max_mip,
+            ao_enabled: u32::from(self.ao_enabled),
+            bloom_enabled: u32::from(self.bloom_enabled),
+        };
+        queue.write_buffer(&scene.uniforms, 0, bytemuck::bytes_of(&u));
+
+        if scene.atlas_group.is_none()
+            || !self.bloom_enabled
+            || atm.bloom_intensity <= 0.001
+            || scene.chunks.is_empty()
+        {
+            return;
+        }
+        let qw = (size_in_pixels[0] / 4).max(1);
+        let qh = (size_in_pixels[1] / 4).max(1);
+        scene.ensure_bloom_targets(device, qw, qh);
+        let (Some(atlas), Some(targets)) = (&scene.atlas_group, &scene.bloom_targets) else {
             return;
         };
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cantera bloom extract"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.view_a,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&scene.bloom_extract_pipeline);
+            pass.set_bind_group(0, &scene.uniform_group, &[]);
+            pass.set_bind_group(1, atlas, &[]);
+            for ((_, translucent), chunk) in &scene.chunks {
+                if *translucent || !aabb_visible(self.view_proj, chunk.min, chunk.max) {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cantera bloom blur h"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.view_b,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&scene.bloom_blur_h_pipeline);
+            pass.set_bind_group(0, &targets.group_a, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("cantera bloom blur v"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.view_a,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&scene.bloom_blur_v_pipeline);
+            pass.set_bind_group(0, &targets.group_b, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    fn paint_scene(&self, pass: &mut wgpu::RenderPass<'_>, scene: &SceneResources) {
         let Some(atlas) = &scene.atlas_group else {
             return;
         };
@@ -928,6 +1733,41 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             pass.set_bind_group(0, &scene.uniform_group, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.draw(0..*count, 0..1);
+        }
+        if self.bloom_enabled && self.atmosphere.bloom_intensity > 0.001 {
+            if let Some(targets) = &scene.bloom_targets {
+                pass.set_pipeline(&scene.bloom_composite_pipeline);
+                pass.set_bind_group(0, &scene.uniform_group, &[]);
+                pass.set_bind_group(1, &targets.group_a, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+    }
+}
+
+impl egui_wgpu::CallbackTrait for SceneCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(scene) = resources.get_mut::<SceneResources>() {
+            self.prepare_with_size(device, queue, screen.size_in_pixels, encoder, scene);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(scene) = resources.get::<SceneResources>() {
+            self.paint_scene(pass, scene);
         }
     }
 }
@@ -1040,12 +1880,25 @@ mod tests {
     #[test]
     fn shader_is_valid_wgsl() {
         use wgpu::naga;
-        for (shader, output) in [SHADER.to_owned(), translucent_shader()]
-            .iter()
-            .flat_map(|shader| ["c", "to_linear(c)"].map(move |output| (shader, output)))
+        for (shader, output) in [
+            SHADER.to_owned(),
+            translucent_shader(),
+            BLOOM_COMPOSITE_SHADER.to_owned(),
+        ]
+        .iter()
+        .flat_map(|shader| ["c", "to_linear(c)"].map(move |output| (shader, output)))
         {
             let source = shader.replace("OUTPUT", output);
             let module = naga::front::wgsl::parse_str(&source).expect("parses");
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("validates");
+        }
+        for source in [BLOOM_EXTRACT_SHADER, BLOOM_BLUR_SHADER] {
+            let module = naga::front::wgsl::parse_str(source).expect("parses");
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),
@@ -1212,5 +2065,239 @@ mod tests {
         assert_eq!(plan_upload(1024, 1024), Upload::Reuse);
         assert_eq!(plan_upload(1024, 1025), Upload::Grow(2048));
         assert_eq!(plan_upload(0, 100), Upload::Grow(128));
+    }
+
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+        unsafe fn clone(p: *const ()) -> RawWaker {
+            RawWaker::new(p, &VTABLE)
+        }
+        unsafe fn noop(_: *const ()) {}
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+        let mut cx = Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(v) => return v,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[test]
+    fn shaders_compile_and_render_all_five_atmospheres() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            ..Default::default()
+        })) else {
+            eprintln!("SKIPPED: no GPU adapter here");
+            return;
+        };
+        let (device, queue) =
+            block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("device");
+
+        let mut scene = SceneResources::new_with_device(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let atlas = Atlas::build(vec![
+            (
+                "blue".into(),
+                cantera_core::mesh::Texture {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![[40, 80, 240, 255]],
+                },
+            ),
+            (
+                "lantern".into(),
+                cantera_core::mesh::Texture {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![[255, 210, 110, 255]],
+                },
+            ),
+        ]);
+        scene.set_atlas(&device, &queue, &atlas);
+        let blue_uv = atlas.uv("blue").unwrap();
+        let lantern_uv = atlas.uv("lantern").unwrap();
+
+        let quads = vec![
+            Quad::Box(BoxQuad::cube_face(IVec3::new(-1, 0, 0), 4, 1)),
+            Quad::Box(BoxQuad::cube_face(IVec3::new(1, 0, 0), 4, 2)),
+        ];
+        assert!(
+            scene.set_chunk(&device, &queue, IVec3::ZERO, false, &quads, |q| {
+                let b = q.as_box().unwrap();
+                if b.block == 1 {
+                    quad_vertices_lit(b, blue_uv, 0, false)
+                } else {
+                    quad_vertices_lit(b, lantern_uv, 15, false)
+                }
+            })
+        );
+
+        let (w, h) = (64u32, 64u32);
+        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test color"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color_tex.create_view(&Default::default());
+        let depth_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("test depth"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth24Plus,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+
+        let eye = Vec3::new(0.5, 0.5, 6.0);
+        let view = Mat4::look_at_rh(eye, Vec3::new(0.5, 0.5, 0.5), Vec3::Y);
+        let proj = Mat4::perspective_rh(45f32.to_radians(), 1.0, 0.1, 50.0);
+        let view_proj = proj * view;
+
+        let render_preset = |scene: &mut SceneResources, preset: AtmospherePreset| -> Vec<u8> {
+            let cb = SceneCallback {
+                view_proj,
+                eye,
+                highlight: NO_HIGHLIGHT,
+                show_overlay: false,
+                ao_enabled: true,
+                atmosphere: preset.params(),
+                bloom_enabled: true,
+                water_time: 0.0,
+            };
+            let mut encoder = device.create_command_encoder(&Default::default());
+            cb.prepare_with_size(&device, &queue, [w, h], &mut encoder, scene);
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("test main"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &color_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                cb.paint_scene(&mut pass, scene);
+            }
+            let bpr = w * 4;
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("test readback"),
+                size: u64::from(bpr * h),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                color_tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            let slice = readback.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            slice.get_mapped_range().expect("mapped").to_vec()
+        };
+
+        let mut night_pixels = Vec::new();
+        let mut clay_pixels = Vec::new();
+        for preset in AtmospherePreset::ALL {
+            let pixels = render_preset(&mut scene, preset);
+            assert_eq!(pixels.len(), (w * h * 4) as usize);
+            if preset == AtmospherePreset::NightGlow {
+                night_pixels = pixels;
+            } else if preset == AtmospherePreset::ClayMaquette {
+                clay_pixels = pixels;
+            }
+        }
+
+        let max_luma = |pixels: &[u8], x_range: std::ops::Range<u32>| -> f32 {
+            let mut best = 0.0f32;
+            for y in 0..h {
+                for x in x_range.clone() {
+                    let i = ((y * w + x) * 4) as usize;
+                    let l = 0.2126 * f32::from(pixels[i])
+                        + 0.7152 * f32::from(pixels[i + 1])
+                        + 0.0722 * f32::from(pixels[i + 2]);
+                    best = best.max(l);
+                }
+            }
+            best
+        };
+        let left_luma = max_luma(&night_pixels, 0..w / 2);
+        let right_luma = max_luma(&night_pixels, w / 2..w);
+        assert!(
+            right_luma > left_luma,
+            "NightGlow lantern ({right_luma}) must be brighter than stone ({left_luma})"
+        );
+
+        // In ClayMaquette, the blue-textured left cube must be overridden to warm clay (R >= B).
+        let mut clay_left_samples = 0;
+        for y in 0..h {
+            for x in 0..w / 2 {
+                let i = ((y * w + x) * 4) as usize;
+                if clay_pixels[i] > 10 || clay_pixels[i + 1] > 10 || clay_pixels[i + 2] > 10 {
+                    clay_left_samples += 1;
+                    assert!(
+                        clay_pixels[i] >= clay_pixels[i + 2],
+                        "ClayMaquette must override blue texture with warm clay: {:?}",
+                        &clay_pixels[i..i + 4]
+                    );
+                }
+            }
+        }
+        assert!(
+            clay_left_samples > 0,
+            "expected rendered pixels on left cube"
+        );
     }
 }

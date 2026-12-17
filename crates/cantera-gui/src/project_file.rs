@@ -69,6 +69,9 @@ pub struct ProjectFile {
     pub edits: Vec<(i32, i32, i32, String)>,
     #[serde(default)]
     pub entities: Vec<EntityEdit>,
+    /// Materials marked as gathered in the Survival checklist.
+    #[serde(default)]
+    pub checklist: Vec<String>,
 }
 
 impl ProjectFile {
@@ -94,6 +97,7 @@ impl ProjectFile {
                     }),
                 })
                 .collect(),
+            checklist: Vec::new(),
         }
     }
 }
@@ -132,6 +136,7 @@ impl From<FormatOne> for ProjectFile {
             active: v1.active,
             edits,
             entities: Vec::new(),
+            checklist: Vec::new(),
         }
     }
 }

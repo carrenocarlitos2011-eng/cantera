@@ -13,6 +13,29 @@ use std::sync::Arc;
 pub const SIDE: i32 = 16;
 pub const SECTION_CELLS: usize = 4096;
 
+/// Classic voxel per-vertex ambient occlusion level (`0..=3`, where `0` is
+/// darkest and `3` is unoccluded).
+pub fn vertex_ao(side1: bool, side2: bool, corner: bool) -> u8 {
+    if side1 && side2 {
+        0
+    } else {
+        3 - (side1 as u8 + side2 as u8 + corner as u8)
+    }
+}
+
+/// Luminance multiplier for each AO level (`0..=3`).
+pub const AO_CURVE: [f32; 4] = [0.48, 0.68, 0.84, 1.0];
+
+/// Triangle index order for a quad with per-vertex AO levels `[ao0, ao1, ao2, ao3]`,
+/// flipping the diagonal when `ao0 + ao2 < ao1 + ao3` to avoid dark interpolation creases.
+pub fn quad_indices(ao: [u8; 4]) -> [u32; 6] {
+    if ao[0] + ao[2] < ao[1] + ao[3] {
+        [0, 1, 3, 1, 2, 3]
+    } else {
+        [0, 1, 2, 0, 2, 3]
+    }
+}
+
 /// Outward offset of each face, in the order +X, -X, +Y, -Y, +Z, -Z.
 pub const FACE_DIRS: [IVec3; 6] = [
     IVec3::X,
@@ -232,6 +255,8 @@ pub struct BoxQuad {
     pub span: [u16; 2],
     /// Side of one grid cell in blocks (`1` at full detail; `2` or `4` for LOD).
     pub scale: u8,
+    /// Per-vertex ambient occlusion levels (`0..=3`) matching `CORNERS[face]`.
+    pub ao: [u8; 4],
 }
 
 impl BoxQuad {
@@ -256,6 +281,7 @@ impl BoxQuad {
             max: [16; 3],
             span,
             scale,
+            ao: [3; 4],
         }
     }
 
@@ -268,7 +294,13 @@ impl BoxQuad {
             max,
             span: [1, 1],
             scale: 1,
+            ao: [3; 4],
         }
+    }
+
+    pub fn with_ao(mut self, ao: [u8; 4]) -> Self {
+        self.ao = ao;
+        self
     }
 }
 
@@ -423,10 +455,86 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         next != 0 && solid(next).occludes[face ^ 1]
     };
 
+    // Preload 18×18×18 full-occluder bitmask (bit `x + 1` in `ocl[(y + 1) * 18 + (z + 1)]`)
+    // on the stack, reading neighbor sections in bulk once instead of cell by cell.
+    let mut ocl = [0u32; 18 * 18];
+    let mut is_occluder = |b: u32| b != 0 && solid(b).occludes.iter().all(|&o| o);
+    for y in 0..SIDE {
+        for z in 0..SIDE {
+            let row_base = ((y * SIDE + z) * SIDE) as usize;
+            let mut bits = 0u32;
+            for x in 0..SIDE as usize {
+                if is_occluder(cells[row_base + x]) {
+                    bits |= 1 << (x + 1);
+                }
+            }
+            ocl[((y + 1) * 18 + (z + 1)) as usize] |= bits;
+        }
+    }
+    let mut n_cells = [0u32; SECTION_CELLS];
+    for dy in -1..=1 {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if dx == 0 && dy == 0 && dz == 0 {
+                    continue;
+                }
+                if !v.read_section(key + IVec3::new(dx, dy, dz), &mut n_cells) {
+                    continue;
+                }
+                let (yr, oy0) = match dy {
+                    -1 => (15..16, 0i32),
+                    0 => (0..16, 1),
+                    _ => (0..1, 17),
+                };
+                let (zr, oz0) = match dz {
+                    -1 => (15..16, 0i32),
+                    0 => (0..16, 1),
+                    _ => (0..1, 17),
+                };
+                let (xr, ox0) = match dx {
+                    -1 => (15..16, 0i32),
+                    0 => (0..16, 1),
+                    _ => (0..1, 17),
+                };
+                for (yi, y) in yr.enumerate() {
+                    let oy = oy0 + yi as i32;
+                    for (zi, z) in zr.clone().enumerate() {
+                        let oz = oz0 + zi as i32;
+                        let row_base = ((y * SIDE + z) * SIDE) as usize;
+                        let mut bits = 0u32;
+                        for (xi, x) in xr.clone().enumerate() {
+                            if is_occluder(n_cells[row_base + x as usize]) {
+                                bits |= 1 << (ox0 + xi as i32);
+                            }
+                        }
+                        ocl[(oy * 18 + oz) as usize] |= bits;
+                    }
+                }
+            }
+        }
+    }
+    #[inline]
+    fn ocl_at(ocl: &[u32; 18 * 18], p: IVec3) -> bool {
+        let x = (p.x + 1) as usize;
+        let y = (p.y + 1) as usize;
+        let z = (p.z + 1) as usize;
+        (ocl[y * 18 + z] >> x) & 1 != 0
+    }
+
     // Greedy-merge full-cube faces per layer along each of the six directions.
-    let mut mask = [0u32; (SIDE * SIDE) as usize];
-    for face in 0..FACE_DIRS.len() {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct MaskCell {
+        block: u32,
+        ao: [u8; 4],
+    }
+    let mut mask = [None::<MaskCell>; (SIDE * SIDE) as usize];
+    for (face, &dir) in FACE_DIRS.iter().enumerate() {
         let (d, u, v_axis) = face_axes(face as u8);
+        let corner_signs: [(i32, i32); 4] = if face % 2 == 0 {
+            [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        } else {
+            [(-1, -1), (-1, 1), (1, 1), (1, -1)]
+        };
         for s in 0..SIDE {
             for b in 0..SIDE {
                 for a in 0..SIDE {
@@ -438,25 +546,43 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     let block = cells[index_of(local)];
                     let visible =
                         block != 0 && solid(block).cube && !hidden(local, face, &mut solid);
-                    mask[(a + b * SIDE) as usize] = if visible { block } else { 0 };
+                    if visible {
+                        let n = local + dir;
+                        let mut ao = [3u8; 4];
+                        for (i, &(su, sv)) in corner_signs.iter().enumerate() {
+                            let mut p_s1 = n;
+                            p_s1[u] += su;
+                            let mut p_s2 = n;
+                            p_s2[v_axis] += sv;
+                            let mut p_c = p_s1;
+                            p_c[v_axis] += sv;
+                            ao[i] = vertex_ao(
+                                ocl_at(&ocl, p_s1),
+                                ocl_at(&ocl, p_s2),
+                                ocl_at(&ocl, p_c),
+                            );
+                        }
+                        mask[(a + b * SIDE) as usize] = Some(MaskCell { block, ao });
+                    } else {
+                        mask[(a + b * SIDE) as usize] = None;
+                    }
                 }
             }
             for b in 0..SIDE {
                 let mut a = 0;
                 while a < SIDE {
-                    let block = mask[(a + b * SIDE) as usize];
-                    if block == 0 {
+                    let Some(cell) = mask[(a + b * SIDE) as usize] else {
                         a += 1;
                         continue;
-                    }
+                    };
                     let mut w = 1;
-                    while a + w < SIDE && mask[(a + w + b * SIDE) as usize] == block {
+                    while a + w < SIDE && mask[(a + w + b * SIDE) as usize] == Some(cell) {
                         w += 1;
                     }
                     let mut h = 1;
                     'grow: while b + h < SIDE {
                         for k in 0..w {
-                            if mask[(a + k + (b + h) * SIDE) as usize] != block {
+                            if mask[(a + k + (b + h) * SIDE) as usize] != Some(cell) {
                                 break 'grow;
                             }
                         }
@@ -464,20 +590,23 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     }
                     for j in 0..h {
                         for k in 0..w {
-                            mask[(a + k + (b + j) * SIDE) as usize] = 0;
+                            mask[(a + k + (b + j) * SIDE) as usize] = None;
                         }
                     }
                     let mut l = [0i32; 3];
                     l[d] = s;
                     l[u] = a;
                     l[v_axis] = b;
-                    quads.push(Quad::Box(BoxQuad::merged_cube_face(
-                        base + IVec3::from_array(l),
-                        face as u8,
-                        block,
-                        [w as u16, h as u16],
-                        1,
-                    )));
+                    quads.push(Quad::Box(
+                        BoxQuad::merged_cube_face(
+                            base + IVec3::from_array(l),
+                            face as u8,
+                            cell.block,
+                            [w as u16, h as u16],
+                            1,
+                        )
+                        .with_ao(cell.ao),
+                    ));
                     a += w;
                 }
             }
@@ -1394,5 +1523,87 @@ mod tests {
         assert_eq!(lod_level(2, 401.0), 4);
         assert_eq!(lod_level(4, 370.0), 4);
         assert_eq!(lod_level(4, 367.0), 2);
+    }
+
+    #[test]
+    fn concave_corner_darkens_inner_vertex_ao() {
+        assert_eq!(vertex_ao(true, true, false), 0);
+        assert_eq!(vertex_ao(false, false, false), 3);
+
+        let mut m = Map::default();
+        m.set(IVec3::new(5, 5, 5), 1);
+        m.set(IVec3::new(5, 6, 4), 1);
+        m.set(IVec3::new(4, 6, 5), 1);
+        m.set(IVec3::new(4, 6, 4), 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        let top = quads
+            .iter()
+            .find(|q| q.cell == IVec3::new(5, 5, 5) && q.face == 2)
+            .expect("top face at (5,5,5)");
+        assert_eq!(top.ao[0], 0);
+        assert_eq!(top.ao[2], 3);
+    }
+
+    #[test]
+    fn flat_wall_merges_greedy_quads_with_identical_ao() {
+        let mut m = Map::default();
+        for x in 2..6 {
+            for z in 2..6 {
+                m.set(IVec3::new(x, 0, z), 1);
+            }
+        }
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        let tops: Vec<_> = quads.iter().filter(|q| q.face == 2).collect();
+        assert_eq!(tops.len(), 1);
+        assert_eq!(tops[0].span, [4, 4]);
+        assert_eq!(tops[0].ao, [3, 3, 3, 3]);
+
+        // An obstacle breaks AO uniformity on its neighbors, splitting the quad
+        // while preserving total covered area.
+        m.set(IVec3::new(3, 1, 3), 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        let tops: Vec<BoxQuad> = quads
+            .into_iter()
+            .filter(|q| q.face == 2 && q.cell.y == 0)
+            .collect();
+        assert!(tops.len() > 1);
+        assert_eq!(covered_area(&tops), 15);
+    }
+
+    #[test]
+    fn diagonal_flip_stays_symmetric_across_axes() {
+        assert_eq!(quad_indices([0, 3, 3, 3]), [0, 1, 3, 1, 2, 3]);
+        assert_eq!(quad_indices([3, 0, 3, 3]), [0, 1, 2, 0, 2, 3]);
+
+        let mut m = Map::default();
+        m.set(IVec3::new(2, 0, 2), 1);
+        m.set(IVec3::new(1, 1, 1), 1);
+        m.set(IVec3::new(10, 0, 2), 1);
+        m.set(IVec3::new(11, 1, 1), 1);
+        let quads = mesh_chunk(&m, IVec3::ZERO);
+        let left = quads
+            .iter()
+            .find(|q| q.cell == IVec3::new(2, 0, 2) && q.face == 2)
+            .unwrap();
+        let right = quads
+            .iter()
+            .find(|q| q.cell == IVec3::new(10, 0, 2) && q.face == 2)
+            .unwrap();
+        assert_eq!(left.ao, [2, 3, 3, 3]);
+        assert_eq!(right.ao, [3, 3, 3, 2]);
+        let left_idx = quad_indices(left.ao);
+        let right_idx = quad_indices(right.ao);
+        // Both diagonals connect the two unoccluded (ao == 3) corners.
+        assert_eq!(
+            (left.ao[left_idx[1] as usize], left.ao[left_idx[2] as usize]),
+            (3, 3)
+        );
+        assert_eq!(
+            (
+                right.ao[right_idx[0] as usize],
+                right.ao[right_idx[2] as usize]
+            ),
+            (3, 3)
+        );
     }
 }
