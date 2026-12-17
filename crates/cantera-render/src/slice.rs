@@ -3,9 +3,9 @@
 
 use crate::look::look;
 use crate::overlay::{self, IssueMarker};
-use crate::raster::Image;
-use crate::view::{camera, View};
-use crate::RenderError;
+use crate::raster::{light_rgb, over, Image};
+use crate::view::{camera_with_aspect, View};
+use crate::{Options, RenderError};
 use cantera_world::{IBox, World};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
@@ -24,8 +24,31 @@ pub fn slice_image(
     grid: bool,
     markers: &[IssueMarker],
 ) -> Result<Image, RenderError> {
+    slice_with_options(
+        world,
+        y,
+        &Options {
+            region,
+            width,
+            height,
+            background,
+            grid,
+            markers: markers.to_vec(),
+            ..Options::default()
+        },
+    )
+}
+
+/// A layer image using the capture's framing, lighting and overlays.
+pub fn slice_with_options(world: &World, y: i32, opts: &Options) -> Result<Image, RenderError> {
+    let (width, height) = (opts.width, opts.height);
+    let background = if opts.background[3] == 0 {
+        [0; 4]
+    } else {
+        opts.background
+    };
     crate::check_size(width, height)?;
-    let area = match (region, world.bounds()) {
+    let area = match (opts.region, world.bounds()) {
         (Some(r), _) => r,
         (None, Some(b)) => b,
         (None, None) => return Err(RenderError::Empty),
@@ -34,10 +57,11 @@ pub fn slice_image(
         IVec3::new(area.min.x, y, area.min.z),
         IVec3::new(area.max.x, y, area.max.z),
     );
-    let cam = camera(&View::Top, &layer, width, height);
+    let cam = camera_with_aspect(&View::Top, &layer, width, height, opts.framing_aspect);
     let inv = cam.view_proj.inverse();
     let ppb = cam.pixels_per_block;
     let (w, h) = (width as usize, height as usize);
+    let lighting = opts.lighting.map(|l| (l.faces()[2], l.clay_mix));
     let mut rgba = vec![0u8; w * h * 4];
     rgba.par_chunks_mut(w * 4)
         .enumerate()
@@ -68,11 +92,11 @@ pub fn slice_image(
                                 rgb = rgb.map(|v| v * 0.82);
                             }
                         }
-                        let a = f32::from(l.alpha) / 255.0;
-                        for k in 0..3 {
-                            c[k] =
-                                (rgb[k] * a + f32::from(background[k]) * (1.0 - a)).round() as u8;
+                        let mut rgb = rgb.map(|v| v.round() as u8);
+                        if let Some((light, clay)) = lighting {
+                            light_rgb(&mut rgb, light, clay);
                         }
+                        over(&mut c, [rgb[0], rgb[1], rgb[2], l.alpha]);
                     }
                 }
                 row[px * 4..px * 4 + 4].copy_from_slice(&c);
@@ -83,10 +107,11 @@ pub fn slice_image(
         height,
         rgba,
     };
-    if grid {
+    if opts.grid {
         overlay::grid(&mut img, &cam, &layer, y as f32, true);
     }
-    let here: Vec<IssueMarker> = markers
+    let here: Vec<IssueMarker> = opts
+        .markers
         .iter()
         .filter(|m| m.region.min.y - 1 <= y && y <= m.region.max.y + 1)
         .cloned()

@@ -1,7 +1,8 @@
-//! The *Save picture* dialog: the views of the agents' `render` tool.
+//! Photo Studio settings and the render options shared by preview and capture.
 
 use crate::view::camera::{OrbitCamera, FOV_Y};
-use cantera_render::{IssueMarker, Options, Side, View};
+use crate::view::render::AtmospherePreset;
+use cantera_render::{IssueMarker, Lighting, Options, Side, View};
 use cantera_world::{CheckReport, IBox};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,6 +24,8 @@ pub struct RenderDialog {
     pub slice_y: i32,
     pub size: [u32; 2],
     pub grid: bool,
+    pub transparent: bool,
+    pub atmosphere: Option<AtmospherePreset>,
     /// Circle the issues of the last check.
     pub highlight: bool,
     pub use_selection: bool,
@@ -38,6 +41,8 @@ impl Default for RenderDialog {
             slice_y: 0,
             size: [1024, 768],
             grid: false,
+            transparent: false,
+            atmosphere: None,
             highlight: false,
             use_selection: false,
         }
@@ -54,6 +59,33 @@ pub fn free_view(cam: &OrbitCamera) -> View {
 }
 
 impl RenderDialog {
+    pub(crate) fn capture_options(
+        &self,
+        cam: &OrbitCamera,
+        region: Option<IBox>,
+        report: Option<&CheckReport>,
+        viewport_atmosphere: AtmospherePreset,
+    ) -> (Options, Option<i32>) {
+        let (mut options, slice_y) = self.options(cam, region, report);
+        let atm = self.atmosphere.unwrap_or(viewport_atmosphere).params();
+        options.lighting = Some(Lighting {
+            sun_dir: atm.sun_dir,
+            sun_color: atm.sun_color,
+            sky_color: atm.sky_color,
+            ground_color: atm.ground_color,
+            ambient: atm.ambient,
+            clay_mix: atm.clay_mix,
+        });
+        options.background = if self.transparent {
+            [0; 4]
+        } else {
+            let [r, g, b] =
+                std::array::from_fn(|i| ((atm.bg_top[i] + atm.bg_bottom[i]) * 127.5).round() as u8);
+            [r, g, b, 255]
+        };
+        (options, slice_y)
+    }
+
     /// Render options and, for a slice, its layer.
     pub fn options(
         &self,

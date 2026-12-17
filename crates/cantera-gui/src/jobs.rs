@@ -16,8 +16,9 @@ use cantera_core::{
 use cantera_world::{
     CheckOptions, CheckReport, EditedWorld, IBox, Template, UVec3, World, WorldOptions,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -97,13 +98,13 @@ pub enum Job {
         mc: &'static McVersion,
         path: PathBuf,
     },
-    /// Draws what `world` shows to a PNG like the agents' `render` tool;
+    /// Draws what `world` shows to a PNG or clipboard image;
     /// `slice_y` draws one layer from above instead.
     Render {
         world: EditedWorld,
         opts: cantera_render::Options,
         slice_y: Option<i32>,
-        path: PathBuf,
+        target: PictureTarget,
     },
     /// Runs `World::check` over `region` of what `world` shows.
     Check {
@@ -176,6 +177,12 @@ pub struct Converted {
     pub original: Option<Arc<cantera_core::mesh::Mesh>>,
 }
 
+pub enum PictureTarget {
+    Save(PathBuf),
+    Clipboard,
+    Preview { revision: u64 },
+}
+
 pub enum Output {
     Converted(Box<Converted>),
     /// Preview faces per block id, and the textures their client models
@@ -198,6 +205,8 @@ pub enum Output {
     TemplateSaved(PathBuf),
     Checked(CheckReport),
     Rendered(PathBuf),
+    PictureCopied,
+    PicturePreview(cantera_render::Image),
     Terrain {
         edit: cantera_world::WorldEdit,
         revision: u64,
@@ -225,7 +234,7 @@ impl Event {
     }
 }
 
-const LANES: usize = 8;
+const LANES: usize = 9;
 
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -260,6 +269,8 @@ impl Report for JobReport {
 struct LaneState {
     pipeline: Option<Pipeline>,
     library: Option<(Vec<PathBuf>, Vec<PathBuf>, TextureLibrary, BlockCatalog)>,
+    photo_preview: Option<(u64, World, cantera_render::Renderer)>,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 fn dedup(all: impl IntoIterator<Item = Warning>) -> Vec<Warning> {
@@ -538,10 +549,42 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
             world,
             opts,
             slice_y,
-            path,
+            target,
         } => {
-            render_png(world.materialize(), &opts, slice_y, &path)?;
-            Ok(Output::Rendered(path))
+            let image = if let PictureTarget::Preview { revision } = target {
+                if state
+                    .photo_preview
+                    .as_ref()
+                    .is_none_or(|(cached, _, _)| *cached != revision)
+                {
+                    state.photo_preview = Some((
+                        revision,
+                        world.materialize(),
+                        cantera_render::Renderer::new(),
+                    ));
+                }
+                let (_, world, renderer) = state.photo_preview.as_mut().unwrap();
+                render_picture(renderer, world, &opts, slice_y)?
+            } else {
+                render_picture(
+                    &mut cantera_render::Renderer::new(),
+                    &mut world.materialize(),
+                    &opts,
+                    slice_y,
+                )?
+            };
+            match target {
+                PictureTarget::Save(path) => {
+                    cantera_render::save_png(&image, &path).map_err(picture_error)?;
+                    Ok(Output::Rendered(path))
+                }
+                PictureTarget::Clipboard => {
+                    copy_picture(&mut state.clipboard, image)
+                        .map_err(|e| CanteraError::InvalidArgument(e.to_string()))?;
+                    Ok(Output::PictureCopied)
+                }
+                PictureTarget::Preview { .. } => Ok(Output::PicturePreview(image)),
+            }
         }
     }
 }
@@ -759,14 +802,31 @@ impl<T> Debouncer<T> {
     }
 }
 
-fn render_png(
-    mut world: World,
+fn picture_error(error: cantera_render::RenderError) -> CanteraError {
+    CanteraError::InvalidArgument(error.to_string())
+}
+
+fn copy_picture(
+    clipboard: &mut Option<arboard::Clipboard>,
+    image: cantera_render::Image,
+) -> Result<(), arboard::Error> {
+    if clipboard.is_none() {
+        *clipboard = Some(arboard::Clipboard::new()?);
+    }
+    clipboard.as_mut().unwrap().set_image(arboard::ImageData {
+        width: image.width as usize,
+        height: image.height as usize,
+        bytes: Cow::Owned(image.rgba),
+    })
+}
+
+fn render_picture(
+    renderer: &mut cantera_render::Renderer,
+    world: &mut World,
     opts: &cantera_render::Options,
     slice_y: Option<i32>,
-    path: &Path,
-) -> Result<(), CanteraError> {
-    let bad = |e: cantera_render::RenderError| CanteraError::InvalidArgument(e.to_string());
-    let image = match slice_y {
+) -> Result<cantera_render::Image, CanteraError> {
+    match slice_y {
         Some(y) => {
             let area = opts.region.or_else(|| world.bounds());
             if let Some(a) = area.filter(|a| y < a.min.y || y > a.max.y) {
@@ -775,21 +835,13 @@ fn render_png(
                     a.min.y, a.max.y
                 )));
             }
-            cantera_render::slice_image(
-                &world,
-                y,
-                opts.region,
-                opts.width,
-                opts.height,
-                opts.background,
-                opts.grid,
-                &opts.markers,
-            )
-            .map_err(bad)?
+            cantera_render::slice_with_options(world, y, opts).map_err(picture_error)
         }
-        None => cantera_render::render(&mut world, opts).map_err(bad)?.image,
-    };
-    cantera_render::save_png(&image, path).map_err(bad)
+        None => renderer
+            .render(world, opts)
+            .map(|rendered| rendered.image)
+            .map_err(picture_error),
+    }
 }
 
 #[cfg(test)]
@@ -1238,7 +1290,7 @@ mod tests {
                 ..Default::default()
             },
             slice_y,
-            path,
+            target: PictureTarget::Save(path),
         }
     }
 

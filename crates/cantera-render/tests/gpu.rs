@@ -52,6 +52,46 @@ fn opts(view: View, backend: Backend) -> Options {
     }
 }
 
+#[test]
+fn transparent_background_render_keeps_zero_alpha_outside_blocks() {
+    let mut world = World::new();
+    world.fill(
+        &Cuboid(IBox::new(IVec3::ZERO, IVec3::splat(2))),
+        &Pattern::Block(block("white_wool")),
+    );
+    let mut renderer = Renderer::new();
+    for backend in [Backend::Cpu, Backend::Gpu] {
+        let options = Options {
+            width: 97,
+            height: 73,
+            ssaa: 2,
+            background: [0; 4],
+            ..opts(View::Iso { corner: 0 }, backend)
+        };
+        let image = match renderer.render(&mut world, &options) {
+            Ok(rendered) => rendered.image,
+            Err(RenderError::NoGpu(why)) => {
+                eprintln!("SKIPPED GPU alpha check: {why}");
+                continue;
+            }
+            Err(error) => panic!("{error}"),
+        };
+        for (x, y) in [(0, 0), (96, 0), (0, 72), (96, 72)] {
+            assert_eq!(image.pixel(x, y), [0; 4], "{backend:?}");
+        }
+        assert_eq!(image.pixel(48, 36)[3], 255, "{backend:?}");
+        // Supersampling must retain the color of the covered samples.
+        let (pixels, _) = image.rgba.as_chunks::<4>();
+        assert!(pixels.iter().any(|p| p[3] == 64));
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p[3] == 0 || p[3] == 255 || p[0] >= 60),
+            "{backend:?}"
+        );
+    }
+}
+
 /// Fraction of pixels that differ by more than `tol` in some channel.
 fn differing(a: &Image, b: &Image, tol: i32) -> f64 {
     assert_eq!((a.width, a.height), (b.width, b.height));

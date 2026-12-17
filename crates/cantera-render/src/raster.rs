@@ -3,6 +3,7 @@
 
 use crate::mesh::{FreeQuad, TextureQuad, AO_CURVE, SHADE};
 use crate::view::Camera;
+use crate::Options;
 use glam::{Vec3, Vec4};
 use rayon::prelude::*;
 
@@ -37,12 +38,7 @@ impl Image {
             return;
         }
         let i = ((y as u32 * self.width + x as u32) * 4) as usize;
-        let a = u32::from(c[3]);
-        for k in 0..3 {
-            let d = u32::from(self.rgba[i + k]);
-            self.rgba[i + k] = ((u32::from(c[k]) * a + d * (255 - a) + 127) / 255) as u8;
-        }
-        self.rgba[i + 3] = 255;
+        over(&mut self.rgba[i..i + 4], c);
     }
 
     /// Averages `factor` x `factor` blocks of pixels into one.
@@ -50,21 +46,50 @@ impl Image {
         if factor <= 1 {
             return self.clone();
         }
+        self.resolve(factor, false)
+    }
+
+    pub(crate) fn into_straight_alpha(mut self, factor: u32) -> Image {
+        if factor > 1 {
+            return self.resolve(factor, true);
+        }
+        for pixel in self.rgba.as_chunks_mut::<4>().0 {
+            let alpha = u64::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = straight_channel(u64::from(*channel) * 255, alpha);
+            }
+        }
+        self
+    }
+
+    fn resolve(&self, factor: u32, premultiplied: bool) -> Image {
         let (w, h) = (self.width / factor, self.height / factor);
         let mut out = Vec::with_capacity((w * h * 4) as usize);
+        let samples = u64::from(factor).pow(2);
         for y in 0..h {
             for x in 0..w {
-                let mut sum = [0u32; 4];
+                let mut sum = [0u64; 4];
                 for j in 0..factor {
                     for i in 0..factor {
                         let p = self.pixel(x * factor + i, y * factor + j);
-                        for k in 0..4 {
-                            sum[k] += u32::from(p[k]);
+                        let weight = if premultiplied { 255 } else { u64::from(p[3]) };
+                        for k in 0..3 {
+                            sum[k] += u64::from(p[k]) * weight;
                         }
+                        sum[3] += u64::from(p[3]);
                     }
                 }
-                let n = factor * factor;
-                out.extend(sum.iter().map(|s| ((s + n / 2) / n) as u8));
+                let alpha = (sum[3] + samples / 2) / samples;
+                if alpha == 0 {
+                    out.extend([0; 4]);
+                } else {
+                    out.extend([
+                        straight_channel(sum[0], sum[3]),
+                        straight_channel(sum[1], sum[3]),
+                        straight_channel(sum[2], sum[3]),
+                        alpha as u8,
+                    ]);
+                }
             }
         }
         Image {
@@ -87,6 +112,38 @@ impl Image {
     }
 }
 
+fn straight_channel(weighted: u64, alpha: u64) -> u8 {
+    (weighted + alpha / 2)
+        .checked_div(alpha)
+        .unwrap_or(0)
+        .min(255) as u8
+}
+
+/// Source-over on straight RGBA, including drawing onto a transparent image.
+pub(crate) fn over(dst: &mut [u8], src: [u8; 4]) {
+    let alpha = u64::from(src[3]);
+    if alpha == 0 {
+        return;
+    }
+    let src_weight = alpha * 255;
+    let dst_weight = u64::from(dst[3]) * (255 - alpha);
+    let total = src_weight + dst_weight;
+    for k in 0..3 {
+        dst[k] = straight_channel(
+            u64::from(src[k]) * src_weight + u64::from(dst[k]) * dst_weight,
+            total,
+        );
+    }
+    dst[3] = ((total + 127) / 255) as u8;
+}
+
+pub(crate) fn light_rgb(rgb: &mut [u8], light: [f32; 3], clay: f32) {
+    for ((channel, material), factor) in rgb.iter_mut().zip([0.910, 0.886, 0.843]).zip(light) {
+        let value = f32::from(*channel) * (1.0 - clay) + 255.0 * material * clay;
+        *channel = (value * factor).round() as u8;
+    }
+}
+
 /// A triangle in pixel coordinates with depth.
 #[derive(Clone, Copy)]
 struct Tri<'a> {
@@ -96,6 +153,7 @@ struct Tri<'a> {
     inv_w: [f32; 3],
     ao: [f32; 3],
     texture: Option<&'a TextureQuad>,
+    lighting: Option<([f32; 3], f32, f32)>,
     y_min: f32,
     y_max: f32,
 }
@@ -149,8 +207,10 @@ fn triangles<'a>(
     quads: &[(&FreeQuad, Option<&'a TextureQuad>)],
     cam: &Camera,
     scale: f32,
+    opts: &Options,
 ) -> Vec<Tri<'a>> {
     let (w, h) = (cam.width as f32 * scale, cam.height as f32 * scale);
+    let lighting = opts.lighting.map(|l| (l.faces(), l.clay_mix));
     quads
         .par_iter()
         .flat_map_iter(|(q, texture)| {
@@ -186,12 +246,20 @@ fn triangles<'a>(
                     )
                 })
                 .collect();
-            let rgba = if let Some(t) = texture {
-                let mut q = **q;
-                q.rgba = t.tint;
-                shaded(&q)
+            let mut tinted = **q;
+            tinted.rgba = texture.map_or(q.rgba, |t| t.tint);
+            let face_light = lighting.map(|(faces, clay)| {
+                let face = q.face();
+                (
+                    faces[face].map(|factor| factor * SHADE[face]),
+                    clay,
+                    f32::from(q.emission.min(15)) / 15.0,
+                )
+            });
+            let rgba = if face_light.is_some() {
+                tinted.rgba
             } else {
-                shaded(q)
+                shaded(&tinted)
             };
             let flip_diag = pts.len() == 4 && q.ao[0] + q.ao[2] < q.ao[1] + q.ao[3];
             if flip_diag {
@@ -206,6 +274,7 @@ fn triangles<'a>(
                         inv_w: vertices.map(|v| v.2),
                         ao: vertices.map(|v| v.3),
                         texture: *texture,
+                        lighting: face_light,
                         y_min: ys.iter().copied().fold(f32::MAX, f32::min),
                         y_max: ys.iter().copied().fold(f32::MIN, f32::max),
                     });
@@ -222,6 +291,7 @@ fn triangles<'a>(
                         inv_w: vertices.map(|v| v.2),
                         ao: vertices.map(|v| v.3),
                         texture: *texture,
+                        lighting: face_light,
                         y_min: ys.iter().copied().fold(f32::MAX, f32::min),
                         y_max: ys.iter().copied().fold(f32::MIN, f32::max),
                     });
@@ -288,7 +358,7 @@ fn draw(
             }
             let mut rgba = t.rgba;
             let ao = w0 * t.ao[0] + w1 * t.ao[1] + w2 * t.ao[2];
-            if ao < 1.0 {
+            if t.lighting.is_none() && ao < 1.0 {
                 for ch in &mut rgba[..3] {
                     *ch = (f32::from(*ch) * ao).round() as u8;
                 }
@@ -321,29 +391,15 @@ fn draw(
                 }
             }
             let o = i * 4;
+            if let Some((light, clay, emission)) = t.lighting {
+                light_rgb(
+                    &mut rgba[..3],
+                    light.map(|factor| factor * ao * (1.0 - emission) + emission),
+                    clay,
+                );
+            }
             if blend {
-                let src_alpha = u32::from(rgba[3]);
-                let dst_alpha = u32::from(color[o + 3]);
-                if dst_alpha == 255 {
-                    for k in 0..3 {
-                        let dst = u32::from(color[o + k]);
-                        color[o + k] = ((u32::from(rgba[k]) * src_alpha
-                            + dst * (255 - src_alpha)
-                            + 127)
-                            / 255) as u8;
-                    }
-                } else if src_alpha > 0 {
-                    let src_weight = src_alpha * 255;
-                    let dst_weight = dst_alpha * (255 - src_alpha);
-                    let total = src_weight + dst_weight;
-                    for k in 0..3 {
-                        let src = u32::from(rgba[k]);
-                        let dst = u32::from(color[o + k]);
-                        color[o + k] =
-                            ((src * src_weight + dst * dst_weight + total / 2) / total) as u8;
-                    }
-                    color[o + 3] = ((total + 127) / 255) as u8;
-                }
+                over(&mut color[o..o + 4], rgba);
             } else {
                 depth[i] = z;
                 color[o..o + 3].copy_from_slice(&rgba[..3]);
@@ -359,10 +415,9 @@ pub fn render_cpu(
     quads: &[&FreeQuad],
     textures: &[Option<&TextureQuad>],
     cam: &Camera,
-    background: [u8; 4],
-    ssaa: u32,
+    opts: &Options,
 ) -> Image {
-    let ssaa = ssaa.clamp(1, 4);
+    let ssaa = opts.ssaa.clamp(1, 4);
     let scale = ssaa as f32;
     let (w, h) = ((cam.width * ssaa) as usize, (cam.height * ssaa) as usize);
     let (opaque, clear): (Vec<_>, Vec<_>) = quads
@@ -370,7 +425,7 @@ pub fn render_cpu(
         .copied()
         .zip(textures.iter().copied())
         .partition(|(q, _)| !q.is_clear());
-    let opaque_tris = triangles(&opaque, cam, scale);
+    let opaque_tris = triangles(&opaque, cam, scale, opts);
     // Far to near, so each see-through face tints what is behind it.
     let mut clear_sorted = clear;
     let depth_of = |(q, _): &(&FreeQuad, Option<&TextureQuad>)| {
@@ -383,12 +438,15 @@ pub fn render_cpu(
         (c - cam.eye).dot(cam.forward)
     };
     clear_sorted.sort_by(|a, b| depth_of(b).total_cmp(&depth_of(a)));
-    let clear_tris = triangles(&clear_sorted, cam, scale);
+    let clear_tris = triangles(&clear_sorted, cam, scale, opts);
     let rows = (h / (rayon::current_num_threads() * 4)).max(8);
     let mut color = vec![0u8; w * h * 4];
-    for px in color.as_chunks_mut::<4>().0 {
-        *px = background;
-    }
+    let background = if opts.background[3] == 0 {
+        [0; 4]
+    } else {
+        opts.background
+    };
+    color.as_chunks_mut::<4>().0.fill(background);
     color
         .par_chunks_mut(w * 4 * rows)
         .enumerate()

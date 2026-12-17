@@ -273,6 +273,7 @@ pub fn render(
         ssaa: a.supersample,
         lod: true,
         markers: a.markers,
+        ..Options::default()
     };
     let rendered = py
         .detach(|| cache.0.render(world, &opts))

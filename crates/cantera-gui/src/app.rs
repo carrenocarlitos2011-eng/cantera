@@ -33,6 +33,7 @@ use crate::tools::{
 };
 use crate::ui::catalog::CatalogState;
 use crate::ui::hud::CursorHud;
+use crate::ui::photo_studio::PhotoStudio;
 use crate::view::atlas::{
     block_keys, block_tiles, flat_tile, model_keys, model_tiles, Atlas, Sprites,
 };
@@ -270,6 +271,7 @@ pub struct CanteraApp {
     pub(crate) check_gen: u64,
     pub(crate) checking: bool,
     pub(crate) picture: RenderDialog,
+    pub(crate) photo_studio: PhotoStudio,
     pub(crate) render_gen: u64,
     pub(crate) rendering: bool,
     /// One line in the status bar about the last finished action.
@@ -555,6 +557,7 @@ impl CanteraApp {
             check_gen: 0,
             checking: false,
             picture: RenderDialog::default(),
+            photo_studio: PhotoStudio::default(),
             render_gen: 0,
             rendering: false,
             status_note: None,
@@ -947,6 +950,12 @@ impl CanteraApp {
                         let s = self.locale.strings();
                         self.status_note = Some(format!("{} {}", s.picture_saved, path.display()));
                     }
+                    Ok(Output::PicturePreview(image)) => {
+                        if self.photo_studio.is_preview(gen) {
+                            self.photo_studio.accept_preview(ctx, Ok(image));
+                        }
+                    }
+                    Ok(Output::PictureCopied) => self.finish_photo_copy(Ok(())),
                     Ok(Output::Terrain { edit, revision }) => {
                         self.shaping = false;
                         if gen == self.road_gen {
@@ -975,6 +984,10 @@ impl CanteraApp {
                             self.project.fail(&e);
                         } else if gen == self.assets_gen {
                             self.assets_failed(ctx, &e);
+                        } else if self.photo_studio.is_preview(gen) {
+                            self.photo_studio.accept_preview(ctx, Err(e.to_string()));
+                        } else if self.photo_studio.is_copy(gen) {
+                            self.finish_photo_copy(Err(e.to_string()));
                         } else if gen == self.render_gen {
                             self.rendering = false;
                             self.project.error = error_message(&e);
@@ -1942,39 +1955,6 @@ impl CanteraApp {
                 Err(e) => self.project.error = error_message(&e),
             }
         }
-    }
-
-    pub(crate) fn save_picture(&mut self) {
-        let Some(world) = self.project.world.clone() else {
-            return;
-        };
-        let mut dialog = rfd::FileDialog::new()
-            .add_filter("PNG", &["png"])
-            .set_file_name(format!("{}.png", self.project_stem()));
-        if let Some(dir) = &self.last_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
-        self.remember_dir(&path);
-        let region = self
-            .selection
-            .filter(|_| self.picture.use_selection)
-            .map(|sel| IBox::new(sel.min(), sel.max()));
-        let (opts, slice_y) = self.picture.options(
-            &self.camera,
-            region,
-            self.check.current_report(self.project.revision),
-        );
-        self.render_gen = self.worker.submit(Job::Render {
-            world,
-            opts,
-            slice_y,
-            path,
-        });
-        self.rendering = true;
-        self.status_note = None;
     }
 
     pub(crate) fn project_stem(&self) -> String {

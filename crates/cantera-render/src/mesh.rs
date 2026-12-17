@@ -1370,7 +1370,16 @@ mod tests {
                     textures[*index] = Some(texture);
                 }
             }
-            crate::raster::render_cpu(&quads, &textures, &cam, [10, 20, 30, 255], 1)
+            crate::raster::render_cpu(
+                &quads,
+                &textures,
+                &cam,
+                &crate::Options {
+                    background: [10, 20, 30, 255],
+                    ssaa: 1,
+                    ..crate::Options::default()
+                },
+            )
         };
         let a = render(&original);
         let b = render(&merged);
@@ -1462,8 +1471,11 @@ mod tests {
                 &qs.iter().collect::<Vec<_>>(),
                 &vec![None; qs.len()],
                 &cam,
-                [10, 20, 30, 255],
-                1,
+                &crate::Options {
+                    background: [10, 20, 30, 255],
+                    ssaa: 1,
+                    ..crate::Options::default()
+                },
             )
         };
         assert_eq!(render(&faces), render(&merged));

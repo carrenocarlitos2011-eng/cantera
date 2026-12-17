@@ -68,8 +68,20 @@ fn corners(b: &IBox) -> [Vec3; 8] {
 
 /// A camera for `view` that frames `bounds` in a `width` x `height` image.
 pub fn camera(view: &View, bounds: &IBox, width: u32, height: u32) -> Camera {
+    camera_with_aspect(view, bounds, width, height, None)
+}
+
+pub(crate) fn camera_with_aspect(
+    view: &View,
+    bounds: &IBox,
+    width: u32,
+    height: u32,
+    aspect: Option<f32>,
+) -> Camera {
     let (w, h) = (width.max(1), height.max(1));
-    let aspect = w as f32 / h as f32;
+    let aspect = aspect
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .unwrap_or(w as f32 / h as f32);
     let lo = bounds.min.as_vec3();
     let hi = (bounds.max + glam::IVec3::ONE).as_vec3();
     let center = (lo + hi) / 2.0;

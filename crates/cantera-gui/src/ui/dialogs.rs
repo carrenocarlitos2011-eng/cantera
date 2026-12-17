@@ -4,7 +4,6 @@ use crate::jobs::Job;
 use crate::panels::agent::{link_state, link_text, GUIDE, MCP_CONFIG};
 use crate::panels::entity::{error_text as entity_error_text, EntityDialog, EntityKind};
 use crate::panels::paste::{MirrorPick, PasteTarget, RotatePick};
-use crate::panels::render_dialog::ViewPick;
 use crate::panels::shapes::{shape_edit, ShapeKind};
 use crate::panels::terrain::TerrainTab;
 use crate::panels::world_tools::weather_edit;
@@ -14,7 +13,6 @@ use crate::tools::Tool;
 use crate::ui_kit;
 use crate::world_ops;
 use cantera_core::format_count;
-use cantera_render::Side;
 use cantera_world::{Axis, PasteMode, RoofKind, Template};
 use cantera_world::{EditedWorld, IBox, MAX_MOSS_RADIUS};
 use eframe::egui::{self, Sense};
@@ -345,89 +343,6 @@ impl CanteraApp {
             }
         }
         self.show_settings = open;
-    }
-
-    /// *Save picture…*: the views of the agents' `render` tool.
-    pub(crate) fn render_window(&mut self, ctx: &egui::Context) {
-        if !self.picture.open {
-            return;
-        }
-        let s = self.locale.strings();
-        let mut open = true;
-        let mut save = false;
-        let has_selection = self.selection.is_some();
-        let has_report = self.check.current_report(self.project.revision).is_some();
-        if !has_report {
-            self.picture.highlight = false;
-        }
-        egui::Window::new(s.save_picture.trim_end_matches('…'))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .min_size([260.0, 220.0])
-            .show(ctx, |ui| {
-                let d = &mut self.picture;
-                ui.horizontal_wrapped(|ui| {
-                    for (v, name) in [
-                        (ViewPick::Iso, s.view_iso),
-                        (ViewPick::Top, s.view_top),
-                        (ViewPick::Side, s.view_side),
-                        (ViewPick::Slice, s.slice),
-                        (ViewPick::Camera, s.view_camera),
-                    ] {
-                        ui.selectable_value(&mut d.view, v, name);
-                    }
-                });
-                match d.view {
-                    ViewPick::Iso => {
-                        ui.horizontal(|ui| {
-                            for (c, name) in ["NE", "SE", "SW", "NW"].into_iter().enumerate() {
-                                ui.selectable_value(&mut d.corner, c as u8, name);
-                            }
-                        });
-                    }
-                    ViewPick::Side => {
-                        ui.horizontal(|ui| {
-                            for (side, name) in [
-                                (Side::North, "N"),
-                                (Side::South, "S"),
-                                (Side::East, "E"),
-                                (Side::West, "W"),
-                            ] {
-                                ui.selectable_value(&mut d.side, side, name);
-                            }
-                        });
-                    }
-                    ViewPick::Slice => {
-                        ui.horizontal(|ui| {
-                            ui.label("y");
-                            ui.add(egui::DragValue::new(&mut d.slice_y));
-                        });
-                    }
-                    ViewPick::Top | ViewPick::Camera => {}
-                }
-                ui.horizontal(|ui| {
-                    ui.label(s.picture_size);
-                    ui.add(egui::DragValue::new(&mut d.size[0]).range(16..=8192));
-                    ui.label("×");
-                    ui.add(egui::DragValue::new(&mut d.size[1]).range(16..=8192));
-                });
-                ui.checkbox(&mut d.grid, s.picture_grid);
-                ui.add_enabled(
-                    has_report,
-                    egui::Checkbox::new(&mut d.highlight, s.picture_highlight),
-                );
-                ui.add_enabled(
-                    has_selection,
-                    egui::Checkbox::new(&mut d.use_selection, s.only_selection),
-                );
-                ui.separator();
-                save = ui.button(s.save_picture).clicked();
-            });
-        self.picture.open = open && !save;
-        if save {
-            self.save_picture();
-        }
     }
 
     /// *Shape…*: a solid, roof or arch built from the selection.

@@ -16,11 +16,11 @@ pub use mesh::{mesh_section, FreeQuad, Mesh, Quad, MAX_LOD, SHADE};
 pub use overlay::IssueMarker;
 pub use raster::Image;
 pub use scene::{touches, Scene, Update};
-pub use slice::slice_image;
+pub use slice::{slice_image, slice_with_options};
 pub use view::{camera, Camera, Side, View};
 
 use cantera_world::{IBox, World};
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 
 #[derive(Debug)]
 pub enum RenderError {
@@ -57,7 +57,39 @@ pub enum Backend {
     Cpu,
 }
 
-#[derive(Clone, Debug)]
+/// Directional and hemisphere lighting for a still image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lighting {
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
+    pub sky_color: [f32; 3],
+    pub ground_color: [f32; 3],
+    pub ambient: f32,
+    pub clay_mix: f32,
+}
+
+impl Lighting {
+    fn faces(self) -> [[f32; 3]; 6] {
+        let sun = Vec3::from_array(self.sun_dir).normalize_or_zero();
+        let sky = Vec3::from_array(self.sky_color);
+        let ground = Vec3::from_array(self.ground_color);
+        let direct = Vec3::from_array(self.sun_color);
+        [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ]
+        .map(|n| {
+            (ground.lerp(sky, n.y * 0.5 + 0.5) * self.ambient + direct * n.dot(sun).max(0.0))
+                .to_array()
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub width: u32,
     pub height: u32,
@@ -65,6 +97,9 @@ pub struct Options {
     /// Frame (and keep only) this part of the world.
     pub region: Option<IBox>,
     pub background: [u8; 4],
+    pub lighting: Option<Lighting>,
+    /// Override the camera aspect for a rounded, lower-resolution preview.
+    pub framing_aspect: Option<f32>,
     /// Draw coordinate lines and numbers.
     pub grid: bool,
     /// Draw the x/y/z axes from the minimum corner.
@@ -86,6 +121,8 @@ impl Default for Options {
             view: View::default(),
             region: None,
             background: [24, 28, 38, 255],
+            lighting: None,
+            framing_aspect: None,
             grid: false,
             axes: false,
             backend: Backend::Auto,
@@ -153,7 +190,13 @@ impl Renderer {
             (None, Some(b)) => b,
             (None, None) => return Err(RenderError::Empty),
         };
-        let cam = camera(&opts.view, &bounds, opts.width, opts.height);
+        let cam = view::camera_with_aspect(
+            &opts.view,
+            &bounds,
+            opts.width,
+            opts.height,
+            opts.framing_aspect,
+        );
         let lod_of = |key: IVec3| -> u8 {
             if !opts.lod {
                 return 0;
@@ -233,18 +276,12 @@ impl Renderer {
         let geometry_time = started.elapsed();
         let started = std::time::Instant::now();
         let (mut image, used) = match opts.backend {
-            Backend::Cpu => (
-                raster::render_cpu(&quads, &textures, &cam, opts.background, opts.ssaa),
-                "cpu",
-            ),
+            Backend::Cpu => (raster::render_cpu(&quads, &textures, &cam, opts), "cpu"),
             Backend::Gpu | Backend::Auto => {
                 match self.gpu.render(&self.scene, &quads, &textures, &cam, opts) {
                     Ok(img) => (img, "gpu"),
                     Err(e) if opts.backend == Backend::Gpu => return Err(RenderError::NoGpu(e)),
-                    Err(_) => (
-                        raster::render_cpu(&quads, &textures, &cam, opts.background, opts.ssaa),
-                        "cpu",
-                    ),
+                    Err(_) => (raster::render_cpu(&quads, &textures, &cam, opts), "cpu"),
                 }
             }
         };

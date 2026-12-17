@@ -19,7 +19,11 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const CHUNK_QUADS: usize = 1 << 20;
 
 const SHADER: &str = "
-struct Uniforms { view_proj: mat4x4<f32> };
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    face_light: array<vec4<f32>, 6>,
+    material: vec4<f32>,
+};
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
 @group(1) @binding(1) var atlas_sampler: sampler;
@@ -30,6 +34,7 @@ struct Out {
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) textured: u32,
     @location(3) @interpolate(flat) rect: vec4<f32>,
+    @location(4) light: vec3<f32>,
 };
 
 @vertex
@@ -39,18 +44,18 @@ fn vs(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>, @location(2) face: u
     let f = face & 7u;
     let ao = ao_curve[(face >> 3u) & 3u];
     let em = f32((face >> 5u) & 15u) / 15.0;
-    let effective_shade = mix(shade[f] * ao, 1.0, em);
     var o: Out;
     o.pos = u.view_proj * vec4<f32>(p, 1.0);
-    o.color = vec4<f32>(c.rgb * effective_shade, c.a);
+    o.color = c;
+    o.light = mix(shade[f] * ao * u.face_light[f].rgb, vec3<f32>(1.0), em);
     o.uv = uv;
     o.textured = textured;
     o.rect = rect;
     return o;
 }
 
-@fragment
-fn fs(i: Out) -> @location(0) vec4<f32> {
+fn fragment_color(i: Out) -> vec4<f32> {
+    var color = i.color;
     if i.textured != 0u {
         var uv = i.uv;
         if i.textured >= 3u {
@@ -59,11 +64,31 @@ fn fs(i: Out) -> @location(0) vec4<f32> {
         }
         let texel = textureSample(atlas, atlas_sampler, uv);
         if ((i.textured == 1u || i.textured == 3u) && texel.a < 0.5) || ((i.textured == 2u || i.textured == 4u) && texel.a == 0.0) { discard; }
-        return texel * i.color;
+        color *= texel;
     }
-    return i.color;
+    let albedo = mix(color.rgb, vec3<f32>(0.910, 0.886, 0.843), u.material.x);
+    return vec4<f32>(clamp(albedo * i.light, vec3<f32>(0.0), vec3<f32>(1.0)), color.a);
+}
+
+@fragment
+fn fs_opaque(i: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(fragment_color(i).rgb, 1.0);
+}
+
+@fragment
+fn fs_clear(i: Out) -> @location(0) vec4<f32> {
+    let c = fragment_color(i);
+    return vec4<f32>(c.rgb * c.a, c.a);
 }
 ";
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniforms {
+    view_proj: [f32; 16],
+    face_light: [[f32; 4]; 6],
+    material: [f32; 4],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -184,7 +209,7 @@ fn create_context() -> Result<Context, String> {
         label: Some("cantera uniforms"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -246,7 +271,7 @@ fn create_context() -> Result<Context, String> {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some(if depth_write { "fs_opaque" } else { "fs_clear" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: FORMAT,
@@ -259,7 +284,7 @@ fn create_context() -> Result<Context, String> {
         })
     };
     let opaque = make(None, true);
-    let clear = make(Some(wgpu::BlendState::ALPHA_BLENDING), false);
+    let clear = make(Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false);
     Ok(Context {
         device,
         queue,
@@ -525,10 +550,17 @@ impl GpuState {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
-        let matrix = cam.view_proj.to_cols_array();
+        let (faces, clay) = opts
+            .lighting
+            .map_or(([[1.0; 3]; 6], 0.0), |l| (l.faces(), l.clay_mix));
+        let parameters = Uniforms {
+            view_proj: cam.view_proj.to_cols_array(),
+            face_light: faces.map(|[r, g, b]| [r, g, b, 0.0]),
+            material: [clay, 0.0, 0.0, 0.0],
+        };
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("cantera uniforms"),
-            contents: bytemuck::cast_slice(&matrix),
+            contents: bytemuck::bytes_of(&parameters),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -562,9 +594,9 @@ impl GpuState {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: bg[0],
-                            g: bg[1],
-                            b: bg[2],
+                            r: bg[0] * bg[3],
+                            g: bg[1] * bg[3],
+                            b: bg[2] * bg[3],
                             a: bg[3],
                         }),
                         store: wgpu::StoreOp::Store,
@@ -643,7 +675,7 @@ impl GpuState {
             height: h,
             rgba,
         };
-        Ok(if ssaa > 1 { big.downsample(ssaa) } else { big })
+        Ok(big.into_straight_alpha(ssaa))
     }
 }
 
@@ -690,10 +722,13 @@ mod atlas_reuse_tests {
             32,
         );
         let quads = [&quad, &quad];
-        let before =
-            crate::raster::render_cpu(&quads, &[Some(&a), Some(&b)], &cam, [0, 0, 0, 255], 1);
-        let after =
-            crate::raster::render_cpu(&quads, &[Some(&a), Some(&a)], &cam, [0, 0, 0, 255], 1);
+        let opts = Options {
+            background: [0, 0, 0, 255],
+            ssaa: 1,
+            ..Options::default()
+        };
+        let before = crate::raster::render_cpu(&quads, &[Some(&a), Some(&b)], &cam, &opts);
+        let after = crate::raster::render_cpu(&quads, &[Some(&a), Some(&a)], &cam, &opts);
         assert_eq!(before, after);
     }
 
