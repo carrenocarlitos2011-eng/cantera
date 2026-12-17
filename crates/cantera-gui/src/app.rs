@@ -232,6 +232,13 @@ pub struct CanteraApp {
     pub(crate) toolbar: ToolbarConfig,
     pub(crate) console_font_size: f32,
     pub(crate) docked_console: bool,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_query: String,
+    pub(crate) palette_selected: usize,
+    pub(crate) palette_index: Option<(Locale, crate::command_palette::CommandPalette)>,
+    pub(crate) toasts: crate::toasts::ToastQueue,
+    pub(crate) pie_menu: crate::ui::pie_menu::PieMenu,
+    pub(crate) live_flash: Option<(f64, Vec<IVec3>)>,
     pub(crate) cursor_hud: CursorHud,
     pub(crate) brush_preview: BrushPreview,
     pub(crate) brush_guide: Option<BrushGuide>,
@@ -532,6 +539,13 @@ impl CanteraApp {
                 settings.console_font_size,
             ),
             docked_console: settings.docked_console,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_index: None,
+            toasts: crate::toasts::ToastQueue::default(),
+            pie_menu: crate::ui::pie_menu::PieMenu::default(),
+            live_flash: None,
             cursor_hud: CursorHud::default(),
             brush_preview: BrushPreview::default(),
             brush_guide: None,
@@ -957,17 +971,34 @@ impl CanteraApp {
                         }
                     }
                     Ok(Output::ColorsBuilt(path)) => self.colors_built(path),
-                    Ok(Output::Exported { revision, .. }) => {
+                    Ok(Output::Exported { revision, path }) => {
                         self.exporting = false;
                         self.project.exported(revision);
+                        let s = self.locale.strings();
+                        self.toasts.push(
+                            crate::toasts::Severity::Success,
+                            format!("{} {}", s.export, path.display()),
+                            Some(crate::toasts::ToastAction::RevealInFolder(path)),
+                        );
                     }
-                    Ok(Output::TemplateSaved(_)) => {
+                    Ok(Output::TemplateSaved(path)) => {
                         self.exporting = false;
+                        let s = self.locale.strings();
+                        self.toasts.push(
+                            crate::toasts::Severity::Success,
+                            format!("{} {}", s.save_template, path.display()),
+                            Some(crate::toasts::ToastAction::RevealInFolder(path)),
+                        );
                     }
                     Ok(Output::Rendered(path)) => {
                         self.rendering = false;
                         let s = self.locale.strings();
                         self.status_note = Some(format!("{} {}", s.picture_saved, path.display()));
+                        self.toasts.push(
+                            crate::toasts::Severity::Success,
+                            format!("{} {}", s.picture_saved, path.display()),
+                            Some(crate::toasts::ToastAction::OpenFile(path)),
+                        );
                     }
                     Ok(Output::PicturePreview(image)) => {
                         if self.photo_studio.is_preview(gen) {
@@ -1123,10 +1154,12 @@ impl CanteraApp {
                 cantera_world::EditedWorld::new(Arc::new(cantera_world::World::new()))
             });
             let mut dirty: HashSet<IVec3> = HashSet::new();
+            let mut flash_cells: Vec<IVec3> = Vec::new();
             let mut applied = false;
             for d in &deltas {
                 match world.apply_base_delta(d) {
                     Ok(touched) => {
+                        flash_cells.extend(touched.iter().copied().take(64));
                         dirty.extend(crate::view::mesher::with_neighbors(touched));
                         applied = true;
                     }
@@ -1134,6 +1167,9 @@ impl CanteraApp {
                 }
             }
             if applied {
+                if !flash_cells.is_empty() {
+                    self.live_flash = Some((ctx.input(|i| i.time), flash_cells));
+                }
                 if self.project.mc.is_none() {
                     self.project.mc = Some(cantera_core::version::latest());
                 }
@@ -2443,13 +2479,42 @@ impl CanteraApp {
     }
 
     pub(crate) fn dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let (dropped, pointer) =
+            ctx.input(|i| (i.raw.dropped_files.clone(), i.pointer.interact_pos()));
         if let Some(path) = dropped.into_iter().next().map(|f| f.path().to_path_buf()) {
-            self.open(path);
+            let is_schem = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                SCHEMATIC_EXTENSIONS
+                    .iter()
+                    .any(|s| e.eq_ignore_ascii_case(s))
+            });
+            let load_template = self.project.world.is_some()
+                && is_schem
+                && pointer.is_some_and(|p| p.x >= ctx.content_rect().center().x);
+            if load_template {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                match cantera_world::Template::load(&path, IVec3::ZERO) {
+                    Ok(t) => {
+                        self.paste.template = Some((name, Arc::new(t)));
+                        self.paste.error = None;
+                        self.tool = Tool::Paste;
+                    }
+                    Err(e) => self.paste.error = error_message(&e),
+                }
+            } else {
+                self.open(path);
+            }
         }
     }
 
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
+        let palette = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K);
+        if ctx.input_mut(|i| i.consume_shortcut(&palette)) {
+            self.palette_open = !self.palette_open;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+        }
         let open = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
         let export = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::E);
         if ctx.input_mut(|i| i.consume_shortcut(&open)) {
@@ -2669,13 +2734,187 @@ impl eframe::App for CanteraApp {
         self.road_window(&ctx);
         self.paste_window(&ctx);
         self.guide_window(&ctx);
+        self.command_palette_window(&ctx);
         self.first_run_window(&ctx);
         self.confirm_modal(&ctx);
         self.guard_close(&ctx);
+        let pal = self.pal();
+        let s = self.locale.strings();
+        if let Some(action) = self.toasts.show(&ctx, s, &pal) {
+            self.handle_toast_action(action);
+        }
     }
 }
 
-impl CanteraApp {}
+impl CanteraApp {
+    fn command_palette_window(&mut self, ctx: &egui::Context) {
+        if !self.palette_open {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.palette_open = false;
+            return;
+        }
+        if self
+            .palette_index
+            .as_ref()
+            .is_none_or(|(loc, _)| *loc != self.locale)
+        {
+            self.palette_index = Some((
+                self.locale,
+                crate::command_palette::CommandPalette::new(self.locale),
+            ));
+        }
+        let pal = self.pal();
+        let s = self.locale.strings();
+        let mut chosen: Option<crate::command_palette::PaletteAction> = None;
+        let mut open = self.palette_open;
+        egui::Window::new(s.palette_title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 68.0])
+            .fixed_size([440.0, 320.0])
+            .show(ctx, |ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text(s.palette_placeholder)
+                        .desired_width(f32::INFINITY),
+                );
+                edit.request_focus();
+                let (_, index) = self.palette_index.as_ref().unwrap();
+                let matches = index.rank_commands(&self.palette_query, 12);
+                if !matches.is_empty() {
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        self.palette_selected = (self.palette_selected + 1) % matches.len();
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        self.palette_selected = self
+                            .palette_selected
+                            .checked_sub(1)
+                            .unwrap_or(matches.len() - 1);
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let idx = self.palette_selected.min(matches.len() - 1);
+                        chosen = Some(matches[idx].action);
+                    }
+                }
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if matches.is_empty() {
+                        ui.weak(s.palette_no_results);
+                    }
+                    for (idx, m) in matches.iter().enumerate() {
+                        let selected =
+                            idx == self.palette_selected.min(matches.len().saturating_sub(1));
+                        if ui.selectable_label(selected, m.label.as_ref()).clicked() {
+                            chosen = Some(m.action);
+                        }
+                    }
+                });
+                let _ = &pal;
+            });
+        self.palette_open = open;
+        if let Some(action) = chosen {
+            self.palette_open = false;
+            self.execute_palette_action(action);
+        }
+    }
+
+    fn execute_palette_action(&mut self, action: crate::command_palette::PaletteAction) {
+        use crate::command_palette::{PaletteAction, PaletteDialog};
+        match action {
+            PaletteAction::Tool(t) => self.tool = t,
+            PaletteAction::Theme(t) => self.theme = t,
+            PaletteAction::Accent(a) => self.accent = a,
+            PaletteAction::Scale(sc) => self.ui_scale = crate::theme::clamp_scale(sc),
+            PaletteAction::Workspace(w) => {
+                self.workspace = w;
+                self.layout = w.default_layout();
+                self.zen.active = false;
+            }
+            PaletteAction::Block(b) => {
+                self.active = Some(b.name().to_string());
+            }
+            PaletteAction::Goto(pos) => {
+                let mut goal = self.camera_rig.goal;
+                goal.target = pos.as_vec3() + Vec3::splat(0.5);
+                goal.distance = goal.distance.min(24.0);
+                self.camera_rig.set_goal(goal);
+            }
+            PaletteAction::Export(_) => self.export_hub_open = true,
+            PaletteAction::Dialog(d) => match d {
+                PaletteDialog::Open => self.pick_model(),
+                PaletteDialog::SaveProjectAs => self.save_project(true),
+                PaletteDialog::Settings => self.show_settings = true,
+                PaletteDialog::ExportHub => self.export_hub_open = true,
+                PaletteDialog::SavePicture => self.picture.open = true,
+                PaletteDialog::Catalog => {
+                    self.catalog.open(
+                        crate::ui::catalog::CatalogTarget::ActiveBrush,
+                        self.active.as_deref(),
+                    );
+                }
+                PaletteDialog::Shape => {
+                    self.shape = Some(ShapeDialog::new(self.active.as_deref()));
+                }
+                PaletteDialog::Weather => self.weather.open = true,
+                PaletteDialog::Terrain => {
+                    self.terrain.get_or_insert_with(TerrainDialog::default);
+                }
+                PaletteDialog::Road => self.tool = Tool::Path,
+                PaletteDialog::Paste => {
+                    self.tool = Tool::Paste;
+                }
+                PaletteDialog::Agent => self.agent.open = true,
+                PaletteDialog::AgentGuide => self.agent.guide_open = true,
+                PaletteDialog::Stats => {
+                    self.stats = self
+                        .project
+                        .world
+                        .as_ref()
+                        .map(crate::panels::world_tools::stats)
+                }
+                PaletteDialog::Warnings => self.show_warnings = true,
+                PaletteDialog::SaveTemplate
+                | PaletteDialog::GameTextures
+                | PaletteDialog::Sign
+                | PaletteDialog::Chest
+                | PaletteDialog::Barrel
+                | PaletteDialog::Banner => {}
+            },
+        }
+    }
+
+    fn handle_toast_action(&mut self, action: crate::toasts::ToastAction) {
+        match action {
+            crate::toasts::ToastAction::UndoLastEdit => self.undo(),
+            crate::toasts::ToastAction::OpenFile(path) => {
+                let _ = open_in_os(&path);
+            }
+            crate::toasts::ToastAction::RevealInFolder(path) => {
+                let dir = path.parent().unwrap_or(&path);
+                let _ = open_in_os(dir);
+            }
+        }
+    }
+}
+
+fn open_in_os(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(path).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(path).spawn()?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(path).spawn()?;
+    }
+    Ok(())
+}
 
 /// Height of a Materials row, fixed so the list can skip off-screen rows.
 pub(crate) const MATERIAL_ROW: f32 = 30.0;

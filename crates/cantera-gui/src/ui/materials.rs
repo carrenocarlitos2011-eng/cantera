@@ -741,11 +741,10 @@ pub(crate) fn material_row_sized(
             egui::pos2(rect.right() - 8.0, rect.bottom() - 1.5),
         );
         if bar.width() > 2.0 {
+            let anim_share =
+                crate::ui_kit::animate_fraction(ui.ctx(), ("mat_bar", display_name), share);
             p.rect_filled(
-                Rect::from_min_size(
-                    bar.min,
-                    egui::vec2(bar.width() * share.clamp(0.0, 1.0), 2.0),
-                ),
+                Rect::from_min_size(bar.min, egui::vec2(bar.width() * anim_share, 2.0)),
                 1,
                 if selected { pal.accent } else { pal.border },
             );

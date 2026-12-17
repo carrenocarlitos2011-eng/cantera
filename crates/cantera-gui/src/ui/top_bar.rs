@@ -293,7 +293,7 @@ impl CanteraApp {
                         }
                     });
             }
-            // Right: AI Bridge indicator, quick capture, and primary Export CTA.
+            // Right: AI Bridge indicator, Command Palette, Undo timeline, quick capture, and primary Export CTA.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // The menu entry carries the shortcut; the button stays short.
                 let label = s.export.split(" (").next().unwrap_or(s.export);
@@ -317,10 +317,42 @@ impl CanteraApp {
                 {
                     self.picture.open = true;
                 }
+                if self.project.world.is_some() && self.project.history.total_len() > 0 {
+                    let catalog = cantera_core::catalog::active();
+                    let strip = crate::ui::undo_strip::UndoStrip::new(16);
+                    if let Some(target) =
+                        strip.show(ui, &self.project.history, &catalog, self.locale)
+                    {
+                        let current = self.project.history.len();
+                        let cells = if target < current {
+                            crate::ui::undo_strip::UndoStrip::undo_to(&mut self.project, target)
+                        } else {
+                            crate::ui::undo_strip::UndoStrip::redo_to(&mut self.project, target)
+                        };
+                        self.remesh_cells(&cells);
+                    }
+                }
+                if ui_kit::icon_button(
+                    ui,
+                    &pal,
+                    icon::MAGNIFYING_GLASS,
+                    self.palette_open,
+                    s.palette_title,
+                )
+                .clicked()
+                {
+                    self.palette_open = !self.palette_open;
+                    self.palette_query.clear();
+                    self.palette_selected = 0;
+                }
                 let link = link_state(self.live.as_ref());
+                let pulse = ui_kit::job_pulse(
+                    ui.ctx(),
+                    self.busy || self.meshing || self.shaping || self.exporting,
+                );
                 let link_color = match link {
-                    LinkState::Connected => pal.accent,
-                    LinkState::Waiting | LinkState::Off => pal.text_weak,
+                    LinkState::Connected => pal.accent.gamma_multiply(pulse),
+                    LinkState::Waiting | LinkState::Off => pal.text_weak.gamma_multiply(pulse),
                 };
                 if ui
                     .add(

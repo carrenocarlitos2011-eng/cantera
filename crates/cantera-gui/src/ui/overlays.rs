@@ -959,7 +959,34 @@ impl CanteraApp {
             .pointer_hover_pos()
             .and_then(|p| ctx.layer_id_at(p))
             .is_some_and(|l| l.order != egui::Order::Background);
-        let accepts = viewport_accepts_pointer(over_ui);
+        let catalog_arc = cantera_core::catalog::active();
+        let recent_ids: Vec<BlockId> = self
+            .recent_blocks
+            .iter()
+            .take(4)
+            .map(|id| BlockId::intern(id))
+            .collect();
+        if let Some(choice) = self
+            .pie_menu
+            .show(&ctx, self.locale, &pal, &catalog_arc, &recent_ids)
+        {
+            match choice {
+                crate::ui::pie_menu::PieChoice::Tool(t) => self.tool = t,
+                crate::ui::pie_menu::PieChoice::Block(b) => {
+                    self.active = Some(b.name().to_string());
+                }
+                crate::ui::pie_menu::PieChoice::Frame => self.frame(),
+                crate::ui::pie_menu::PieChoice::FillSelection => {
+                    if let (Some(sel), Some(world), Some(active)) =
+                        (self.selection, &self.project.world, &self.active)
+                    {
+                        let edit = fill_selection(sel, BlockId::intern(active), world);
+                        self.apply_edit(edit);
+                    }
+                }
+            }
+        }
+        let accepts = viewport_accepts_pointer(over_ui) && !self.pie_menu.is_open();
         // Sync camera_rig if domain code updated `self.camera` directly (e.g. initial load).
         if self.camera != self.camera_rig.current {
             self.camera_rig.snap(self.camera);
@@ -1434,8 +1461,29 @@ impl CanteraApp {
                     .galley(top_left + egui::vec2(6.0, 3.0), galley, pal.text);
             }
         }
+        if let Some((start, cells)) = &self.live_flash {
+            let t = ((now - start) / 0.35) as f32;
+            if t < 1.0 {
+                let alpha = (1.0 - t).clamp(0.0, 1.0);
+                for &cell in cells {
+                    if let Some(pos) =
+                        screen_pos(rect, view_proj, cell.as_vec3() + Vec3::splat(0.5))
+                    {
+                        ui.painter().circle_stroke(
+                            pos,
+                            3.0 + t * 8.0,
+                            (1.5, pal.accent.gamma_multiply(alpha)),
+                        );
+                    }
+                }
+                ctx.request_repaint();
+            } else {
+                self.live_flash = None;
+            }
+        }
         self.cursor_hud
             .show(ui, rect, sample, &mut self.thumbs, self.locale, &pal);
+        self.drag_drop_overlay(&ctx, rect, &pal);
         self.tool_rail(&ctx, rect, &pal);
         self.options_pill(&ctx, rect, &pal);
         self.gizmo_widget(&ctx, rect, &pal);
@@ -1480,6 +1528,55 @@ impl CanteraApp {
                     },
                 );
             }
+        }
+    }
+
+    fn drag_drop_overlay(&self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+        let hovered = ctx.input(|i| i.raw.hovered_files.clone());
+        if hovered.is_empty() {
+            return;
+        }
+        let is_schem = hovered.iter().any(|f| {
+            f.path
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| {
+                    e.eq_ignore_ascii_case("schem") || e.eq_ignore_ascii_case("litematic")
+                })
+        });
+        let s = self.locale.strings();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drag_drop_overlay"),
+        ));
+        painter.rect_filled(rect, 0, Color32::from_black_alpha(140));
+        if is_schem && self.project.world.is_some() {
+            let (left, right) = rect.split_left_right_at_fraction(0.5);
+            for (zone, label) in [
+                (left.shrink(16.0), s.drop_open_project),
+                (right.shrink(16.0), s.drop_load_template),
+            ] {
+                painter.rect_filled(zone, 12, pal.card_elevated.gamma_multiply(0.92));
+                painter.rect_stroke(zone, 12, (2.0, pal.accent), egui::StrokeKind::Inside);
+                painter.text(
+                    zone.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(16.0),
+                    pal.text,
+                );
+            }
+        } else {
+            let box_rect = rect.shrink(24.0);
+            painter.rect_stroke(box_rect, 12, (2.0, pal.accent), egui::StrokeKind::Inside);
+            painter.text(
+                box_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                s.drop_here,
+                egui::FontId::proportional(18.0),
+                pal.text,
+            );
         }
     }
 
