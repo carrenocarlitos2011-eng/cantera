@@ -462,6 +462,7 @@ pub struct Strings {
     pub gizmo_persp: &'static str,
     pub gizmo_ortho: &'static str,
     pub gizmo_iso: &'static str,
+    pub tool_flood_fill: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -877,6 +878,7 @@ pub static EN: Strings = Strings {
     gizmo_persp: "Persp",
     gizmo_ortho: "Ortho",
     gizmo_iso: "Iso",
+    tool_flood_fill: "Flood Fill",
 };
 
 pub static ES: Strings = Strings {
@@ -1292,6 +1294,7 @@ pub static ES: Strings = Strings {
     gizmo_persp: "Persp",
     gizmo_ortho: "Orto",
     gizmo_iso: "Iso",
+    tool_flood_fill: "Relleno 3D",
 };
 
 #[cfg(test)]

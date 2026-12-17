@@ -27,8 +27,12 @@ use crate::settings::{
 };
 use crate::state::{error_message, Applied, Project};
 use crate::theme::{self, AccentPreset, AppearanceConfig, Density, Palette, ThemeMode};
-use crate::tools::{apply_tool, Anchor, Selection, Tool, ToolAction, ToolOptions};
+use crate::tools::{
+    apply_tool, bresenham_3d, brush_footprint, brush_targets, flood_fill_edit, Anchor, Selection,
+    StrokeSession, Tool, ToolAction, ToolOptions, MAX_RADIUS,
+};
 use crate::ui::catalog::CatalogState;
+use crate::ui::hud::CursorHud;
 use crate::view::atlas::{
     block_keys, block_tiles, flat_tile, model_keys, model_tiles, Atlas, Sprites,
 };
@@ -41,7 +45,7 @@ use crate::view::mesher::{
 use crate::view::pick::{neighbor, Hit};
 use crate::view::render::{
     cube_model_vertices_lit, model_vertices_lit, quad_vertices_lit, AtmosphereParams,
-    AtmospherePreset, SceneResources, Vertex, NO_HIGHLIGHT,
+    AtmospherePreset, BrushPreview, SceneResources, Vertex, NO_HIGHLIGHT,
 };
 use crate::view::shape::texture_sources;
 use crate::workspaces::{self, PanelLayout, WorkspacePreset, ZenState};
@@ -214,6 +218,13 @@ pub struct CanteraApp {
     pub(crate) toolbar: ToolbarConfig,
     pub(crate) console_font_size: f32,
     pub(crate) docked_console: bool,
+    pub(crate) cursor_hud: CursorHud,
+    pub(crate) brush_preview: BrushPreview,
+    pub(crate) brush_guide: Option<BrushGuide>,
+    pub(crate) brush_size_until: f64,
+    pub(crate) stroke: Option<ActiveStroke>,
+    pub(crate) line_anchor: Option<(Tool, IVec3)>,
+    pub(crate) fill_flash: Option<FillFlash>,
     pub(crate) jars: Vec<PathBuf>,
     pub(crate) packs: Vec<PathBuf>,
     /// Version of the first jar: the default export version.
@@ -288,6 +299,59 @@ pub struct CanteraApp {
     /// Pending `(reload_at, script_ms)` for `CANTERA_GUI_TIMING=1` logging on
     /// the frame right after GPU upload completes.
     pub(crate) pending_timing: Option<(SystemTime, f64)>,
+}
+
+pub(crate) struct ActiveStroke {
+    pub(crate) edit: StrokeSession,
+    pub(crate) first: Hit,
+    /// Stable picking surface while the stroke adds or removes blocks.
+    pub(crate) surface: EditedWorld,
+    pub(crate) previous: Option<IVec3>,
+    pub(crate) planar: bool,
+}
+
+pub(crate) struct FillFlash {
+    pub(crate) start: f64,
+    pub(crate) cells: Vec<(IVec3, f32)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct BrushGuide {
+    pub(crate) from: Option<IVec3>,
+    pub(crate) at: IVec3,
+    pub(crate) wall: bool,
+    pub(crate) options: ToolOptions,
+    pub(crate) mirror_center: Vec3,
+}
+
+impl BrushGuide {
+    pub(crate) fn length(self) -> Option<i64> {
+        let delta = (self.at.as_i64vec3() - self.from?.as_i64vec3()).abs();
+        Some(
+            1 + if self.wall {
+                delta.x.max(delta.z)
+            } else {
+                delta.max_element()
+            },
+        )
+    }
+
+    pub(crate) fn cells(self) -> Vec<IVec3> {
+        let from = self.from.unwrap_or(self.at);
+        if self.wall {
+            let bottom = from.y.min(self.at.y);
+            let top = from.y.max(self.at.y);
+            let base = bresenham_3d(from.with_y(bottom), self.at.with_y(bottom));
+            let cells = base.flat_map(|p| (bottom..=top).map(move |y| p.with_y(y)));
+            brush_footprint(cells, self.options, self.mirror_center)
+        } else {
+            brush_footprint(
+                bresenham_3d(from, self.at),
+                self.options,
+                self.mirror_center,
+            )
+        }
+    }
 }
 
 pub(crate) fn stage_label(stage: Stage, s: &crate::i18n::Strings) -> &'static str {
@@ -432,6 +496,13 @@ impl CanteraApp {
                 settings.console_font_size,
             ),
             docked_console: settings.docked_console,
+            cursor_hud: CursorHud::default(),
+            brush_preview: BrushPreview::default(),
+            brush_guide: None,
+            brush_size_until: 0.0,
+            stroke: None,
+            line_anchor: None,
+            fill_flash: None,
             jars: settings.jars.clone(),
             packs: settings.packs.clone(),
             game: game_version(&settings.jars),
@@ -1883,13 +1954,83 @@ impl CanteraApp {
     }
 
     pub(crate) fn undo(&mut self) {
+        self.finish_stroke();
         let cells = self.project.undo();
         self.remesh_cells(&cells);
     }
 
     pub(crate) fn redo(&mut self) {
+        self.finish_stroke();
         let cells = self.project.redo();
         self.remesh_cells(&cells);
+    }
+
+    pub(crate) fn adjust_brush_radius(&mut self, ctx: &egui::Context, step: i32) {
+        let radius = (self.tool_options.brush.radius as i32 + step).clamp(0, MAX_RADIUS as i32);
+        if radius as u32 != self.tool_options.brush.radius {
+            self.tool_options.brush.radius = radius as u32;
+            self.brush_size_until = ctx.input(|i| i.time + 0.9);
+            ctx.request_repaint_after(Duration::from_millis(900));
+            if let Some(stroke) = &mut self.stroke {
+                stroke.previous = None;
+            }
+        }
+    }
+
+    pub(crate) fn finish_stroke(&mut self) {
+        if let Some(stroke) = self.stroke.take() {
+            let edit = stroke.edit.finish();
+            self.project.record_applied_edit(edit);
+        }
+    }
+
+    pub(crate) fn guide(&self, hit: Hit, mods: egui::Modifiers) -> BrushGuide {
+        let from = self
+            .line_anchor
+            .filter(|(tool, _)| *tool == self.tool && mods.shift && self.stroke.is_none())
+            .map(|(_, from)| from);
+        BrushGuide {
+            from,
+            at: self.tool.brush_center(hit),
+            wall: from.is_some() && mods.ctrl,
+            options: self.tool_options,
+            mirror_center: self.project.mirror_center,
+        }
+    }
+
+    pub(crate) fn update_stroke(&mut self, hit: Option<Hit>, active: BlockId, planar: bool) {
+        let Some(stroke) = &mut self.stroke else {
+            return;
+        };
+        let Some(hit) = hit else {
+            stroke.previous = None;
+            return;
+        };
+        let at = self.tool.brush_center(hit);
+        if stroke.planar != planar {
+            stroke.previous = None;
+            stroke.planar = planar;
+        }
+        let previous = stroke.previous.replace(at);
+        if previous == Some(at) {
+            return;
+        }
+        let Some(world) = self.project.world.as_mut() else {
+            return;
+        };
+        let cells = brush_footprint(
+            bresenham_3d(previous.unwrap_or(at), at),
+            self.tool_options,
+            self.project.mirror_center,
+        );
+        let targets = brush_targets(self.tool, active, world, cells);
+        let changed = stroke.edit.apply(world, &targets);
+        if !changed.is_empty() {
+            self.project.revision += 1;
+            self.project.unsaved = true;
+            self.remesh_cells(&changed);
+        }
+        self.line_anchor = Some((self.tool, at));
     }
 
     pub(crate) fn frame(&mut self) {
@@ -2133,7 +2274,7 @@ impl CanteraApp {
         self.remesh_cells(&cells);
     }
 
-    pub(crate) fn use_tool(&mut self, hit: Hit) {
+    pub(crate) fn use_tool(&mut self, hit: Hit, ctrl: bool) {
         if let Some(field_id) = self.eyedropper_field.take() {
             if let Some(world) = self.project.world.as_ref() {
                 let b = world.get(hit.cell);
@@ -2170,6 +2311,32 @@ impl CanteraApp {
             return;
         };
         let active = self.active.as_deref().map_or(BlockId::AIR, BlockId::intern);
+        if self.tool == Tool::FloodFill && !active.is_air() && active != world.get(hit.cell) {
+            let edit = flood_fill_edit(world, hit, active, ctrl);
+            let step = edit.changes.len().div_ceil(2048).max(1);
+            let mut cells: Vec<_> = edit
+                .changes
+                .iter()
+                .filter_map(|change| match change {
+                    cantera_world::WorldChange::Cell { pos, .. } => {
+                        Some((*pos, pos.as_vec3().distance(hit.cell.as_vec3())))
+                    }
+                    _ => None,
+                })
+                .step_by(step)
+                .collect();
+            let radius = cells.iter().map(|(_, d)| *d).fold(1.0, f32::max);
+            for (_, distance) in &mut cells {
+                *distance /= radius;
+            }
+            self.fill_flash = Some(FillFlash {
+                start: self.ctx.input(|i| i.time),
+                cells,
+            });
+            self.ctx.request_repaint();
+            self.apply_edit(edit);
+            return;
+        }
         let center = self.project.mirror_center;
         match apply_tool(self.tool, hit, active, world, &self.tool_options, center) {
             ToolAction::Nothing => {}
@@ -2305,10 +2472,19 @@ impl CanteraApp {
             (egui::Key::Num5, Tool::Select),
             (egui::Key::Num6, Tool::Path),
             (egui::Key::Num7, Tool::Paste),
+            (egui::Key::Num8, Tool::FloodFill),
         ];
         for (key, tool) in keys {
             if ctx.input(|i| i.key_pressed(key)) {
                 self.tool = tool;
+            }
+        }
+        if self.tool.uses_brush() {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::OpenBracket)) {
+                self.adjust_brush_radius(ctx, -1);
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::CloseBracket)) {
+                self.adjust_brush_radius(ctx, 1);
             }
         }
         let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);

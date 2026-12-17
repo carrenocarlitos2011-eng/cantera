@@ -2,13 +2,13 @@ use crate::app::*;
 use crate::panels::shapes::{preview_box, ShapeDialog};
 use crate::theme::{self, Palette};
 use crate::tools::{
-    fill_selection, hollow_selection, outline_cells, replace_in_selection,
-    viewport_accepts_pointer, Anchor, BrushShape, Tool, MAX_RADIUS,
+    brush_targets, fill_selection, hollow_selection, outline_cells, replace_in_selection,
+    viewport_accepts_pointer, Anchor, BrushShape, PlaneLock, StrokeSession, Tool, MAX_RADIUS,
 };
 use crate::ui_kit;
 use crate::view::camera::{GizmoAxis, NavMode, ProjectionMode};
-use crate::view::pick::pick;
-use crate::view::render::{AtmospherePreset, SceneCallback};
+use crate::view::pick::{pick, Hit};
+use crate::view::render::{screen_pos, AtmospherePreset, SceneCallback};
 use cantera_world::BlockId;
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
@@ -246,14 +246,24 @@ impl CanteraApp {
             self.camera_rig.snap(self.camera);
         }
 
-        // Orbit / Pan / Zoom / WASD Fly
-        if response.dragged_by(egui::PointerButton::Primary) {
+        // Orbit / Pan / Zoom / WASD Fly / Alt+Wheel Brush
+        let primary = egui::PointerButton::Primary;
+        let (mods, pressed, held, focused) = ctx.input(|i| {
+            (
+                i.modifiers,
+                i.pointer.button_pressed(primary),
+                i.pointer.button_down(primary),
+                i.focused,
+            )
+        });
+        let orbiting = self.tool == Tool::Orbit && response.dragged_by(primary);
+        if orbiting {
             let d = response.drag_delta();
             self.camera_rig.goal.orbit(Vec2::new(d.x, d.y));
         }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
-        {
+        let panning = response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle);
+        if panning {
             let d = response.drag_delta();
             if self.camera_rig.nav_mode == NavMode::Fly {
                 self.camera_rig.goal.orbit(Vec2::new(d.x, d.y));
@@ -294,10 +304,44 @@ impl CanteraApp {
             }
         }
         if accepts && response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                self.camera_rig.goal.zoom(scroll / 50.0);
+            if mods.alt && self.tool.uses_brush() {
+                let step: i32 = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::MouseWheel {
+                                delta, modifiers, ..
+                            } if modifiers.alt => {
+                                delta.y.partial_cmp(&0.0).map(|direction| direction as i32)
+                            }
+                            _ => None,
+                        })
+                        .sum()
+                });
+                self.adjust_brush_radius(&ctx, step);
+            } else {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll != 0.0 {
+                    self.camera_rig.goal.zoom(scroll / 50.0);
+                }
             }
+        }
+        if orbiting || panning || (accepts && response.hovered()) {
+            ctx.set_cursor_icon(if orbiting || panning {
+                egui::CursorIcon::Grabbing
+            } else {
+                match self.tool {
+                    Tool::Orbit => egui::CursorIcon::Grab,
+                    Tool::Eyedropper
+                    | Tool::FloodFill
+                    | Tool::Select
+                    | Tool::Path
+                    | Tool::Place
+                    | Tool::Remove
+                    | Tool::Paint
+                    | Tool::Paste => egui::CursorIcon::Crosshair,
+                }
+            });
         }
         if self.camera_rig.step(dt) {
             ctx.request_repaint();
@@ -307,22 +351,82 @@ impl CanteraApp {
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
         let view_proj = self.camera_rig.view_proj(aspect);
 
-        let hover = response.hover_pos().filter(|_| accepts).and_then(|pos| {
+        let pointer = ctx
+            .pointer_hover_pos()
+            .filter(|p| accepts && rect.contains(*p));
+        let ray = pointer.map(|pos| {
             let ndc = Vec2::new(
-                (pos.x - rect.min.x) / rect.width() * 2.0 - 1.0,
-                1.0 - (pos.y - rect.min.y) / rect.height() * 2.0,
+                (pos.x - rect.min.x) / rect.width().max(1.0) * 2.0 - 1.0,
+                1.0 - (pos.y - rect.min.y) / rect.height().max(1.0) * 2.0,
             );
-            let (origin, dir) = self.camera_rig.ray(ndc, aspect);
+            self.camera_rig.ray(ndc, aspect)
+        });
+        let hover = ray.and_then(|(origin, dir)| {
             let world = self.project.world.as_ref()?;
             pick(world, world.bounds()?, origin, dir)
         });
+        let sample =
+            hover.and_then(|hit| Some((hit.cell, self.project.world.as_ref()?.get(hit.cell))));
         if let Some(hit) = hover {
             self.last_hover = Some(hit.cell);
         }
-        if response.clicked() && self.tool != Tool::Orbit {
-            if let Some(hit) = hover {
-                self.use_tool(hit);
+        let active = self.active.as_deref().map_or(BlockId::AIR, BlockId::intern);
+        let brush_hit = if let Some(stroke) = &self.stroke {
+            ray.and_then(|(origin, dir)| {
+                if mods.ctrl {
+                    let cell = PlaneLock::from_hit(stroke.first).project(origin, dir)?;
+                    let far = self.camera.distance * 4.0 + 1000.0;
+                    (cell.as_vec3().distance(origin) <= far).then_some(Hit {
+                        cell,
+                        face: stroke.first.face,
+                    })
+                } else {
+                    pick(&stroke.surface, stroke.surface.bounds()?, origin, dir)
+                }
+            })
+        } else {
+            hover
+        };
+        let guide = brush_hit
+            .filter(|_| self.tool.uses_brush() && (!active.is_air() || self.tool == Tool::Remove))
+            .map(|hit| self.guide(hit, mods));
+        if guide != self.brush_guide {
+            self.brush_preview
+                .update(guide.map_or_else(Vec::new, BrushGuide::cells));
+            self.brush_guide = guide;
+        }
+        if let Some(kind) = self.tool.brush_kind() {
+            if pressed && (response.is_pointer_button_down_on() || response.clicked()) {
+                if let (Some(hit), Some(world)) = (brush_hit, &self.project.world) {
+                    if guide.is_some_and(|g| g.from.is_some()) {
+                        let targets = brush_targets(
+                            self.tool,
+                            active,
+                            world,
+                            self.brush_preview.cells.iter().copied(),
+                        );
+                        let edit = world.plan_set(kind, &targets);
+                        self.apply_edit(edit);
+                        self.line_anchor = Some((self.tool, self.tool.brush_center(hit)));
+                    } else {
+                        self.stroke = Some(ActiveStroke {
+                            edit: StrokeSession::new(kind),
+                            surface: world.clone(),
+                            first: hit,
+                            previous: None,
+                            planar: mods.ctrl,
+                        });
+                    }
+                }
             }
+            self.update_stroke(brush_hit.filter(|_| focused && !panning), active, mods.ctrl);
+        } else if response.clicked() {
+            if let Some(hit) = hover {
+                self.use_tool(hit, mods.ctrl);
+            }
+        }
+        if !held || !focused {
+            self.finish_stroke();
         }
 
         let atmosphere = self.current_atmosphere(dt);
@@ -340,9 +444,12 @@ impl CanteraApp {
                 atmosphere,
                 bloom_enabled: self.bloom_enabled,
                 water_time: 0.0,
+                brush_mesh: std::sync::Arc::clone(&self.brush_preview.vertices),
             },
         ));
-        if let Some(hit) = hover {
+        self.brush_preview
+            .paint_outline(ui.painter(), rect, view_proj, pal.hover_outline);
+        if let Some(hit) = hover.filter(|_| !self.tool.uses_brush()) {
             let (center, symmetry) = (self.project.mirror_center, self.tool_options.symmetry);
             for cell in outline_cells(self.tool, hit, center, symmetry) {
                 paint_box_outline(
@@ -386,6 +493,54 @@ impl CanteraApp {
                 }
             }
         }
+        let now = ctx.input(|i| i.time);
+        if let Some(flash) = &self.fill_flash {
+            let t = ((now - flash.start) / 0.32) as f32;
+            if t < 1.0 {
+                for &(cell, distance) in &flash.cells {
+                    let opacity = (1.0 - (t * 1.35 - distance).abs() * 7.0).max(0.0) * (1.0 - t);
+                    if opacity > 0.0 {
+                        if let Some(pos) =
+                            screen_pos(rect, view_proj, cell.as_vec3() + Vec3::splat(0.5))
+                        {
+                            ui.painter().circle_stroke(
+                                pos,
+                                4.0,
+                                (1.5, pal.accent.gamma_multiply(opacity)),
+                            );
+                        }
+                    }
+                }
+                ctx.request_repaint();
+            }
+        }
+        if let Some(pos) = pointer {
+            let caption = if now < self.brush_size_until && self.tool.uses_brush() {
+                Some(brush_label(self.tool_options.brush.radius))
+            } else {
+                guide
+                    .and_then(BrushGuide::length)
+                    .map(|length| match self.locale {
+                        crate::i18n::Locale::En => format!("{length} blocks"),
+                        crate::i18n::Locale::Es => format!("{length} bloques"),
+                    })
+            };
+            if let Some(caption) = caption {
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(caption, egui::FontId::monospace(12.0), pal.text);
+                let size = galley.size() + egui::vec2(12.0, 6.0);
+                let top_left = (pos + egui::vec2(14.0, 16.0))
+                    .min(rect.max - size)
+                    .max(rect.min);
+                ui.painter()
+                    .rect_filled(Rect::from_min_size(top_left, size), 4, pal.card_elevated);
+                ui.painter()
+                    .galley(top_left + egui::vec2(6.0, 3.0), galley, pal.text);
+            }
+        }
+        self.cursor_hud
+            .show(ui, rect, sample, &mut self.thumbs, self.locale, &pal);
         self.tool_rail(&ctx, rect, &pal);
         self.options_pill(&ctx, rect, &pal);
         self.gizmo_widget(&ctx, rect, &pal);
@@ -635,6 +790,7 @@ pub(crate) fn tool_icon(tool: Tool) -> &'static str {
         Tool::Select => icon::SELECTION,
         Tool::Path => icon::PATH,
         Tool::Paste => icon::STAMP,
+        Tool::FloodFill => icon::PAINT_BUCKET,
     }
 }
 

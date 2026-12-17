@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod dialogs;
 pub mod entity_editors;
 pub mod export_hub;
+pub mod hud;
 pub mod left_panel;
 pub mod materials;
 pub mod overlays;

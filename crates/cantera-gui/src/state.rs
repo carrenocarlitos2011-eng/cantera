@@ -315,6 +315,16 @@ impl Project {
         cells
     }
 
+    pub fn record_applied_edit(&mut self, e: WorldEdit) {
+        if self.history.push_applied(e) {
+            self.notices.push(
+                "the oldest edits left the undo history (memory limit); they stay applied".into(),
+            );
+        }
+        self.unsaved = true;
+        self.revision += 1;
+    }
+
     pub fn undo(&mut self) -> Vec<IVec3> {
         let (Some(world), Some(e)) = (self.world.as_mut(), self.history.next_undo()) else {
             return Vec::new();

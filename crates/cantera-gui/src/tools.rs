@@ -1,9 +1,11 @@
 //! Block editing tools: what a click with each tool does to the world, plus
 //! brushes, mirror symmetry and region (selection) operations.
 
+use crate::view::mesher::FACE_DIRS;
 use crate::view::pick::{neighbor, Hit};
-use cantera_world::{BlockId, EditKind, EditedWorld, IBox, Template, WorldEdit};
+use cantera_world::{BlockId, EditKind, EditedWorld, IBox, Template, WorldChange, WorldEdit};
 use glam::{IVec3, Vec3};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Lowest and highest buildable block heights; cells outside are dropped.
 pub const Y_MIN: i32 = -64;
@@ -26,11 +28,13 @@ pub enum Tool {
     Path,
     /// Clicks paste the template on top of the clicked block.
     Paste,
+    /// Replaces the connected region of the hit block.
+    FloodFill,
 }
 
 impl Tool {
-    /// Tools in toolbar order; keys 1-7 pick the editing ones.
-    pub const ALL: [Tool; 8] = [
+    /// Tools in toolbar order; keys 1-8 pick the editing ones.
+    pub const ALL: [Tool; 9] = [
         Tool::Orbit,
         Tool::Place,
         Tool::Remove,
@@ -39,6 +43,7 @@ impl Tool {
         Tool::Select,
         Tool::Path,
         Tool::Paste,
+        Tool::FloodFill,
     ];
 
     pub fn label(self, s: &crate::i18n::Strings) -> &'static str {
@@ -51,12 +56,30 @@ impl Tool {
             Tool::Select => s.tool_select,
             Tool::Path => s.tool_path,
             Tool::Paste => s.tool_paste,
+            Tool::FloodFill => s.tool_flood_fill,
         }
     }
 
     /// Tools whose clicks use the brush and the symmetry.
     pub fn uses_brush(self) -> bool {
         matches!(self, Tool::Place | Tool::Remove | Tool::Paint)
+    }
+
+    pub fn brush_kind(self) -> Option<EditKind> {
+        match self {
+            Tool::Place => Some(EditKind::Place),
+            Tool::Remove => Some(EditKind::Remove),
+            Tool::Paint => Some(EditKind::Paint),
+            _ => None,
+        }
+    }
+
+    pub fn brush_center(self, hit: Hit) -> IVec3 {
+        if self == Tool::Place {
+            neighbor(hit.cell, hit.face)
+        } else {
+            hit.cell
+        }
     }
 }
 
@@ -155,6 +178,198 @@ pub enum ToolAction {
     SetActive(BlockId),
 }
 
+/// Live cell edits with the first layer state and the latest block at each cell.
+pub struct StrokeSession {
+    kind: EditKind,
+    blocks: HashMap<IVec3, BlockId>,
+    originals: Vec<WorldChange>,
+    entities: HashSet<IVec3>,
+}
+
+impl StrokeSession {
+    pub fn new(kind: EditKind) -> Self {
+        Self {
+            kind,
+            blocks: HashMap::new(),
+            originals: Vec::new(),
+            entities: HashSet::new(),
+        }
+    }
+
+    /// Applies one sample now and returns the cells that need remeshing.
+    pub fn apply(&mut self, world: &mut EditedWorld, targets: &[(IVec3, BlockId)]) -> Vec<IVec3> {
+        let edit = world.plan_set(self.kind.clone(), targets);
+        world.apply(&edit);
+        let mut changed = Vec::new();
+        for change in edit.changes {
+            match change {
+                WorldChange::Cell { pos, after, .. } => {
+                    changed.push(pos);
+                    if self.blocks.insert(pos, after).is_none() {
+                        self.originals.push(change);
+                    }
+                }
+                WorldChange::Entity { pos, .. } if self.entities.insert(pos) => {
+                    self.originals.push(change);
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    /// Returns an already-applied edit for `WorldEditStack::push_applied`.
+    pub fn finish(mut self) -> WorldEdit {
+        for change in &mut self.originals {
+            if let WorldChange::Cell { pos, after, .. } = change {
+                *after = self.blocks[pos];
+            }
+        }
+        WorldEdit {
+            kind: self.kind,
+            changes: self.originals,
+        }
+    }
+}
+
+/// Plane through the first hit face, oriented out of the hit cell.
+#[derive(Clone, Copy)]
+pub struct PlaneLock {
+    pub origin: IVec3,
+    pub normal: IVec3,
+}
+
+impl PlaneLock {
+    pub fn from_hit(hit: Hit) -> Self {
+        Self {
+            origin: hit.cell,
+            normal: FACE_DIRS[hit.face as usize],
+        }
+    }
+
+    /// Returns the cell on the inside of the face plane intersected by the ray.
+    pub fn project(self, origin: Vec3, dir: Vec3) -> Option<IVec3> {
+        let normal = self.normal.as_vec3();
+        let denominator = dir.dot(normal);
+        if denominator.abs() < 1e-6 {
+            return None;
+        }
+        let face_origin = (self.origin + self.normal.max(IVec3::ZERO)).as_vec3();
+        let t = (face_origin - origin).dot(normal) / denominator;
+        let projected = origin + dir * t;
+        if t < 0.0 || !projected.is_finite() {
+            return None;
+        }
+        let axis = self.normal.abs().dot(IVec3::new(0, 1, 2)) as usize;
+        let mut cell = projected.floor().as_ivec3();
+        cell[axis] = self.origin[axis];
+        Some(cell)
+    }
+}
+
+/// Inclusive 26-connected line using integer Bresenham error accumulators.
+pub fn bresenham_3d(a: IVec3, b: IVec3) -> impl Iterator<Item = IVec3> {
+    let mut cell = a.as_i64vec3();
+    let delta = b.as_i64vec3() - cell;
+    let step = delta.signum();
+    let delta = delta.abs();
+    let major = delta.max_element();
+    let mut error = glam::I64Vec3::splat(major / 2);
+    (0..=major).map(move |_| {
+        let point = cell.as_ivec3();
+        error += delta;
+        for axis in 0..3 {
+            if error[axis] >= major {
+                cell[axis] += step[axis];
+                error[axis] -= major;
+            }
+        }
+        point
+    })
+}
+
+pub const MAX_FILL_CELLS: usize = 65_536;
+
+/// Face-connected cells of the same block, optionally confined to the layer
+/// through `start` parallel to the given hit face.
+pub fn flood_fill_cells(
+    world: &EditedWorld,
+    start: IVec3,
+    face_plane: Option<u8>,
+    max_cells: usize,
+) -> Vec<IVec3> {
+    let block = world.get(start);
+    if block.is_air() || !in_height(start) || max_cells == 0 {
+        return Vec::new();
+    }
+    let normal = face_plane.map_or(IVec3::ZERO, |face| FACE_DIRS[face as usize]);
+    let mut seen = HashSet::from([start]);
+    let mut queue = VecDeque::from([start]);
+    let mut cells = Vec::new();
+    while let Some(cell) = queue.pop_front() {
+        cells.push(cell);
+        if cells.len() == max_cells {
+            break;
+        }
+        for offset in FACE_DIRS.into_iter().filter(|d| d.dot(normal) == 0) {
+            let next = cell.saturating_add(offset);
+            if in_height(next) && seen.insert(next) && world.get(next) == block {
+                queue.push_back(next);
+            }
+        }
+    }
+    cells
+}
+
+/// Brush footprint shared by the stroke and the ghost. Each mirrored cell
+/// enters the set once even where adjacent samples overlap.
+pub fn brush_footprint(
+    centers: impl IntoIterator<Item = IVec3>,
+    opts: ToolOptions,
+    center: Vec3,
+) -> Vec<IVec3> {
+    let mut seen = HashSet::new();
+    let mut cells = Vec::new();
+    let offsets = brush_cells(IVec3::ZERO, opts.brush);
+    for at in centers {
+        for &offset in &offsets {
+            let cell = at.saturating_add(offset);
+            if seen.insert(cell) {
+                cells.push(cell);
+            }
+        }
+    }
+    let mut cells = mirror_cells(&cells, center, opts.symmetry);
+    cells.retain(|&p| in_height(p));
+    cells
+}
+
+pub fn brush_targets(
+    tool: Tool,
+    active: BlockId,
+    world: &EditedWorld,
+    cells: impl IntoIterator<Item = IVec3>,
+) -> Vec<(IVec3, BlockId)> {
+    let block = if tool == Tool::Remove {
+        BlockId::AIR
+    } else {
+        active
+    };
+    if tool != Tool::Remove && block.is_air() {
+        return Vec::new();
+    }
+    cells
+        .into_iter()
+        .filter(|&pos| {
+            let old = world.get(pos);
+            old != block
+                && (tool != Tool::Place || old.is_air())
+                && (tool != Tool::Paint || !old.is_air())
+        })
+        .map(|pos| (pos, block))
+        .collect()
+}
+
 /// What clicking `hit` with `tool` does; `active` is the block to place or
 /// paint with and `center` the point symmetry mirrors across.
 pub fn apply_tool(
@@ -165,32 +380,16 @@ pub fn apply_tool(
     opts: &ToolOptions,
     center: Vec3,
 ) -> ToolAction {
-    let (kind, at) = match tool {
-        Tool::Orbit | Tool::Select | Tool::Path | Tool::Paste => return ToolAction::Nothing,
-        Tool::Eyedropper => return ToolAction::SetActive(world.get(hit.cell)),
-        Tool::Place if active.is_air() => return ToolAction::Nothing,
-        Tool::Paint if active.is_air() => return ToolAction::Nothing,
-        Tool::Place => (EditKind::Place, neighbor(hit.cell, hit.face)),
-        Tool::Paint => (EditKind::Paint, hit.cell),
-        Tool::Remove => (EditKind::Remove, hit.cell),
-    };
-    let block = if tool == Tool::Remove {
-        BlockId::AIR
+    let e = if let Some(kind) = tool.brush_kind() {
+        let cells = brush_footprint([tool.brush_center(hit)], *opts, center);
+        world.plan_set(kind, &brush_targets(tool, active, world, cells))
+    } else if tool == Tool::Eyedropper {
+        return ToolAction::SetActive(world.get(hit.cell));
+    } else if tool == Tool::FloodFill && !active.is_air() && active != world.get(hit.cell) {
+        flood_fill_edit(world, hit, active, false)
     } else {
-        active
+        return ToolAction::Nothing;
     };
-    let cells = mirror_cells(&brush_cells(at, opts.brush), center, opts.symmetry);
-    let targets: Vec<(IVec3, BlockId)> = cells
-        .into_iter()
-        .filter(|&p| in_height(p))
-        .filter(|&p| match tool {
-            Tool::Place => world.get(p).is_air(),
-            Tool::Paint => !world.get(p).is_air(),
-            _ => true,
-        })
-        .map(|p| (p, block))
-        .collect();
-    let e = world.plan_set(kind, &targets);
     if e.changes.is_empty() {
         ToolAction::Nothing
     } else {
@@ -198,12 +397,18 @@ pub fn apply_tool(
     }
 }
 
+pub fn flood_fill_edit(world: &EditedWorld, hit: Hit, active: BlockId, planar: bool) -> WorldEdit {
+    let cells = flood_fill_cells(world, hit.cell, planar.then_some(hit.face), MAX_FILL_CELLS);
+    let targets: Vec<_> = cells.into_iter().map(|p| (p, active)).collect();
+    world.plan_set(EditKind::Paint, &targets)
+}
+
 /// The cells to outline under the cursor: where Place would put the new
 /// block, the hit cell for the other tools, each with its mirror images.
 pub fn outline_cells(tool: Tool, hit: Hit, center: Vec3, symmetry: Symmetry) -> Vec<IVec3> {
     let at = match tool {
         Tool::Orbit => return Vec::new(),
-        Tool::Select | Tool::Eyedropper | Tool::Path => return vec![hit.cell],
+        Tool::Select | Tool::Eyedropper | Tool::Path | Tool::FloodFill => return vec![hit.cell],
         Tool::Paste => return vec![neighbor(hit.cell, hit.face)],
         Tool::Place => neighbor(hit.cell, hit.face),
         Tool::Paint | Tool::Remove => hit.cell,
@@ -923,5 +1128,90 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn stroke_session_consolidates_multi_drag_into_single_undo() {
+        let mut w = world();
+        let dirt = id("minecraft:dirt");
+        let mut stroke = StrokeSession::new(EditKind::Place);
+        let mut history = cantera_world::WorldEditStack::new(1 << 20);
+        let cells: Vec<_> = (0..12).map(|x| IVec3::new(x, 1, 0)).collect();
+        for &cell in &cells {
+            stroke.apply(&mut w, &[(cell, dirt)]);
+            assert_eq!(w.get(cell), dirt);
+        }
+        stroke.apply(&mut w, &[(cells[0], id("minecraft:stone"))]);
+        assert!(history.next_undo().is_none());
+        let edit = stroke.finish();
+        assert_eq!(cells_of_edit(&edit).len(), 12);
+        history.push_applied(edit);
+        assert!(history.undo(&mut w));
+        assert!(cells.iter().all(|&p| w.get(p).is_air()));
+        assert!(!history.undo(&mut w));
+        assert!(history.redo(&mut w));
+        assert_eq!(w.get(cells[0]), id("minecraft:stone"));
+        assert!(cells[1..].iter().all(|&p| w.get(p) == dirt));
+    }
+
+    #[test]
+    fn plane_lock_projects_ray_onto_initial_face_plane() {
+        let plane = PlaneLock::from_hit(TOP);
+        let ray = Vec3::new(-0.1, 4.0, 2.5);
+        assert_eq!(plane.project(ray, Vec3::NEG_Y), Some(IVec3::new(-1, 0, 2)));
+        assert_eq!(plane.project(ray, Vec3::X), None);
+        assert_eq!(plane.project(ray, Vec3::Y), None);
+        let side = PlaneLock::from_hit(Hit {
+            cell: IVec3::ZERO,
+            face: 1,
+        });
+        assert_eq!(
+            side.project(Vec3::new(-2.0, 3.5, -1.2), Vec3::X),
+            Some(IVec3::new(0, 3, -2))
+        );
+    }
+
+    #[test]
+    fn bresenham_3d_is_6_or_26_connected_without_gaps_and_endpoints_match() {
+        let a = IVec3::new(-2, 1, 3);
+        for b in [
+            a,
+            IVec3::new(5, -2, 1),
+            IVec3::new(0, 11, -4),
+            IVec3::new(-4, 4, -12),
+        ] {
+            let line: Vec<_> = bresenham_3d(a, b).collect();
+            assert_eq!(line.first(), Some(&a));
+            assert_eq!(line.last(), Some(&b));
+            assert_eq!(line.len(), (a - b).abs().max_element() as usize + 1);
+            assert!(line
+                .windows(2)
+                .all(|p| (p[1] - p[0]).abs().max_element() == 1));
+        }
+    }
+
+    #[test]
+    fn flood_fill_respects_max_cells_plane_filter_and_ignores_air() {
+        let mut w = world();
+        let above = TOP.cell + IVec3::Y;
+        let other = TOP.cell + IVec3::X;
+        let edit = w.plan_set(
+            EditKind::Paint,
+            &[
+                (above, id("minecraft:stone")),
+                (other, id("minecraft:dirt")),
+            ],
+        );
+        w.apply(&edit);
+        assert_eq!(flood_fill_cells(&w, TOP.cell, None, 2).len(), 2);
+        assert!(flood_fill_cells(&w, TOP.cell, None, 0).is_empty());
+        let flat = flood_fill_cells(&w, TOP.cell, Some(TOP.face), 100);
+        assert_eq!(flat.len(), 8);
+        assert!(flat.iter().all(|p| p.y == TOP.cell.y));
+        let volume = flood_fill_cells(&w, TOP.cell, None, 100);
+        assert_eq!(volume.len(), 9);
+        assert!(volume.contains(&above));
+        assert!(!volume.contains(&other));
+        assert!(flood_fill_cells(&w, IVec3::new(0, 1, 0), None, 100).is_empty());
     }
 }

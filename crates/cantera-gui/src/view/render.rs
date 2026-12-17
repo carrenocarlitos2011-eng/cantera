@@ -4,13 +4,14 @@
 
 use super::atlas::Atlas;
 use super::camera::aabb_visible;
-use super::mesher::{face_axes, quad_indices, BoxQuad, Quad, AO_CURVE, SIDE};
+use super::mesher::{face_axes, quad_indices, BoxQuad, Quad, AO_CURVE, FACE_DIRS, SIDE};
 use bytemuck::{Pod, Zeroable};
 use cantera_core::model::BakedQuad;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use glam::{IVec3, Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Preview face limit; chunks past it are not uploaded (export unaffected).
 pub const MAX_FACES: u64 = 12_000_000;
@@ -537,6 +538,81 @@ pub struct OverlayVertex {
     pub normal: [f32; 3],
 }
 
+/// Boundary mesh of a voxel footprint. Each shared face is omitted; edge
+/// masks keep creases and drop the seams between coplanar faces.
+#[derive(Default)]
+pub struct BrushPreview {
+    pub cells: Vec<IVec3>,
+    pub vertices: Arc<[OverlayVertex]>,
+    pub edges: Vec<[IVec3; 2]>,
+}
+
+impl BrushPreview {
+    pub fn update(&mut self, cells: Vec<IVec3>) {
+        if cells == self.cells {
+            return;
+        }
+        let occupied: HashSet<_> = cells.iter().copied().collect();
+        let mut vertices = Vec::new();
+        let mut edges: HashMap<[IVec3; 2], u8> = HashMap::new();
+        for &cell in &cells {
+            for (face, normal) in FACE_DIRS.into_iter().enumerate() {
+                if occupied.contains(&cell.saturating_add(normal)) {
+                    continue;
+                }
+                let corners = CORNERS[face].map(|c| cell + Vec3::from(c).as_ivec3());
+                for i in [0, 1, 2, 0, 2, 3] {
+                    vertices.push(OverlayVertex {
+                        pos: corners[i].as_vec3().into(),
+                        normal: normal.as_vec3().into(),
+                    });
+                }
+                for i in 0..4 {
+                    let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                    let edge = [a.min(b), a.max(b)];
+                    *edges.entry(edge).or_default() ^= 1 << face;
+                }
+            }
+        }
+        self.cells = cells;
+        self.vertices = vertices.into();
+        self.edges = edges
+            .into_iter()
+            .filter_map(|(edge, mask)| (mask != 0).then_some(edge))
+            .collect();
+    }
+
+    pub fn paint_outline(
+        &self,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        view: Mat4,
+        color: egui::Color32,
+    ) {
+        let stroke = egui::Stroke::new(1.2, color);
+        for &[a, b] in &self.edges {
+            let (Some(a), Some(b)) = (
+                screen_pos(rect, view, a.as_vec3()),
+                screen_pos(rect, view, b.as_vec3()),
+            ) else {
+                continue;
+            };
+            painter.line_segment([a, b], stroke);
+        }
+    }
+}
+
+pub fn screen_pos(rect: egui::Rect, view: Mat4, point: Vec3) -> Option<egui::Pos2> {
+    let clip = view * point.extend(1.0);
+    (clip.w > 0.0).then(|| {
+        let ndc = clip.truncate() / clip.w;
+        egui::pos2(
+            rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
+            rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
+        )
+    })
+}
+
 /// Flat-shaded vertices for `triangles`, keeping every n-th one when there
 /// are more than `max`.
 pub fn overlay_vertices(triangles: &[[Vec3; 3]], max: usize) -> Vec<OverlayVertex> {
@@ -567,13 +643,19 @@ struct Uniforms {
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
+    @location(1) @interpolate(flat) brush: u32,
 };
 
 @vertex
-fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> VOut {
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
+      @builtin(instance_index) instance: u32) -> VOut {
     var out: VOut;
     out.pos = u.view_proj * vec4<f32>(pos, 1.0);
+    if instance == 1u {
+        out.pos.z -= 0.00002 * out.pos.w;
+    }
     out.normal = normal;
+    out.brush = instance;
     return out;
 }
 
@@ -582,11 +664,14 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+fn fs(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if in.brush == 1u && !front {
+        discard;
+    }
     let light = normalize(vec3<f32>(0.4, 0.9, 0.3));
     let shade = 0.45 + 0.55 * abs(dot(normalize(in.normal), light));
-    let c = vec3<f32>(0.25, 0.6, 1.0) * shade;
-    return vec4<f32>(OUTPUT, 0.4);
+    let c = select(vec3<f32>(0.25, 0.6, 1.0), vec3<f32>(1.0, 0.65, 0.28), in.brush == 1u) * shade;
+    return vec4<f32>(OUTPUT, select(0.4, 0.38, in.brush == 1u));
 }
 "#;
 
@@ -860,6 +945,8 @@ pub struct SceneResources {
     translucent_dirty: HashSet<IVec3>,
     overlay_pipeline: wgpu::RenderPipeline,
     overlay: Option<(wgpu::Buffer, u32)>,
+    brush_mesh: Arc<[OverlayVertex]>,
+    brush_buffer: Option<wgpu::Buffer>,
     uniforms: wgpu::Buffer,
     uniform_group: wgpu::BindGroup,
     atlas_layout: wgpu::BindGroupLayout,
@@ -1232,6 +1319,8 @@ impl SceneResources {
             translucent_dirty: HashSet::new(),
             overlay_pipeline,
             overlay: None,
+            brush_mesh: Arc::default(),
+            brush_buffer: None,
             uniforms,
             uniform_group,
             atlas_layout,
@@ -1546,6 +1635,8 @@ pub struct SceneCallback {
     pub bloom_enabled: bool,
     /// Time in seconds for water normal ripple (0.0 when static).
     pub water_time: f32,
+    /// Volumetric brush ghost mesh.
+    pub brush_mesh: Arc<[OverlayVertex]>,
 }
 
 impl SceneCallback {
@@ -1557,6 +1648,16 @@ impl SceneCallback {
         encoder: &mut wgpu::CommandEncoder,
         scene: &mut SceneResources,
     ) {
+        if !Arc::ptr_eq(&self.brush_mesh, &scene.brush_mesh) {
+            scene.brush_buffer = (!self.brush_mesh.is_empty()).then(|| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("cantera brush ghost"),
+                    contents: bytemuck::cast_slice(&self.brush_mesh),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            });
+            scene.brush_mesh = Arc::clone(&self.brush_mesh);
+        }
         let changed = scene.sort_state.update(self.eye);
         if changed || !scene.translucent_dirty.is_empty() {
             scene.translucent_order = scene
@@ -1734,6 +1835,12 @@ impl SceneCallback {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.draw(0..*count, 0..1);
         }
+        if let Some(vertices) = &scene.brush_buffer {
+            pass.set_pipeline(&scene.overlay_pipeline);
+            pass.set_bind_group(0, &scene.uniform_group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.draw(0..scene.brush_mesh.len() as u32, 1..2);
+        }
         if self.bloom_enabled && self.atmosphere.bloom_intensity > 0.001 {
             if let Some(targets) = &scene.bloom_targets {
                 pass.set_pipeline(&scene.bloom_composite_pipeline);
@@ -1775,6 +1882,15 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brush_preview_omits_internal_faces_and_coplanar_seams() {
+        let mut preview = BrushPreview::default();
+        preview.update(vec![IVec3::ZERO, IVec3::X]);
+        assert_eq!(preview.vertices.len(), 10 * 6);
+        assert_eq!(preview.edges.len(), 16);
+        assert!(!preview.edges.iter().any(|[a, b]| a.x == 1 && b.x == 1));
+    }
 
     #[test]
     fn translucent_sections_sorted_far_to_near() {
@@ -2186,6 +2302,7 @@ mod tests {
                 atmosphere: preset.params(),
                 bloom_enabled: true,
                 water_time: 0.0,
+                brush_mesh: Arc::default(),
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             cb.prepare_with_size(&device, &queue, [w, h], &mut encoder, scene);
