@@ -183,3 +183,17 @@ donde aparece y las tarjetas flotantes.
 Con `CANTERA_FPS=1` se desactiva el vsync y se imprime el tiempo de frame.
 Medido en release con DamagedHelmet a tamaño 64 en una GPU integrada: 3.6 ms
 con la UI nueva contra 4.06 ms antes del rediseño.
+
+## Novedades de la UI (Fases 0–4, v1.1.0)
+
+- **Sistema visual y micro-animaciones (`ui_kit.rs`):** tokens tipográficos (`text_secondary`, `text_mono`, `text_heading`), `animate_tab_x`, `animate_fraction`, `animate_hover_lift` y `job_pulse` para indicadores activos sin repintados continuos en reposo.
+- **Paneles y herramientas nuevas:**
+  - `ui/top_bar.rs`: tira desplegable de historial (`UndoStrip`), botón de paleta de comandos (`Ctrl+K`) y pulso de actividad.
+  - `ui/materials.rs`: buscador de materiales, agrupación por familia, barra porcentual animada, formato en bloques/stacks/shulkers y **X-ray solo bloque** en GPU (`xray_solo_block`).
+  - `ui/photo_studio.rs`: estudio de captura con vista previa en vivo (320 px), presets de relación de aspecto, transparencia alfa en GPU/CPU y copia directa al portapapeles (`arboard`).
+  - `ui/terrain_map.rs` y `ui/blueprint.rs`: mapa topográfico 160×160 y visor 2D de planos/capas con guía de constructor y corte Y en vivo.
+- **Overlays 3D CAD y edición directa (`view/render.rs`, `ui/overlays.rs`):**
+  - Contornos 3D con test de profundidad, corner brackets, aristas ocultas discontinuas, rejilla infinita por chunks, reglas 3D y cortina/opacidad Before/After.
+  - Pincel volumétrico con trazos en un solo undo, línea/flood-fill 3D, HUD de cursor, fantasmas 3D en vivo (Paste/Shapes/Road), nodos de curva arrastrables, handles 3D de selección, orientación rápida (`R`) y popovers de entidad (`Alt+Click`).
+- **Productividad e IA en vivo:**
+  - Paleta de comandos (`Ctrl+K`, `goto x y z`), menú radial (`Q`), cola de notificaciones (`ToastQueue`), enlace de hover en vivo, pulso radial en celdas modificadas por IA (`live_flash`) y Drag & Drop inteligente (izquierda abrir proyecto / derecha cargar plantilla).

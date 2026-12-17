@@ -92,3 +92,15 @@ Detalle y procedimientos en
   `convert` no sobrescribe sin `--force`, y los `.schem` pueden diferir en
   bytes solo por el orden de la paleta: para comparar, decodifica los bloques.
 - **Tabla Bedrock:** 70,8 % de cobertura (`69cf387`).
+
+## Cierre de mejoras de UI (2026-12-17)
+
+Plan `docs/superpowers/plans/2026-12-17-mejoras-ui.md` (Fases 0–4, T0.1–T4.5) completado sobre `main`:
+
+- **Pruebas Rust (debug y release):** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --offline -j 2 -- -D warnings` y `cargo test --workspace --offline -j 2` sin fallos.
+- **Pruebas con JAR (`CANTERA_TEST_JAR=local/26.2.jar`, `--include-ignored`):** 357/357 unit tests en `cantera-core`, `cantera-world` (`big_world` 2,32 s, 81,6 MB), `cantera-render` y `cantera-gui` (335/335 unit + 4/4 `worker`) pasando en `--release`.
+- **Extensión Python/MCP:** `maturin develop --release` y `pytest crates/cantera-py/tests` -> **362 passed**.
+- **Recarga en vivo (`measure_reload_latency`, `--release`):**
+  - `pueblo.py`: mediana total 43,7 ms (script 20,6 ms, sobrecarga 23,2 ms).
+  - `ciudad.py`: mediana total 103,8 ms (script 92,5 ms, sobrecarga 10,1 ms).
+  - `terreno.py`: mediana total 574,7 ms (script 478,1 ms, sobrecarga 96,9 ms frente a referencia 98 ms).
