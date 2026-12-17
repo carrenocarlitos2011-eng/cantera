@@ -16,7 +16,6 @@ use cantera_core::{
 use cantera_world::{
     CheckOptions, CheckReport, EditedWorld, IBox, Template, UVec3, World, WorldOptions,
 };
-use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -174,7 +173,7 @@ pub struct Converted {
     /// Load + sample + grid warnings, without duplicates, in order.
     pub warnings: Vec<Warning>,
     /// The model's triangles in grid coordinates; `None` for a schematic.
-    pub original: Option<Arc<Vec<[Vec3; 3]>>>,
+    pub original: Option<Arc<cantera_core::mesh::Mesh>>,
 }
 
 pub enum Output {
@@ -316,7 +315,7 @@ fn run(state: &mut LaneState, job: Job, report: &JobReport) -> Result<Output, Ca
                 mc: resolved.mc,
                 table: Arc::new(resolved.table),
                 warnings,
-                original: Some(sampled.triangles.clone()),
+                original: Some(sampled.mesh.clone()),
             })))
         }
         Job::OpenSchematic {
@@ -840,8 +839,11 @@ mod tests {
                 assert_eq!(c.mc.name, cantera_core::version::latest().name);
                 assert!(c.table.get("minecraft:red_wool").is_some());
                 assert_eq!(c.palette_ids.len(), 16);
-                let tris = c.original.as_ref().expect("a model keeps its triangles");
-                assert_eq!(tris.len(), 12, "the cube of the fixture");
+                let mesh = c
+                    .original
+                    .as_ref()
+                    .expect("a model keeps its original mesh");
+                assert_eq!(mesh.triangles.len(), 12, "the cube of the fixture");
                 assert!(c.palette_ids.contains(&"minecraft:red_wool".to_string()));
             }
             _ => panic!("expected a conversion"),

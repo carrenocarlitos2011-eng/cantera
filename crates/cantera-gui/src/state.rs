@@ -62,7 +62,7 @@ pub struct Project {
     counts_revision: Option<u64>,
     geometry: Option<Geometry>,
     /// The model's triangles in grid coordinates, for the overlay.
-    pub original: Option<Arc<Vec<[Vec3; 3]>>>,
+    pub original: Option<Arc<cantera_core::mesh::Mesh>>,
     /// Edits of a loaded project, put back when its model arrives.
     pending_edits: Option<Vec<(IVec3, String)>>,
     pending_entities: Vec<EntityEdit>,

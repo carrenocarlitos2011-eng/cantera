@@ -157,6 +157,8 @@ pub struct Sampled {
     /// The model's triangles in grid coordinates (`0..dims` on each axis),
     /// to draw it over the blocks.
     pub triangles: Arc<Vec<[Vec3; 3]>>,
+    /// Original model in the same coordinates, including its materials.
+    pub mesh: Arc<Mesh>,
     /// Warnings found while sampling; kept so a cache hit can show them again.
     pub warnings: Vec<Warning>,
 }
@@ -285,6 +287,7 @@ impl Pipeline {
             glass,
             faces: face_map,
             triangles: Arc::new(triangles),
+            mesh: Arc::new(mesh),
             warnings,
         });
         self.cache = Some((p.clone(), faces, sampled.clone()));

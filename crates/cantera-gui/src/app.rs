@@ -197,7 +197,11 @@ pub struct CanteraApp {
     pub(crate) bloom_enabled: bool,
     pub(crate) selected: Option<String>,
     /// Draw the original model over the blocks.
-    pub(crate) show_original: bool,
+    pub(crate) comparison_mode: ComparisonMode,
+    pub(crate) original_opacity: f32,
+    pub(crate) split_x: f32,
+    pub(crate) show_dimensions: bool,
+    pub(crate) viewport_bounds: Option<(u64, Option<IBox>)>,
     pub(crate) tool: Tool,
     pub(crate) tool_options: ToolOptions,
     pub(crate) selection: Option<Selection>,
@@ -299,6 +303,13 @@ pub struct CanteraApp {
     /// Pending `(reload_at, script_ms)` for `CANTERA_GUI_TIMING=1` logging on
     /// the frame right after GPU upload completes.
     pub(crate) pending_timing: Option<(SystemTime, f64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComparisonMode {
+    Off,
+    Opacity,
+    Split,
 }
 
 pub(crate) struct ActiveStroke {
@@ -474,7 +485,11 @@ impl CanteraApp {
             atmosphere_t: 1.0,
             bloom_enabled: true,
             selected: None,
-            show_original: false,
+            comparison_mode: ComparisonMode::Off,
+            original_opacity: 40.0,
+            split_x: 0.5,
+            show_dimensions: false,
+            viewport_bounds: None,
             tool: Tool::Orbit,
             tool_options: ToolOptions::default(),
             selection: None,
@@ -1455,9 +1470,27 @@ impl CanteraApp {
         };
         let mut renderer = rs.renderer.write();
         if let Some(scene) = renderer.callback_resources.get_mut::<SceneResources>() {
-            let triangles = self.project.original.as_deref().map(Vec::as_slice);
-            scene.set_overlay(&rs.device, triangles);
+            scene.set_overlay(&rs.device, &rs.queue, self.project.original.as_deref());
         }
+    }
+
+    pub(crate) fn has_original(&self) -> bool {
+        self.project
+            .original
+            .as_ref()
+            .is_some_and(|mesh| !mesh.triangles.is_empty())
+    }
+
+    pub(crate) fn viewport_bounds(&mut self) -> Option<IBox> {
+        let revision = self.project.revision;
+        if let Some((cached, bounds)) = self.viewport_bounds {
+            if cached == revision {
+                return bounds;
+            }
+        }
+        let bounds = self.project.world.as_ref().and_then(EditedWorld::bounds);
+        self.viewport_bounds = Some((revision, bounds));
+        bounds
     }
 
     /// Meshes the whole grid on a thread; the result replaces every chunk.

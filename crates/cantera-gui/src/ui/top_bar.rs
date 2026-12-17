@@ -137,11 +137,22 @@ impl CanteraApp {
                 if ui.button(ic(icon::CORNERS_OUT, s.frame_model)).clicked() {
                     self.frame();
                 }
-                ui.add_enabled(
-                    self.project.original.is_some(),
-                    egui::Checkbox::new(&mut self.show_original, ic(icon::EYE, s.show_original)),
-                )
-                .on_disabled_hover_text(s.no_original_hint);
+                let mut show_orig = self.comparison_mode != crate::app::ComparisonMode::Off;
+                if ui
+                    .add_enabled(
+                        self.has_original(),
+                        egui::Checkbox::new(&mut show_orig, ic(icon::EYE, s.show_original)),
+                    )
+                    .on_disabled_hover_text(s.no_original_hint)
+                    .changed()
+                {
+                    self.comparison_mode = if show_orig {
+                        crate::app::ComparisonMode::Opacity
+                    } else {
+                        crate::app::ComparisonMode::Off
+                    };
+                }
+                ui.checkbox(&mut self.show_dimensions, s.show_dimensions);
                 ui.checkbox(&mut self.ao_enabled, s.smooth_ao);
             });
             ui.menu_button(s.menu_tools, |ui| {

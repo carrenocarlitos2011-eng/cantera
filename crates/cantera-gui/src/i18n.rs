@@ -463,6 +463,15 @@ pub struct Strings {
     pub gizmo_ortho: &'static str,
     pub gizmo_iso: &'static str,
     pub tool_flood_fill: &'static str,
+    pub compare: &'static str,
+    pub compare_original: &'static str,
+    pub compare_off: &'static str,
+    pub original_opacity: &'static str,
+    pub split_curtain: &'static str,
+    pub show_dimensions: &'static str,
+    pub dimension_width: &'static str,
+    pub dimension_height: &'static str,
+    pub dimension_length: &'static str,
 }
 
 pub static EN: Strings = Strings {
@@ -879,6 +888,15 @@ pub static EN: Strings = Strings {
     gizmo_ortho: "Ortho",
     gizmo_iso: "Iso",
     tool_flood_fill: "Flood Fill",
+    compare: "Compare",
+    compare_original: "Original 3D model vs. blocks",
+    compare_off: "Blocks only",
+    original_opacity: "Original opacity",
+    split_curtain: "Split curtain",
+    show_dimensions: "Show dimensions",
+    dimension_width: "W",
+    dimension_height: "H",
+    dimension_length: "L",
 };
 
 pub static ES: Strings = Strings {
@@ -1295,6 +1313,15 @@ pub static ES: Strings = Strings {
     gizmo_ortho: "Orto",
     gizmo_iso: "Iso",
     tool_flood_fill: "Relleno 3D",
+    compare: "Comparar",
+    compare_original: "Modelo 3D original frente a bloques",
+    compare_off: "Solo bloques",
+    original_opacity: "Opacidad del original",
+    split_curtain: "Cortina dividida",
+    show_dimensions: "Mostrar cotas",
+    dimension_width: "An",
+    dimension_height: "Al",
+    dimension_length: "L",
 };
 
 #[cfg(test)]

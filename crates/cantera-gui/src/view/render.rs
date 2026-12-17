@@ -6,11 +6,14 @@ use super::atlas::Atlas;
 use super::camera::aabb_visible;
 use super::mesher::{face_axes, quad_indices, BoxQuad, Quad, AO_CURVE, FACE_DIRS, SIDE};
 use bytemuck::{Pod, Zeroable};
+use cantera_core::mesh::{Mesh, Texture};
 use cantera_core::model::BakedQuad;
+use cantera_world::IBox;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu, wgpu::util::DeviceExt};
 use glam::{IVec3, Mat4, Vec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Preview face limit; chunks past it are not uploaded (export unaffected).
@@ -431,6 +434,157 @@ struct Uniforms {
     max_mip: f32,
     ao_enabled: u32,
     bloom_enabled: u32,
+    overlay_opacity: f32,
+    ground_y: f32,
+    pad_cad0: f32,
+    pad_cad1: f32,
+    grid_eye_radius: [f32; 4],
+    grid_color: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Comparison {
+    #[default]
+    Off,
+    Opacity(f32),
+    Split(f32),
+}
+
+fn scissor_rect(info: egui::PaintCallbackInfo) -> [u32; 4] {
+    let pixels = info.clip_rect_in_pixels();
+    [
+        pixels.left_px,
+        pixels.top_px,
+        pixels.width_px,
+        pixels.height_px,
+    ]
+    .map(|value| value as u32)
+}
+
+fn split_scissor_rects(info: egui::PaintCallbackInfo, split_x: f32) -> [Option<[u32; 4]>; 2] {
+    let [x, y, width, height] = scissor_rect(egui::PaintCallbackInfo {
+        clip_rect: info.viewport.intersect(info.clip_rect),
+        ..info
+    });
+    let right = x + width;
+    let divider = (egui::lerp(info.viewport.x_range(), split_x.clamp(0.0, 1.0))
+        * info.pixels_per_point)
+        .round()
+        .clamp(x as f32, right as f32) as u32;
+    [
+        (divider > x && height > 0).then_some([x, y, divider - x, height]),
+        (divider < right && height > 0).then_some([divider, y, right - divider, height]),
+    ]
+}
+
+fn box_corners(min: Vec3, max: Vec3) -> [Vec3; 8] {
+    std::array::from_fn(|corner| {
+        Vec3::from_array(std::array::from_fn(|axis| {
+            if corner & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        }))
+    })
+}
+
+fn corner_brackets(min: Vec3, max: Vec3) -> [[Vec3; 2]; 24] {
+    let length = (0.25 * (max - min).min_element()).min(0.35);
+    let corners = box_corners(min, max);
+    std::array::from_fn(|index| {
+        let (corner, axis) = (index / 3, index % 3);
+        let start = corners[corner];
+        let mut end = start;
+        end[axis] += if corner & (1 << axis) == 0 {
+            length
+        } else {
+            -length
+        };
+        [start, end]
+    })
+}
+
+pub struct CadBox {
+    pub bounds: IBox,
+    pub color: egui::Color32,
+    pub selection: bool,
+}
+
+pub fn dimension_rulers(bounds: IBox) -> [[Vec3; 2]; 3] {
+    let min = bounds.min.as_vec3();
+    let max = bounds.max.as_vec3() + Vec3::ONE;
+    let gap = ((max - min).max_element() * 0.04).clamp(0.35, 4.0);
+    std::array::from_fn(|axis| {
+        let mut start = min - Vec3::splat(gap);
+        start[axis] = min[axis];
+        let mut end = start;
+        end[axis] = max[axis];
+        [start, end]
+    })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CadVertex {
+    pos: [f32; 3],
+    color: [f32; 4],
+}
+
+fn rgb(color: egui::Color32) -> [f32; 3] {
+    [color.r(), color.g(), color.b()].map(|channel| f32::from(channel) / 255.0)
+}
+
+fn cad_vertices(
+    points: impl IntoIterator<Item = Vec3>,
+    color: [f32; 4],
+) -> impl Iterator<Item = CadVertex> {
+    points.into_iter().map(move |pos| CadVertex {
+        pos: pos.into(),
+        color,
+    })
+}
+
+fn cad_geometry(
+    boxes: &[CadBox],
+    rulers: Option<IBox>,
+    ruler_color: egui::Color32,
+) -> (Vec<CadVertex>, Vec<CadVertex>, Vec<CadVertex>) {
+    let (mut faces, mut edges, mut brackets) = (Vec::new(), Vec::new(), Vec::new());
+    for mark in boxes {
+        let min = mark.bounds.min.as_vec3();
+        let max = mark.bounds.max.as_vec3() + Vec3::ONE;
+        let [r, g, b] = rgb(mark.color);
+        let corners = box_corners(min, max);
+        for (index, &start) in corners.iter().enumerate() {
+            for bit in [1, 2, 4] {
+                if index & bit == 0 {
+                    edges.extend(cad_vertices([start, corners[index | bit]], [r, g, b, 1.0]));
+                }
+            }
+        }
+        if mark.selection {
+            for quad in CORNERS {
+                faces.extend(cad_vertices(
+                    [0, 1, 2, 0, 2, 3].map(|i| min + Vec3::from(quad[i]) * (max - min)),
+                    [r, g, b, 0.08],
+                ));
+            }
+            let bright = [r, g, b].map(|channel| channel + (1.0 - channel) * 0.65);
+            brackets.extend(cad_vertices(
+                corner_brackets(min, max).into_iter().flatten(),
+                [bright[0], bright[1], bright[2], 1.0],
+            ));
+        }
+    }
+    if let Some(bounds) = rulers {
+        let [r, g, b] = rgb(ruler_color);
+        brackets.extend(cad_vertices(
+            dimension_rulers(bounds).into_iter().flatten(),
+            [r, g, b, 0.85],
+        ));
+    }
+    (faces, edges, brackets)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -613,49 +767,355 @@ pub fn screen_pos(rect: egui::Rect, view: Mat4, point: Vec3) -> Option<egui::Pos
     })
 }
 
-/// Flat-shaded vertices for `triangles`, keeping every n-th one when there
-/// are more than `max`.
-pub fn overlay_vertices(triangles: &[[Vec3; 3]], max: usize) -> Vec<OverlayVertex> {
-    let step = triangles.len().div_ceil(max.max(1)).max(1);
-    triangles
-        .iter()
-        .step_by(step)
-        .flat_map(|t| {
-            let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
-            t.map(|p| OverlayVertex {
-                pos: p.into(),
-                normal: normal.into(),
-            })
-        })
-        .collect()
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+struct ModelOverlayVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    color: [f32; 3],
+}
+
+fn overlay_vertices(mesh: &Mesh, max: usize) -> BTreeMap<u32, Vec<ModelOverlayVertex>> {
+    let step = mesh.triangles.len().div_ceil(max.max(1)).max(1);
+    let mut batches = BTreeMap::<_, Vec<_>>::new();
+    for (index, triangle) in mesh.triangles.iter().enumerate().step_by(step) {
+        let material = mesh.tri_material.get(index).copied().unwrap_or(u32::MAX);
+        let base = mesh
+            .materials
+            .get(material as usize)
+            .map_or([0.5; 4], |m| m.base_color);
+        let [a, b, c] = triangle.map(|i| mesh.positions[i as usize]);
+        let normal = (b - a).cross(c - a).normalize_or_zero();
+        batches
+            .entry(material)
+            .or_default()
+            .extend(triangle.map(|i| {
+                let i = i as usize;
+                let color = mesh.colors.as_ref().map_or([1.0; 4], |colors| colors[i]);
+                ModelOverlayVertex {
+                    pos: mesh.positions[i].into(),
+                    normal: normal.into(),
+                    uv: mesh.uvs.as_ref().map_or([0.0; 2], |uvs| uvs[i].into()),
+                    color: std::array::from_fn(|c| color[c] * base[c]),
+                }
+            }));
+    }
+    batches
+}
+
+struct OverlayBatch {
+    vertices: wgpu::Buffer,
+    count: u32,
+    material: wgpu::BindGroup,
+}
+
+fn overlay_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    source: Option<&Texture>,
+) -> wgpu::TextureView {
+    let limit = device.limits().max_texture_dimension_2d;
+    let (mut width, mut height, mut bytes) = (1, 1, &[][..]);
+    let resized;
+    if let Some(source) = source {
+        (width, height) = (source.width, source.height);
+        bytes = bytemuck::cast_slice(&source.rgba);
+        if width.max(height) > limit {
+            let scale = f64::from(limit) / f64::from(width.max(height));
+            let image = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, bytes)
+                .expect("loaded texture has valid dimensions");
+            width = ((f64::from(width) * scale) as u32).max(1);
+            height = ((f64::from(height) * scale) as u32).max(1);
+            resized = image::imageops::resize(
+                &image,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            );
+            bytes = resized.as_raw();
+        }
+    }
+    if bytes.is_empty() {
+        (width, height, bytes) = (1, 1, &[255; 4]);
+    }
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("cantera original material"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytes,
+        )
+        .create_view(&Default::default())
 }
 
 const OVERLAY_SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
     highlight: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    max_mip: f32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
+    overlay_opacity: f32,
+    ground_y: f32,
+    pad_cad0: f32,
+    pad_cad1: f32,
+    eye_radius: vec4<f32>,
+    grid_color: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var base_texture: texture_2d<f32>;
+@group(1) @binding(1) var base_sampler: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec3<f32>,
+};
+
+@vertex
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
+      @location(2) uv: vec2<f32>, @location(3) color: vec3<f32>) -> VOut {
+    var out: VOut;
+    out.pos = u.view_proj * vec4<f32>(pos, 1.0);
+    out.normal = normal;
+    out.uv = uv;
+    out.color = color;
+    return out;
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    let light = normalize(vec3<f32>(0.4, 0.9, 0.3));
+    let shade = 0.45 + 0.55 * abs(dot(in.normal, light));
+    let c = clamp(in.color * textureSample(base_texture, base_sampler, in.uv).rgb * shade,
+                  vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(OUTPUT, u.overlay_opacity);
+}
+
+@fragment
+fn fs_depth(in: VOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+"#;
+
+const CAD_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
+    highlight: u32,
+    max_mip: f32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
+    overlay_opacity: f32,
+    ground_y: f32,
+    pad_cad0: f32,
+    pad_cad1: f32,
+    eye_radius: vec4<f32>,
+    grid_color: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct CadOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn vs_cad(@location(0) world: vec3<f32>, @location(1) color: vec4<f32>) -> CadOut {
+    return CadOut(u.view_proj * vec4<f32>(world, 1.0), color);
+}
+
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+@fragment
+fn fs_cad(in: CadOut) -> @location(0) vec4<f32> {
+    let c = in.color.rgb;
+    return vec4<f32>(OUTPUT, in.color.a);
+}
+
+@fragment
+fn fs_hidden(in: CadOut) -> @location(0) vec4<f32> {
+    if fract((in.pos.x + in.pos.y) / 12.0) >= 0.5 {
+        discard;
+    }
+    let c = in.color.rgb;
+    return vec4<f32>(OUTPUT, 0.25);
+}
+
+struct GridOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) world: vec3<f32>,
+};
+
+@vertex
+fn vs_grid(@builtin(vertex_index) index: u32) -> GridOut {
+    let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u)) * 2.0 - 1.0;
+    let xz = u.eye_radius.xz + corner * u.eye_radius.w;
+    let world = vec3<f32>(xz.x, u.ground_y, xz.y);
+    return GridOut(u.view_proj * vec4<f32>(world, 1.0), world);
+}
+
+fn grid_lines(xz: vec2<f32>, footprint: vec2<f32>, period: f32, width: f32) -> f32 {
+    let distance_to_line = abs(fract(xz / period + 0.5) - 0.5) * period;
+    let pixel_distance = distance_to_line / max(footprint, vec2<f32>(0.0001));
+    let coverage = 1.0 - smoothstep(vec2<f32>(width - 0.5), vec2<f32>(width + 0.5), pixel_distance);
+    let resolved = 1.0 - smoothstep(vec2<f32>(period * 0.25), vec2<f32>(period * 0.75), footprint);
+    let lines = coverage * resolved;
+    return max(lines.x, lines.y);
+}
+
+@fragment
+fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
+    let xz = in.world.xz;
+    let footprint = fwidth(xz);
+    let minor = grid_lines(xz, footprint, 1.0, 0.55);
+    let chunk = grid_lines(xz, footprint, 16.0, 0.95);
+    let radius = u.eye_radius.w;
+    let fade = 1.0 - smoothstep(radius * 0.16, radius, distance(in.world, u.eye_radius.xyz));
+    let c = u.grid_color.rgb;
+    return vec4<f32>(OUTPUT, max(minor * 0.25, chunk * 0.54) * fade);
+}
+"#;
+
+struct CadPipelines {
+    faces: wgpu::RenderPipeline,
+    visible: wgpu::RenderPipeline,
+    hidden: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
+}
+
+impl CadPipelines {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        format: wgpu::TextureFormat,
+        output: &str,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera CAD"),
+            source: wgpu::ShaderSource::Wgsl(CAD_SHADER.replace("OUTPUT", output).into()),
+        });
+        let vertices = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<CadVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+        })];
+        let pipeline = |label, topology, depth, fs, cull_mode| {
+            let grid = topology == wgpu::PrimitiveTopology::TriangleStrip;
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(if grid { "vs_grid" } else { "vs_cad" }),
+                    compilation_options: Default::default(),
+                    buffers: if grid { &[] } else { &vertices },
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(depth),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        use wgpu::{CompareFunction::*, PrimitiveTopology::*};
+        Self {
+            faces: pipeline(
+                "cantera selection veil",
+                TriangleList,
+                LessEqual,
+                "fs_cad",
+                Some(wgpu::Face::Back),
+            ),
+            visible: pipeline("cantera visible edges", LineList, LessEqual, "fs_cad", None),
+            hidden: pipeline("cantera hidden edges", LineList, Greater, "fs_hidden", None),
+            grid: pipeline("cantera ground grid", TriangleStrip, Less, "fs_grid", None),
+        }
+    }
+}
+
+const BRUSH_SHADER: &str = r#"
+struct Uniforms {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    sky_color: vec4<f32>,
+    ground_color: vec4<f32>,
+    highlight: u32,
+    max_mip: f32,
+    ao_enabled: u32,
+    bloom_enabled: u32,
+    overlay_opacity: f32,
+    ground_y: f32,
+    pad_cad0: f32,
+    pad_cad1: f32,
+    eye_radius: vec4<f32>,
+    grid_color: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
-    @location(1) @interpolate(flat) brush: u32,
 };
 
 @vertex
-fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>,
-      @builtin(instance_index) instance: u32) -> VOut {
+fn vs(@location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>) -> VOut {
     var out: VOut;
     out.pos = u.view_proj * vec4<f32>(pos, 1.0);
-    if instance == 1u {
-        out.pos.z -= 0.00002 * out.pos.w;
-    }
+    out.pos.z -= 0.00002 * out.pos.w;
     out.normal = normal;
-    out.brush = instance;
     return out;
 }
 
@@ -665,13 +1125,13 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if in.brush == 1u && !front {
+    if !front {
         discard;
     }
     let light = normalize(vec3<f32>(0.4, 0.9, 0.3));
     let shade = 0.45 + 0.55 * abs(dot(normalize(in.normal), light));
-    let c = select(vec3<f32>(0.25, 0.6, 1.0), vec3<f32>(1.0, 0.65, 0.28), in.brush == 1u) * shade;
-    return vec4<f32>(OUTPUT, select(0.4, 0.38, in.brush == 1u));
+    let c = vec3<f32>(1.0, 0.65, 0.28) * shade;
+    return vec4<f32>(OUTPUT, 0.38);
 }
 "#;
 
@@ -944,7 +1404,12 @@ pub struct SceneResources {
     translucent_order: Vec<IVec3>,
     translucent_dirty: HashSet<IVec3>,
     overlay_pipeline: wgpu::RenderPipeline,
-    overlay: Option<(wgpu::Buffer, u32)>,
+    overlay_depth: wgpu::RenderPipeline,
+    overlay: Vec<OverlayBatch>,
+    cad: CadPipelines,
+    cad_buffer: Option<wgpu::Buffer>,
+    cad_ranges: [Range<u32>; 3],
+    brush_pipeline: wgpu::RenderPipeline,
     brush_mesh: Arc<[OverlayVertex]>,
     brush_buffer: Option<wgpu::Buffer>,
     uniforms: wgpu::Buffer,
@@ -1102,20 +1567,89 @@ impl SceneResources {
             multiview_mask: None,
             cache: None,
         });
+        let cad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("cantera CAD"),
+            bind_group_layouts: &[Some(&uniform_layout)],
+            immediate_size: 0,
+        });
+        let cad = CadPipelines::new(device, &cad_layout, target_format, output);
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("cantera overlay"),
             source: wgpu::ShaderSource::Wgsl(OVERLAY_SHADER.replace("OUTPUT", output).into()),
         });
         let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cantera overlay"),
-            bind_group_layouts: &[Some(&uniform_layout)],
+            bind_group_layouts: &[Some(&uniform_layout), Some(&atlas_layout)],
             immediate_size: 0,
         });
-        let overlay_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let overlay_vertices_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ModelOverlayVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x3],
+        })];
+        let overlay_targets = [Some(wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let overlay_depth_targets = [Some(wgpu::ColorTargetState {
+            write_mask: wgpu::ColorWrites::empty(),
+            ..overlay_targets[0].clone().unwrap()
+        })];
+        let overlay_descriptor = wgpu::RenderPipelineDescriptor {
             label: Some("cantera overlay"),
             layout: Some(&overlay_layout),
             vertex: wgpu::VertexState {
                 module: &overlay_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &overlay_vertices_layout,
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Equal),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &overlay_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &overlay_targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        };
+        let overlay_pipeline = device.create_render_pipeline(&overlay_descriptor);
+        let overlay_depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cantera overlay depth"),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            fragment: Some(wgpu::FragmentState {
+                module: &overlay_shader,
+                entry_point: Some("fs_depth"),
+                compilation_options: Default::default(),
+                targets: &overlay_depth_targets,
+            }),
+            ..overlay_descriptor
+        });
+        let brush_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("cantera brush"),
+            source: wgpu::ShaderSource::Wgsl(BRUSH_SHADER.replace("OUTPUT", output).into()),
+        });
+        let brush_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cantera brush"),
+            layout: Some(&cad_layout),
+            vertex: wgpu::VertexState {
+                module: &brush_shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
@@ -1134,14 +1668,10 @@ impl SceneResources {
             }),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
-                module: &overlay_shader,
+                module: &brush_shader,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &overlay_targets,
             }),
             multiview_mask: None,
             cache: None,
@@ -1318,7 +1848,12 @@ impl SceneResources {
             translucent_order: Vec::new(),
             translucent_dirty: HashSet::new(),
             overlay_pipeline,
-            overlay: None,
+            overlay_depth,
+            overlay: Vec::new(),
+            cad,
+            cad_buffer: None,
+            cad_ranges: [0..0, 0..0, 0..0],
+            brush_pipeline,
             brush_mesh: Arc::default(),
             brush_buffer: None,
             uniforms,
@@ -1594,18 +2129,145 @@ impl SceneResources {
     }
 
     /// Sets (or, with `None`, removes) the model drawn over the blocks.
-    pub fn set_overlay(&mut self, device: &wgpu::Device, triangles: Option<&[[Vec3; 3]]>) {
-        self.overlay = triangles
-            .map(|t| overlay_vertices(t, MAX_OVERLAY_TRIANGLES))
-            .filter(|v| !v.is_empty())
-            .map(|v| {
-                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    pub fn set_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, mesh: Option<&Mesh>) {
+        self.overlay.clear();
+        let Some(mesh) = mesh else { return };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let white = overlay_texture(device, queue, None);
+        for (index, vertices) in overlay_vertices(mesh, MAX_OVERLAY_TRIANGLES) {
+            let texture = mesh
+                .uvs
+                .as_ref()
+                .and_then(|_| mesh.materials.get(index as usize))
+                .and_then(|material| material.texture.as_ref())
+                .map(|texture| overlay_texture(device, queue, Some(texture)));
+            self.overlay.push(OverlayBatch {
+                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("cantera overlay"),
-                    contents: bytemuck::cast_slice(&v),
+                    contents: bytemuck::cast_slice(&vertices),
                     usage: wgpu::BufferUsages::VERTEX,
-                });
-                (buffer, v.len() as u32)
+                }),
+                count: vertices.len() as u32,
+                material: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("cantera original material"),
+                    layout: &self.atlas_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(
+                                texture.as_ref().unwrap_or(&white),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&sampler),
+                        },
+                    ],
+                }),
             });
+        }
+    }
+
+    fn upload_cad(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &SceneCallback) {
+        let (faces, edges, brackets) = cad_geometry(&frame.boxes, frame.rulers, frame.grid_color);
+        let edges_end = (faces.len() + edges.len()) as u32;
+        self.cad_ranges = [
+            0..faces.len() as u32,
+            faces.len() as u32..edges_end,
+            edges_end..edges_end + brackets.len() as u32,
+        ];
+        let vertices: Vec<_> = faces.into_iter().chain(edges).chain(brackets).collect();
+        if vertices.is_empty() {
+            return;
+        }
+        let bytes = bytemuck::cast_slice(&vertices);
+        let capacity = self.cad_buffer.as_ref().map_or(0, wgpu::Buffer::size);
+        if let Upload::Grow(size) = plan_upload(capacity, bytes.len() as u64) {
+            self.cad_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cantera CAD vertices"),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.cad_buffer {
+            queue.write_buffer(buffer, 0, bytes);
+        }
+    }
+
+    fn paint_grid(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.cad.grid);
+        pass.set_bind_group(0, &self.uniform_group, &[]);
+        pass.draw(0..4, 0..1);
+    }
+
+    fn paint_blocks(&self, pass: &mut wgpu::RenderPass<'_>, view_proj: Mat4) {
+        let Some(atlas) = &self.atlas_group else {
+            self.paint_grid(pass);
+            return;
+        };
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.uniform_group, &[]);
+        pass.set_bind_group(1, atlas, &[]);
+        for ((_, translucent), chunk) in &self.chunks {
+            if *translucent || !aabb_visible(view_proj, chunk.min, chunk.max) {
+                continue;
+            }
+            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+            pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+        }
+        self.paint_grid(pass);
+        pass.set_pipeline(&self.translucent_pipeline);
+        pass.set_bind_group(0, &self.uniform_group, &[]);
+        pass.set_bind_group(1, atlas, &[]);
+        for key in &self.translucent_order {
+            let chunk = &self.chunks[&(*key, true)];
+            if !aabb_visible(view_proj, chunk.min, chunk.max) {
+                continue;
+            }
+            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+            pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+        }
+    }
+
+    fn paint_original(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for pipeline in [&self.overlay_depth, &self.overlay_pipeline] {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.uniform_group, &[]);
+            for batch in &self.overlay {
+                pass.set_bind_group(1, &batch.material, &[]);
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.draw(0..batch.count, 0..1);
+            }
+        }
+    }
+
+    fn paint_cad(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(buffer) = &self.cad_buffer else {
+            return;
+        };
+        let [faces, edges, brackets] = &self.cad_ranges;
+        pass.set_bind_group(0, &self.uniform_group, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        for (pipeline, range) in [
+            (&self.cad.faces, faces),
+            (&self.cad.hidden, edges),
+            (&self.cad.visible, edges),
+            (&self.cad.visible, brackets),
+        ] {
+            if !range.is_empty() {
+                pass.set_pipeline(pipeline);
+                pass.draw(range.clone(), 0..1);
+            }
+        }
     }
 
     pub fn clear_chunks(&mut self) {
@@ -1625,8 +2287,8 @@ pub struct SceneCallback {
     pub view_proj: Mat4,
     pub eye: Vec3,
     pub highlight: u32,
-    /// Draw the original model over the blocks.
-    pub show_overlay: bool,
+    /// Draw the original model over the blocks (opacity or split curtain).
+    pub comparison: Comparison,
     /// Apply per-vertex smooth ambient occlusion in the shader.
     pub ao_enabled: bool,
     /// Active atmosphere lighting parameters.
@@ -1637,6 +2299,11 @@ pub struct SceneCallback {
     pub water_time: f32,
     /// Volumetric brush ghost mesh.
     pub brush_mesh: Arc<[OverlayVertex]>,
+    pub ground_y: f32,
+    pub grid_radius: f32,
+    pub grid_color: egui::Color32,
+    pub boxes: Vec<CadBox>,
+    pub rulers: Option<IBox>,
 }
 
 impl SceneCallback {
@@ -1677,6 +2344,7 @@ impl SceneCallback {
             scene.translucent_dirty.clear();
         }
         let atm = self.atmosphere;
+        let [r, g, b] = rgb(self.grid_color);
         let u = Uniforms {
             view_proj: self.view_proj.to_cols_array_2d(),
             camera_pos: [self.eye.x, self.eye.y, self.eye.z, self.water_time],
@@ -1708,8 +2376,19 @@ impl SceneCallback {
             max_mip: scene.max_mip,
             ao_enabled: u32::from(self.ao_enabled),
             bloom_enabled: u32::from(self.bloom_enabled),
+            overlay_opacity: match self.comparison {
+                Comparison::Opacity(opacity) => opacity.clamp(0.0, 1.0),
+                Comparison::Split(_) => 1.0,
+                Comparison::Off => 0.0,
+            },
+            ground_y: self.ground_y,
+            pad_cad0: 0.0,
+            pad_cad1: 0.0,
+            grid_eye_radius: self.eye.extend(self.grid_radius).to_array(),
+            grid_color: [r, g, b, 1.0],
         };
         queue.write_buffer(&scene.uniforms, 0, bytemuck::bytes_of(&u));
+        scene.upload_cad(device, queue, self);
 
         if scene.atlas_group.is_none()
             || !self.bloom_enabled
@@ -1805,41 +2484,18 @@ impl SceneCallback {
     }
 
     fn paint_scene(&self, pass: &mut wgpu::RenderPass<'_>, scene: &SceneResources) {
-        let Some(atlas) = &scene.atlas_group else {
-            return;
-        };
-        pass.set_pipeline(&scene.pipeline);
-        pass.set_bind_group(0, &scene.uniform_group, &[]);
-        pass.set_bind_group(1, atlas, &[]);
-        for ((_, translucent), chunk) in &scene.chunks {
-            if *translucent || !aabb_visible(self.view_proj, chunk.min, chunk.max) {
-                continue;
-            }
-            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
-            pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+        scene.paint_blocks(pass, self.view_proj);
+        if matches!(self.comparison, Comparison::Opacity(opacity) if opacity > 0.0)
+            && !scene.overlay.is_empty()
+        {
+            scene.paint_original(pass);
         }
-        pass.set_pipeline(&scene.translucent_pipeline);
-        for key in &scene.translucent_order {
-            let chunk = &scene.chunks[&(*key, true)];
-            if !aabb_visible(self.view_proj, chunk.min, chunk.max) {
-                continue;
-            }
-            pass.set_vertex_buffer(0, chunk.vertices.slice(..));
-            pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..chunk.index_count, 0, 0..1);
-        }
-        if let (true, Some((vertices, count))) = (self.show_overlay, &scene.overlay) {
-            pass.set_pipeline(&scene.overlay_pipeline);
-            pass.set_bind_group(0, &scene.uniform_group, &[]);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..*count, 0..1);
-        }
+        scene.paint_cad(pass);
         if let Some(vertices) = &scene.brush_buffer {
-            pass.set_pipeline(&scene.overlay_pipeline);
+            pass.set_pipeline(&scene.brush_pipeline);
             pass.set_bind_group(0, &scene.uniform_group, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..scene.brush_mesh.len() as u32, 1..2);
+            pass.draw(0..scene.brush_mesh.len() as u32, 0..1);
         }
         if self.bloom_enabled && self.atmosphere.bloom_intensity > 0.001 {
             if let Some(targets) = &scene.bloom_targets {
@@ -1869,13 +2525,34 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
 
     fn paint(
         &self,
-        _info: egui::PaintCallbackInfo,
+        info: egui::PaintCallbackInfo,
         pass: &mut wgpu::RenderPass<'static>,
         resources: &egui_wgpu::CallbackResources,
     ) {
-        if let Some(scene) = resources.get::<SceneResources>() {
-            self.paint_scene(pass, scene);
+        let Some(scene) = resources.get::<SceneResources>() else {
+            return;
+        };
+        if let Comparison::Split(split_x) = self.comparison {
+            if !scene.overlay.is_empty() {
+                let [original, blocks] = split_scissor_rects(info, split_x);
+                if let Some([x, y, w, h]) = original {
+                    pass.set_scissor_rect(x, y, w, h);
+                    scene.paint_grid(pass);
+                    scene.paint_original(pass);
+                }
+                if let Some([x, y, w, h]) = blocks {
+                    pass.set_scissor_rect(x, y, w, h);
+                    scene.paint_blocks(pass, self.view_proj);
+                    scene.paint_cad(pass);
+                }
+                let [x, y, w, h] = scissor_rect(info);
+                if w > 0 && h > 0 {
+                    pass.set_scissor_rect(x, y, w, h);
+                }
+                return;
+            }
         }
+        self.paint_scene(pass, scene);
     }
 }
 
@@ -2025,43 +2702,111 @@ mod tests {
     }
 
     #[test]
+    fn corner_brackets_generate_24_segments_clamped_to_small_boxes() {
+        let min = Vec3::new(-3.0, 4.0, 2.0);
+        for (size, expected) in [(Vec3::ONE, 0.25), (Vec3::new(20.0, 10.0, 30.0), 0.35)] {
+            let max = min + size;
+            let segments = corner_brackets(min, max);
+            assert_eq!(segments.len(), 24);
+            let mut used = std::collections::HashSet::new();
+            for [corner, end] in segments {
+                let delta = end - corner;
+                let axis = (0..3).find(|&axis| delta[axis] != 0.0).unwrap();
+                let mut corner_bits = 0;
+                for i in 0..3 {
+                    assert!(corner[i] == min[i] || corner[i] == max[i]);
+                    corner_bits |= usize::from(corner[i] == max[i]) << i;
+                    if i != axis {
+                        assert_eq!(end[i], corner[i]);
+                    }
+                }
+                assert!(used.insert((corner_bits, axis)));
+                assert!((delta.length() - expected).abs() < 1e-5);
+                let mid = (min[axis] + max[axis]) * 0.5;
+                assert!((corner[axis] - mid) * (end[axis] - mid) > 0.0);
+                assert!((end[axis] - mid).abs() < (corner[axis] - mid).abs());
+            }
+        }
+    }
+
+    #[test]
+    fn split_scissor_rects_partition_viewport_without_overlap_or_zero_width() {
+        let viewport = egui::Rect::from_min_max(egui::pos2(10.2, 3.3), egui::pos2(95.5, 54.9));
+        for pixels_per_point in [1.0, 1.25, 1.5] {
+            let mut info = egui::PaintCallbackInfo {
+                viewport,
+                clip_rect: viewport.expand(2.0),
+                pixels_per_point,
+                screen_size_px: [144, 100],
+            };
+            for clip_rect in [info.clip_rect, viewport.shrink(4.0)] {
+                info.clip_rect = clip_rect;
+                let [x, y, w, h] = scissor_rect(egui::PaintCallbackInfo {
+                    clip_rect: viewport.intersect(clip_rect),
+                    ..info
+                });
+                for split in [0.0, 0.001, 0.25, 0.5, 0.999, 1.0] {
+                    let [left, right] = split_scissor_rects(info, split);
+                    let divider = (egui::lerp(viewport.x_range(), split) * pixels_per_point)
+                        .round()
+                        .clamp(x as f32, (x + w) as f32) as u32;
+                    assert_eq!(left, (divider > x).then_some([x, y, divider - x, h]));
+                    assert_eq!(
+                        right,
+                        (divider < x + w).then_some([divider, y, x + w - divider, h])
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn overlay_shader_is_valid_wgsl() {
         use wgpu::naga;
         for output in ["c", "to_linear(c)"] {
-            let source = OVERLAY_SHADER.replace("OUTPUT", output);
-            let module = naga::front::wgsl::parse_str(&source).expect("parses");
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .expect("validates");
+            for template in [OVERLAY_SHADER, CAD_SHADER, BRUSH_SHADER] {
+                let source = template.replace("OUTPUT", output);
+                let module = naga::front::wgsl::parse_str(&source).expect("parses");
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .expect("validates");
+            }
         }
     }
 
     #[test]
     fn overlay_vertices_are_flat_shaded_triangles() {
-        let t = [Vec3::ZERO, Vec3::X, Vec3::Y];
-        let v = overlay_vertices(&[t], 10);
+        let mut mesh = cantera_core::mesh::unit_cube_mesh(false);
+        mesh.positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y];
+        mesh.triangles = vec![[0, 1, 2]];
+        mesh.uvs = Some(vec![glam::Vec2::ZERO, glam::Vec2::X, glam::Vec2::Y]);
+        mesh.colors = Some(vec![[1.0, 0.5, 0.0, 1.0]; 3]);
+        let batches = overlay_vertices(&mesh, 10);
+        let v = &batches[&0];
         assert_eq!(v.len(), 3);
         assert!(v.iter().all(|v| v.normal == [0.0, 0.0, 1.0]));
         assert_eq!(v[1].pos, [1.0, 0.0, 0.0]);
+        assert_eq!(v[1].uv, [1.0, 0.0]);
+        assert_eq!(v[1].color, [0.5, 0.25, 0.0]);
         // A degenerate triangle has no normal but must not produce NaN.
-        let flat = overlay_vertices(&[[Vec3::ZERO; 3]], 10);
-        assert!(flat.iter().all(|v| v.normal == [0.0; 3]));
+        mesh.triangles = vec![[0; 3]];
+        assert!(overlay_vertices(&mesh, 10)[&0]
+            .iter()
+            .all(|v| v.normal == [0.0; 3]));
     }
 
     #[test]
     fn overlay_keeps_at_most_the_limit_spread_evenly() {
-        let tris: Vec<[Vec3; 3]> = (0..10)
-            .map(|i| [Vec3::splat(i as f32), Vec3::X, Vec3::Y])
-            .collect();
-        let v = overlay_vertices(&tris, 4);
+        let mesh = cantera_core::mesh::unit_cube_mesh(false);
+        let batches = overlay_vertices(&mesh, 4);
+        let v = &batches[&0];
         assert!(v.len() / 3 <= 4);
         assert_eq!(v[0].pos, [0.0; 3], "starts with the first triangle");
-        assert!(overlay_vertices(&[], 4).is_empty());
         assert_eq!(
-            overlay_vertices(&tris, 0).len() / 3,
+            overlay_vertices(&mesh, 0)[&0].len() / 3,
             1,
             "a zero limit still draws one"
         );
@@ -2297,12 +3042,17 @@ mod tests {
                 view_proj,
                 eye,
                 highlight: NO_HIGHLIGHT,
-                show_overlay: false,
                 ao_enabled: true,
                 atmosphere: preset.params(),
                 bloom_enabled: true,
                 water_time: 0.0,
                 brush_mesh: Arc::default(),
+                ground_y: 0.0,
+                grid_radius: 100.0,
+                grid_color: egui::Color32::GRAY,
+                boxes: Vec::new(),
+                rulers: None,
+                comparison: Comparison::Off,
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             cb.prepare_with_size(&device, &queue, [w, h], &mut encoder, scene);

@@ -8,8 +8,10 @@ use crate::tools::{
 use crate::ui_kit;
 use crate::view::camera::{GizmoAxis, NavMode, ProjectionMode};
 use crate::view::pick::{pick, Hit};
-use crate::view::render::{screen_pos, AtmospherePreset, SceneCallback};
-use cantera_world::BlockId;
+use crate::view::render::{
+    dimension_rulers, screen_pos, AtmospherePreset, CadBox, Comparison, SceneCallback,
+};
+use cantera_world::{BlockId, IBox};
 use eframe::egui::{self, Color32, Rect, Sense};
 use eframe::egui_wgpu;
 use glam::{IVec3, Mat4, Vec2, Vec3};
@@ -433,52 +435,45 @@ impl CanteraApp {
         if self.atmosphere_t < 1.0 {
             ctx.request_repaint();
         }
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            rect,
-            SceneCallback {
-                view_proj,
-                eye: self.camera.eye(),
-                highlight: self.highlight,
-                show_overlay: self.show_original,
-                ao_enabled: self.ao_enabled,
-                atmosphere,
-                bloom_enabled: self.bloom_enabled,
-                water_time: 0.0,
-                brush_mesh: std::sync::Arc::clone(&self.brush_preview.vertices),
-            },
-        ));
-        self.brush_preview
-            .paint_outline(ui.painter(), rect, view_proj, pal.hover_outline);
+        let bounds = self.viewport_bounds();
+        let comparison = self.comparison(ui, rect, &pal);
+        let split = match comparison {
+            Comparison::Split(split_x) => Some(egui::lerp(rect.x_range(), split_x)),
+            Comparison::Off | Comparison::Opacity(_) => None,
+        };
+        let mut boxes = Vec::new();
         if let Some(hit) = hover.filter(|_| !self.tool.uses_brush()) {
             let (center, symmetry) = (self.project.mirror_center, self.tool_options.symmetry);
             for cell in outline_cells(self.tool, hit, center, symmetry) {
-                paint_box_outline(
-                    ui.painter(),
-                    rect,
-                    view_proj,
-                    cell,
-                    cell,
-                    self.pal().hover_outline,
-                );
+                boxes.push(CadBox {
+                    bounds: IBox::new(cell, cell),
+                    color: pal.hover_outline,
+                    selection: false,
+                });
             }
         }
         if let Some(sel) = self.selection {
-            paint_box_outline(
-                ui.painter(),
-                rect,
-                view_proj,
-                sel.min(),
-                sel.max(),
-                self.pal().selection,
-            );
+            boxes.push(CadBox {
+                bounds: IBox::new(sel.min(), sel.max()),
+                color: pal.selection,
+                selection: true,
+            });
         }
         if let (Some(sel), Some(d)) = (self.selection, &self.shape) {
             let (lo, hi) = preview_box(sel, &d.kind);
-            paint_box_outline(ui.painter(), rect, view_proj, lo, hi, pal.accent);
+            boxes.push(CadBox {
+                bounds: IBox::new(lo, hi),
+                color: pal.accent,
+                selection: false,
+            });
         }
         if self.tool == Tool::Path {
             for &p in &self.path_points {
-                paint_box_outline(ui.painter(), rect, view_proj, p, p, pal.accent);
+                boxes.push(CadBox {
+                    bounds: IBox::new(p, p),
+                    color: pal.accent,
+                    selection: false,
+                });
             }
         }
         if let Some(r) = self
@@ -488,10 +483,55 @@ impl CanteraApp {
         {
             for issue in &r.issues {
                 if let Some(p) = issue.pos {
-                    let color = theme::issue_color(issue.kind, &pal);
-                    paint_box_outline(ui.painter(), rect, view_proj, p, p, color);
+                    boxes.push(CadBox {
+                        bounds: IBox::new(p, p),
+                        color: theme::issue_color(issue.kind, &pal),
+                        selection: false,
+                    });
                 }
             }
+        }
+        let rulers = bounds.filter(|_| self.show_dimensions);
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            SceneCallback {
+                view_proj,
+                eye: self.camera.eye(),
+                highlight: self.highlight,
+                comparison,
+                ao_enabled: self.ao_enabled,
+                atmosphere,
+                bloom_enabled: self.bloom_enabled,
+                water_time: 0.0,
+                brush_mesh: std::sync::Arc::clone(&self.brush_preview.vertices),
+                ground_y: bounds.map_or(0.0, |b| b.min.y as f32),
+                grid_radius: (self.camera.distance * 3.0).max(64.0),
+                grid_color: pal.text_weak,
+                boxes,
+                rulers,
+            },
+        ));
+        self.brush_preview
+            .paint_outline(ui.painter(), rect, view_proj, pal.hover_outline);
+        if let Some(bounds) = rulers {
+            let clip = rect.with_min_x(split.unwrap_or(rect.left()));
+            paint_dimensions(
+                &ui.painter().with_clip_rect(clip),
+                rect,
+                view_proj,
+                bounds,
+                &pal,
+                self.locale.strings(),
+            );
+        }
+        if let Some(x) = split {
+            let x = x.clamp(rect.left(), (rect.right() - 1.0).max(rect.left()));
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.5, pal.accent),
+            );
+            painter.circle_filled(egui::pos2(x, rect.center().y), 5.0, pal.accent);
         }
         let now = ctx.input(|i| i.time);
         if let Some(flash) = &self.fill_flash {
@@ -799,40 +839,110 @@ pub(crate) fn brush_label(radius: u32) -> String {
     format!("{n}×{n}×{n}")
 }
 
-/// Draws the 12 edges of the box of cells from `lo` to `hi` (both
-/// included) over the viewport.
-pub(crate) fn paint_box_outline(
+impl CanteraApp {
+    fn comparison_controls(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+        let s = self.locale.strings();
+        ui_kit::floating(
+            ctx,
+            "viewport_compare",
+            rect.left_bottom() + egui::vec2(12.0, -12.0),
+            egui::Align2::LEFT_BOTTOM,
+            rect,
+            pal,
+            |ui| {
+                ui.menu_button(s.compare, |ui| {
+                    for (mode, label) in [
+                        (ComparisonMode::Off, s.compare_off),
+                        (ComparisonMode::Opacity, s.original_opacity),
+                        (ComparisonMode::Split, s.split_curtain),
+                    ] {
+                        if ui
+                            .selectable_value(&mut self.comparison_mode, mode, label)
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(s.compare_original);
+                if self.comparison_mode == ComparisonMode::Opacity {
+                    ui.add(
+                        egui::Slider::new(&mut self.original_opacity, 0.0..=100.0)
+                            .max_decimals(1)
+                            .suffix("%")
+                            .text(s.original_opacity),
+                    );
+                }
+            },
+        );
+    }
+
+    fn comparison(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette) -> Comparison {
+        if !self.has_original() {
+            return Comparison::Off;
+        }
+        self.comparison_controls(ui.ctx(), rect, pal);
+        match self.comparison_mode {
+            ComparisonMode::Off => Comparison::Off,
+            ComparisonMode::Opacity => Comparison::Opacity(self.original_opacity / 100.0),
+            ComparisonMode::Split => {
+                let divider = egui::lerp(rect.x_range(), self.split_x);
+                let grab = Rect::from_min_max(
+                    egui::pos2(divider - 9.0, rect.top()),
+                    egui::pos2(divider + 9.0, rect.bottom()),
+                )
+                .intersect(rect);
+                let response = ui
+                    .interact(grab, ui.scope_id().with("split_curtain"), Sense::drag())
+                    .on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
+                if response.dragged_by(egui::PointerButton::Primary) && rect.width() > 0.0 {
+                    if let Some(pointer) = response.interact_pointer_pos() {
+                        self.split_x = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                    }
+                }
+                Comparison::Split(self.split_x)
+            }
+        }
+    }
+}
+
+fn paint_dimensions(
     painter: &egui::Painter,
     rect: Rect,
     view_proj: Mat4,
-    lo: IVec3,
-    hi: IVec3,
-    color: Color32,
+    bounds: IBox,
+    pal: &Palette,
+    s: &crate::i18n::Strings,
 ) {
-    let to_screen = |p: Vec3| {
-        let clip = view_proj * p.extend(1.0);
-        (clip.w > 0.0).then(|| {
-            let ndc = clip.truncate() / clip.w;
-            egui::pos2(
-                rect.min.x + (ndc.x + 1.0) / 2.0 * rect.width(),
-                rect.min.y + (1.0 - ndc.y) / 2.0 * rect.height(),
-            )
-        })
-    };
-    let (base, span) = (lo.as_vec3(), (hi - lo + IVec3::ONE).as_vec3());
-    let corner = |i: u32| {
-        base + span * Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, ((i >> 2) & 1) as f32)
-    };
-    let stroke = egui::Stroke::new(2.0, color);
-    for a in 0..8u32 {
-        for bit in [1u32, 2, 4] {
-            let b = a | bit;
-            if b == a {
-                continue;
-            }
-            if let (Some(p), Some(q)) = (to_screen(corner(a)), to_screen(corner(b))) {
-                painter.line_segment([p, q], stroke);
-            }
+    let mut labels: Vec<Rect> = Vec::new();
+    for (([a, b], dimension), size) in dimension_rulers(bounds)
+        .into_iter()
+        .zip([s.dimension_width, s.dimension_height, s.dimension_length])
+        .zip(bounds.size().to_array())
+    {
+        let clip = view_proj * a.midpoint(b).extend(1.0);
+        if clip.w <= 0.0 || !(0.0..=clip.w).contains(&clip.z) {
+            continue;
+        }
+        let ndc = clip.truncate() / clip.w;
+        let pos = egui::pos2(
+            rect.left() + (ndc.x + 1.0) * 0.5 * rect.width(),
+            rect.top() + (1.0 - ndc.y) * 0.5 * rect.height(),
+        );
+        let text = painter.layout_no_wrap(
+            format!("{dimension} {size}"),
+            egui::FontId::monospace(12.0),
+            pal.text,
+        );
+        let text_rect = Rect::from_center_size(pos, text.size());
+        let chip = text_rect.expand2(egui::vec2(5.0, 2.0));
+        if painter.clip_rect().contains_rect(chip)
+            && !labels.iter().any(|other| other.intersects(chip))
+        {
+            painter.rect_filled(chip, 4.0, pal.card_elevated);
+            painter.galley(text_rect.min, text, pal.text);
+            labels.push(chip);
         }
     }
 }
