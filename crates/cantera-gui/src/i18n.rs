@@ -35,6 +35,19 @@ impl Locale {
 }
 
 pub struct Strings {
+    pub palette_theme: &'static str,
+    pub palette_workspace: &'static str,
+    pub palette_goto: &'static str,
+    pub toast_open_file: &'static str,
+    pub toast_reveal_in_folder: &'static str,
+    pub toast_info: &'static str,
+    pub toast_success: &'static str,
+    pub toast_warning: &'static str,
+    pub toast_error: &'static str,
+    pub history_title: &'static str,
+    pub history_start: &'static str,
+    pub history_region: &'static str,
+    pub history_replace: &'static str,
     pub menu_file: &'static str,
     pub menu_edit: &'static str,
     pub menu_view: &'static str,
@@ -491,6 +504,19 @@ pub struct Strings {
 }
 
 pub static EN: Strings = Strings {
+    palette_theme: "Theme",
+    palette_workspace: "Workspace",
+    palette_goto: "Go to",
+    toast_open_file: "Open file",
+    toast_reveal_in_folder: "Show in folder",
+    toast_info: "Information",
+    toast_success: "Success",
+    toast_warning: "Warning",
+    toast_error: "Error",
+    history_title: "Edit history",
+    history_start: "Before these edits",
+    history_region: "Edit region",
+    history_replace: "Replace blocks",
     menu_file: "File",
     menu_edit: "Edit",
     menu_view: "View",
@@ -932,6 +958,19 @@ pub static EN: Strings = Strings {
 };
 
 pub static ES: Strings = Strings {
+    palette_theme: "Tema",
+    palette_workspace: "Espacio de trabajo",
+    palette_goto: "Saltar a",
+    toast_open_file: "Abrir archivo",
+    toast_reveal_in_folder: "Mostrar en carpeta",
+    toast_info: "Información",
+    toast_success: "Éxito",
+    toast_warning: "Advertencia",
+    toast_error: "Error",
+    history_title: "Historial de edición",
+    history_start: "Antes de estas ediciones",
+    history_region: "Editar región",
+    history_replace: "Reemplazar bloques",
     menu_file: "Archivo",
     menu_edit: "Editar",
     menu_view: "Ver",

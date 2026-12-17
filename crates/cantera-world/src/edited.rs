@@ -44,6 +44,58 @@ pub struct WorldEdit {
 }
 
 impl WorldEdit {
+    /// Cells touched, counting compressed boxes by volume and attached entity
+    /// changes only when the block change has not already counted that cell.
+    pub fn cell_count(&self) -> u64 {
+        let mut count = 0;
+        let mut entities = FxHashSet::default();
+        for change in &self.changes {
+            match change {
+                WorldChange::Cell { .. } => count += 1,
+                WorldChange::Box { region, .. } => count += region.volume(),
+                WorldChange::Entity { pos, .. } => {
+                    entities.insert(*pos);
+                }
+            }
+        }
+        if !entities.is_empty() {
+            let mut boxes: FxHashMap<_, Vec<_>> = FxHashMap::default();
+            for change in &self.changes {
+                match change {
+                    WorldChange::Cell { pos, .. } => {
+                        entities.remove(pos);
+                    }
+                    WorldChange::Box { region, .. } => {
+                        boxes
+                            .entry(section_key(region.min))
+                            .or_default()
+                            .push(region);
+                    }
+                    WorldChange::Entity { .. } => {}
+                }
+            }
+            count += entities
+                .into_iter()
+                .filter(|pos| {
+                    !boxes
+                        .get(&section_key(*pos))
+                        .is_some_and(|regions| regions.iter().any(|region| region.contains(*pos)))
+                })
+                .count() as u64;
+        }
+        count
+    }
+
+    /// Main block for edits that set a single material.
+    pub fn primary_block(&self) -> Option<BlockId> {
+        let mut blocks = self.changes.iter().filter_map(|change| match change {
+            WorldChange::Cell { after, .. } | WorldChange::Box { after, .. } => Some(*after),
+            WorldChange::Entity { .. } => None,
+        });
+        let first = blocks.next()?;
+        (!first.is_air() && blocks.all(|id| id == first)).then_some(first)
+    }
+
     /// Approximate memory held by this edit in the undo history.
     pub fn bytes(&self) -> usize {
         let names = match &self.kind {
@@ -724,6 +776,16 @@ impl WorldEditStack {
     /// Edits that can be undone.
     pub fn len(&self) -> usize {
         self.done.len()
+    }
+
+    /// Total retained edits across undo and redo.
+    pub fn total_len(&self) -> usize {
+        self.done.len() + self.undone.len()
+    }
+
+    /// Retained edits in chronological order across both sides of the cursor.
+    pub fn edits(&self) -> impl DoubleEndedIterator<Item = &WorldEdit> {
+        self.done.iter().chain(self.undone.iter().rev())
     }
 
     pub fn is_empty(&self) -> bool {

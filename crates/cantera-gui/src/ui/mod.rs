@@ -11,6 +11,8 @@ pub mod left_panel;
 pub mod materials;
 pub mod overlays;
 pub mod photo_studio;
+pub mod pie_menu;
 pub mod toolbar;
 pub mod top_bar;
+pub mod undo_strip;
 pub mod welcome;
