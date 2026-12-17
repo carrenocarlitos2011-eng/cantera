@@ -6,9 +6,31 @@ use crate::overlay::{self, IssueMarker};
 use crate::raster::{light_rgb, over, Image};
 use crate::view::{camera_with_aspect, View};
 use crate::{Options, RenderError};
-use cantera_world::{IBox, World};
+use cantera_world::{BlockId, EditedWorld, IBox, World};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
+use std::collections::BTreeMap;
+
+/// Count the visible block states in just one Y layer, including pending edits.
+pub fn layer_material_counts(world: &EditedWorld, y: i32) -> BTreeMap<BlockId, u64> {
+    let mut counts = BTreeMap::new();
+    let start = y.rem_euclid(16) as usize * 256;
+    let mut section = [BlockId::AIR; 4096];
+    for key in world
+        .section_keys()
+        .into_iter()
+        .filter(|k| k.y == y.div_euclid(16))
+    {
+        if world.read_section(key, &mut section) {
+            for &block in &section[start..start + 256] {
+                if !block.is_air() {
+                    *counts.entry(block).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    counts
+}
 
 /// The blocks at height `y` seen from above, `width` x `height` pixels.
 /// `region` limits the x/z area drawn (default: everything the world has at

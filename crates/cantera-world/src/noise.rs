@@ -13,7 +13,7 @@ pub enum NoiseKind {
 }
 
 /// What a grid of noise looks like.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NoiseSpec {
     pub kind: NoiseKind,
     pub seed: u64,

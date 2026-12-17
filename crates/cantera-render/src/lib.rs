@@ -16,7 +16,7 @@ pub use mesh::{mesh_section, FreeQuad, Mesh, Quad, MAX_LOD, SHADE};
 pub use overlay::IssueMarker;
 pub use raster::Image;
 pub use scene::{touches, Scene, Update};
-pub use slice::{slice_image, slice_with_options};
+pub use slice::{layer_material_counts, slice_image, slice_with_options};
 pub use view::{camera, Camera, Side, View};
 
 use cantera_world::{IBox, World};

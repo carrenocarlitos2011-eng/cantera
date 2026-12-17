@@ -17,6 +17,9 @@ impl CanteraApp {
         let mut run_check = false;
         let mut inspect: Option<InspectPick> = None;
         let mut focus_pos: Option<IVec3> = None;
+        let mut blueprint_focus = None;
+        let mut copy_ascii = false;
+        let mut hovered_issue = None;
         let pal = self.pal();
         let s = self.locale.strings();
         if self.script_session.is_none() && self.bottom_tab.needs_script() {
@@ -152,6 +155,7 @@ impl CanteraApp {
                     ui.horizontal_wrapped(|ui| {
                         if ui.button(s.summary).clicked() {
                             inspect = Some(InspectPick::Describe);
+                            self.blueprint.open = false;
                         }
                         ui.separator();
                         let p = &mut self.inspect;
@@ -162,17 +166,37 @@ impl CanteraApp {
                         ] {
                             if ui.selectable_label(p.axis == a, name).clicked() && p.axis != a {
                                 p.axis = a;
+                                self.blueprint.open = false;
                                 p.value = slice_default.map_or(0, |c| a.of(c));
                             }
                         }
                         ui.add(egui::DragValue::new(&mut p.value));
-                        if ui.button(s.slice).clicked() {
-                            inspect = Some(InspectPick::Slice(p.axis.at(p.value)));
+                        if ui
+                            .selectable_label(
+                                self.blueprint.open,
+                                if p.axis == SliceAxisPick::Y {
+                                    s.blueprint
+                                } else {
+                                    s.slice
+                                },
+                            )
+                            .clicked()
+                        {
+                            self.blueprint.open = p.axis == SliceAxisPick::Y;
+                            if !self.blueprint.open {
+                                inspect = Some(InspectPick::Slice(p.axis.at(p.value)));
+                            }
                         }
-                        if !p.text.is_empty() && ui.button(s.copy).clicked() {
+                        if self.blueprint.open {
+                            copy_ascii = ui.button(s.copy_ascii).clicked();
+                        } else if !p.text.is_empty() && ui.button(s.copy).clicked() {
                             ui.ctx().copy_text(p.text.clone());
                         }
                     });
+                }
+                if self.bottom_tab == BottomTab::Inspect && self.blueprint.open {
+                    blueprint_focus = self.blueprint_view(ui);
+                    return;
                 }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
@@ -224,7 +248,8 @@ impl CanteraApp {
                                 }
                                 if !issues.is_empty() {
                                     ui.strong(s.script_checks);
-                                    focus_pos = issue_list(ui, &issues, &pal).or(focus_pos);
+                                    focus_pos = issue_list(ui, &issues, &pal, &mut hovered_issue)
+                                        .or(focus_pos);
                                 }
                             }
                             match &self.check.report {
@@ -246,7 +271,8 @@ impl CanteraApp {
                                     if r.issues.is_empty() && issues.is_empty() {
                                         ui.weak(s.no_issues);
                                     }
-                                    focus_pos = issue_list(ui, &r.issues, &pal).or(focus_pos);
+                                    focus_pos = issue_list(ui, &r.issues, &pal, &mut hovered_issue)
+                                        .or(focus_pos);
                                 }
                             }
                         }
@@ -271,6 +297,16 @@ impl CanteraApp {
                     });
             });
 
+        self.diagnostic_hover = hovered_issue;
+        if let Some(pos) = blueprint_focus {
+            if self.camera != self.camera_rig.current {
+                self.camera_rig.snap(self.camera);
+            }
+            self.camera_rig.goal.target = pos.as_vec3() + Vec3::splat(0.5);
+        }
+        if copy_ascii {
+            inspect = Some(InspectPick::Slice(self.inspect.axis.at(self.inspect.value)));
+        }
         if cancel_clicked {
             if let (Some(sess), Some(pool)) = (&mut self.script_session, &mut self.script_pool) {
                 sess.cancel_run(pool);
@@ -290,6 +326,12 @@ impl CanteraApp {
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
             };
+            if copy_ascii {
+                ui.ctx().copy_text(text.clone());
+                if is_error {
+                    self.status_note = Some(text.clone());
+                }
+            }
             self.inspect.text = text;
             self.inspect.is_error = is_error;
         }
@@ -370,7 +412,12 @@ impl CanteraApp {
 
 /// Lists check issues as `[kind] (x, y, z) — message` in their color;
 /// returns the position of the one clicked.
-pub(crate) fn issue_list(ui: &mut egui::Ui, issues: &[Issue], pal: &Palette) -> Option<IVec3> {
+fn issue_list(
+    ui: &mut egui::Ui,
+    issues: &[Issue],
+    pal: &Palette,
+    hovered: &mut Option<IVec3>,
+) -> Option<IVec3> {
     let mut clicked = None;
     for issue in issues {
         let pos_txt = match issue.pos {
@@ -384,7 +431,11 @@ pub(crate) fn issue_list(ui: &mut egui::Ui, issues: &[Issue], pal: &Palette) -> 
             issue.message
         ))
         .color(theme::issue_color(issue.kind, pal));
-        if ui.selectable_label(false, text).clicked() {
+        let row = ui.selectable_label(false, text);
+        if row.hovered() {
+            *hovered = issue.pos;
+        }
+        if row.clicked() {
             clicked = issue.pos.or(clicked);
         }
     }

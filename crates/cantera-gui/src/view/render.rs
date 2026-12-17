@@ -30,8 +30,14 @@ pub struct Vertex {
     pub shade: f32,
     pub block: u32,
     /// Packed: bits 0..8 = ao (0..255), bits 8..12 = emission (0..15),
-    /// bit 12 = is_water, bits 16..24 = normal_oct.x, bits 24..32 = normal_oct.y.
+    /// bit 12 = water, bit 13 = hidden, bit 14 = material boundary, bits 16..24 = normal_oct.x, bits 24..32 = normal_oct.y.
     pub packed: u32,
+}
+
+pub fn mark_hidden(quad: &BoxQuad, vertices: &mut [Vertex; 4]) {
+    for vertex in vertices {
+        vertex.packed |= (u32::from(quad.hidden) << 13) | (u32::from(quad.material_boundary) << 14);
+    }
 }
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 48);
@@ -147,7 +153,7 @@ pub fn quad_vertices_lit(q: &BoxQuad, uv: [f32; 4], emission: u8, is_water: bool
     } else {
         extent.y
     };
-    std::array::from_fn(|i| {
+    let mut vertices = std::array::from_fn(|i| {
         let c = CORNERS[face][i];
         let p = lo + Vec3::from(c) * extent;
         // LOD quads (scale > 1) signal the shader via negative UV to sample
@@ -172,7 +178,9 @@ pub fn quad_vertices_lit(q: &BoxQuad, uv: [f32; 4], emission: u8, is_water: bool
             block: q.block,
             packed: pack_vertex_data(AO_CURVE[q.ao[i] as usize], emission, is_water, normal),
         }
-    })
+    });
+    mark_hidden(q, &mut vertices);
+    vertices
 }
 
 /// Largest texture coordinate of a model quad: the shader repeats tiles
@@ -440,6 +448,12 @@ struct Uniforms {
     pad_cad1: f32,
     grid_eye_radius: [f32; 4],
     grid_color: [f32; 4],
+    xray_solo_block: u32,
+    cut_y_min: f32,
+    cut_y_max: f32,
+    guide_y: f32,
+    preview_cut_min: [f32; 4],
+    preview_cut_max: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -529,6 +543,13 @@ pub fn dimension_rulers(bounds: IBox) -> [[Vec3; 2]; 3] {
         end[axis] = max[axis];
         [start, end]
     })
+}
+
+#[derive(Clone, Copy)]
+pub struct PreviewTile {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub color: egui::Color32,
 }
 
 #[repr(C)]
@@ -676,10 +697,7 @@ fn translucent_shader() -> String {
     SHADER
         .replace("if (texel.a < 0.5)", "if (texel.a <= 0.0)")
         .replace("// TRANSLUCENT_HOOK", TRANSLUCENT_FRESNEL_WGSL)
-        .replace(
-            "return vec4<f32>(OUTPUT, 1.0);",
-            "return vec4<f32>(OUTPUT, texel.a);",
-        )
+        .replace("select(1.0, 0.12, ghost)", "select(texel.a, 0.12, ghost)")
 }
 
 const TRANSLUCENT_FRESNEL_WGSL: &str = r#"
@@ -1101,6 +1119,7 @@ fn fs_grid(in: GridOut) -> @location(0) vec4<f32> {
 
 struct CadPipelines {
     faces: wgpu::RenderPipeline,
+    preview: wgpu::RenderPipeline,
     visible: wgpu::RenderPipeline,
     hidden: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
@@ -1122,7 +1141,7 @@ impl CadPipelines {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
         })];
-        let pipeline = |label, topology, depth, fs, cull_mode| {
+        let pipeline = |label, topology, depth, fs, cull_mode, write_depth| {
             let grid = topology == wgpu::PrimitiveTopology::TriangleStrip;
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1140,7 +1159,7 @@ impl CadPipelines {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth24Plus,
-                    depth_write_enabled: Some(false),
+                    depth_write_enabled: Some(write_depth),
                     depth_compare: Some(depth),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -1168,10 +1187,40 @@ impl CadPipelines {
                 LessEqual,
                 "fs_cad",
                 Some(wgpu::Face::Back),
+                false,
             ),
-            visible: pipeline("cantera visible edges", LineList, LessEqual, "fs_cad", None),
-            hidden: pipeline("cantera hidden edges", LineList, Greater, "fs_hidden", None),
-            grid: pipeline("cantera ground grid", TriangleStrip, Less, "fs_grid", None),
+            preview: pipeline(
+                "cantera terrain preview",
+                TriangleList,
+                LessEqual,
+                "fs_cad",
+                Some(wgpu::Face::Back),
+                true,
+            ),
+            visible: pipeline(
+                "cantera visible edges",
+                LineList,
+                LessEqual,
+                "fs_cad",
+                None,
+                false,
+            ),
+            hidden: pipeline(
+                "cantera hidden edges",
+                LineList,
+                Greater,
+                "fs_hidden",
+                None,
+                false,
+            ),
+            grid: pipeline(
+                "cantera ground grid",
+                TriangleStrip,
+                Less,
+                "fs_grid",
+                None,
+                false,
+            ),
         }
     }
 }
@@ -1250,6 +1299,18 @@ struct Uniforms {
     max_mip: f32,
     ao_enabled: u32,
     bloom_enabled: u32,
+    overlay_opacity: f32,
+    ground_y: f32,
+    pad_cad0: f32,
+    pad_cad1: f32,
+    eye_radius: vec4<f32>,
+    grid_color: vec4<f32>,
+    xray_solo_block: u32,
+    cut_y_min: f32,
+    cut_y_max: f32,
+    guide_y: f32,
+    preview_cut_min: vec4<f32>,
+    preview_cut_max: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -1266,6 +1327,7 @@ struct VOut {
     @location(6) @interpolate(flat) is_water: u32,
     @location(7) normal: vec3<f32>,
     @location(8) world_pos: vec3<f32>,
+    @location(9) @interpolate(flat) face_flags: u32,
 };
 
 @vertex
@@ -1281,6 +1343,11 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>,
     out.ao = f32(packed & 255u) / 255.0;
     out.emission = f32((packed >> 8u) & 15u) / 15.0;
     out.is_water = (packed >> 12u) & 1u;
+    out.face_flags = (packed >> 13u) & 3u;
+    if ((out.face_flags & 1u) != 0u && u.xray_solo_block == 0xffffffffu
+        && u.cut_y_min < -1e20 && u.cut_y_max > 1e20) {
+        out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    }
     let ox = (f32((packed >> 16u) & 255u) / 255.0) * 2.0 - 1.0;
     let oy = (f32((packed >> 24u) & 255u) / 255.0) * 2.0 - 1.0;
     var n = vec3<f32>(ox, oy, 1.0 - abs(ox) - abs(oy));
@@ -1298,10 +1365,38 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+fn visible_layer(world_pos: vec3<f32>, normal: vec3<f32>, face_flags: u32, block: u32, ghost: bool) -> f32 {
+    let block_side = world_pos - normal * 0.001;
+    if (u.preview_cut_min.w != 0.0 && all(block_side >= u.preview_cut_min.xyz)
+        && all(block_side < u.preview_cut_max.xyz)) {
+        discard;
+    }
+    let y = world_pos.y;
+    let normal_y = normal.y;
+    let owner_y = y - select(0.0, sign(normal_y) * 0.001, abs(normal_y) > 0.99);
+    if (owner_y < u.cut_y_min || owner_y >= u.cut_y_max) {
+        discard;
+    }
+    let solo = u.xray_solo_block != 0xffffffffu;
+    if (ghost != (solo && block != u.xray_solo_block)) {
+        discard;
+    }
+    if ((face_flags & 1u) != 0u) {
+        let at_cut = (normal_y > 0.99 && abs(y - u.cut_y_max) < 0.01)
+                  || (normal_y < -0.99 && abs(y - u.cut_y_min) < 0.01);
+        let exposed_by_solo = solo && !ghost && (face_flags & 2u) != 0u;
+        if (!at_cut && !exposed_by_solo) {
+            discard;
+        }
+    }
+    return owner_y;
+}
+
+fn shade(in: VOut, ghost: bool) -> vec4<f32> {
     let ddx = dpdx(in.uv) * in.slot.zw;
     let ddy = dpdy(in.uv) * in.slot.zw;
+    let n = normalize(in.normal);
+    let owner_y = visible_layer(in.world_pos, n, in.face_flags, in.block, ghost);
     var texel: vec4<f32>;
     if (in.uv.x < 0.0) {
         let center = in.slot.xy + 0.5 * in.slot.zw;
@@ -1318,17 +1413,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let clay_albedo = vec3<f32>(0.910, 0.886, 0.843);
     let base_rgb = mix(texel.rgb, clay_albedo, u.sun_color.w);
     let ao = select(1.0, in.ao, u.ao_enabled != 0u);
-    let n = normalize(in.normal);
     let hemi = mix(u.ground_color.rgb, u.sky_color.rgb, n.y * 0.5 + 0.5);
     let ndotl = max(dot(n, normalize(u.sun_dir.xyz)), 0.0);
     let env_light = hemi * u.sky_color.w + u.sun_color.rgb * ndotl;
     let effective_shade = mix(vec3<f32>(in.shade * ao) * env_light, vec3<f32>(1.0), in.emission);
     var c = base_rgb * effective_shade;
     // TRANSLUCENT_HOOK
+    if (u.guide_y > -1e20) {
+        c = base_rgb;
+    }
     if (in.block == u.highlight) {
         c = mix(c, vec3<f32>(0.851, 0.467, 0.259), 0.5);
     }
-    return vec4<f32>(OUTPUT, 1.0);
+    c *= select(1.0, 0.45, owner_y < u.guide_y);
+    return vec4<f32>(OUTPUT, select(1.0, 0.12, ghost));
+}
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> {
+    return shade(in, false);
+}
+
+@fragment
+fn fs_ghost(in: VOut) -> @location(0) vec4<f32> {
+    return shade(in, true);
 }
 "#;
 
@@ -1511,7 +1619,11 @@ pub struct SceneResources {
     overlay: Vec<OverlayBatch>,
     cad: CadPipelines,
     cad_buffer: Option<wgpu::Buffer>,
+    preview_tiles: Arc<[PreviewTile]>,
+    preview_buffer: Option<(wgpu::Buffer, u32)>,
     cad_ranges: [Range<u32>; 3],
+    xray_pipeline: wgpu::RenderPipeline,
+    xray_translucent_pipeline: wgpu::RenderPipeline,
     brush_pipeline: wgpu::RenderPipeline,
     brush_mesh: Arc<[OverlayVertex]>,
     brush_buffer: Option<wgpu::Buffer>,
@@ -1628,51 +1740,56 @@ impl SceneResources {
             label: Some("cantera translucent"),
             source: wgpu::ShaderSource::Wgsl(translucent_shader().replace("OUTPUT", output).into()),
         });
-        let translucent_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("cantera translucent"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &translucent_shader_module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x3,
-                        1 => Float32x2,
-                        2 => Float32x4,
-                        3 => Float32,
-                        4 => Uint32,
-                        5 => Uint32
-                    ],
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &translucent_shader_module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(translucent_blend()),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let blended = |module, entry, cull_mode| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("cantera translucent"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![
+                            0 => Float32x3,
+                            1 => Float32x2,
+                            2 => Float32x4,
+                            3 => Float32,
+                            4 => Uint32,
+                            5 => Uint32
+                        ],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(translucent_blend()),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let translucent_pipeline = blended(&translucent_shader_module, "fs", None);
+        let xray_pipeline = blended(&shader, "fs_ghost", Some(wgpu::Face::Back));
+        let xray_translucent_pipeline = blended(&translucent_shader_module, "fs_ghost", None);
         let cad_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("cantera CAD"),
             bind_group_layouts: &[Some(&uniform_layout)],
@@ -1962,7 +2079,11 @@ impl SceneResources {
             overlay: Vec::new(),
             cad,
             cad_buffer: None,
+            preview_tiles: Arc::default(),
+            preview_buffer: None,
             cad_ranges: [0..0, 0..0, 0..0],
+            xray_pipeline,
+            xray_translucent_pipeline,
             brush_pipeline,
             brush_mesh: Arc::default(),
             brush_buffer: None,
@@ -2315,13 +2436,43 @@ impl SceneResources {
         }
     }
 
+    fn update_terrain_preview(&mut self, device: &wgpu::Device, tiles: &Arc<[PreviewTile]>) {
+        if Arc::ptr_eq(&self.preview_tiles, tiles)
+            || (self.preview_tiles.is_empty() && tiles.is_empty())
+        {
+            return;
+        }
+        self.preview_tiles = Arc::clone(tiles);
+        self.preview_buffer = (!tiles.is_empty()).then(|| {
+            let mut vertices = Vec::new();
+            for tile in tiles.iter() {
+                let color = rgb(tile.color);
+                for (face, shade) in [(0, 0.72), (1, 0.72), (2, 1.0), (4, 0.83), (5, 0.83)] {
+                    let [r, g, b] = color.map(|channel| channel * shade);
+                    vertices.extend(cad_vertices(
+                        [0, 1, 2, 0, 2, 3].map(|i| {
+                            tile.min + Vec3::from(CORNERS[face][i]) * (tile.max - tile.min)
+                        }),
+                        [r, g, b, 0.85],
+                    ));
+                }
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cantera terrain preview"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, vertices.len() as u32)
+        });
+    }
+
     fn paint_grid(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.cad.grid);
         pass.set_bind_group(0, &self.uniform_group, &[]);
         pass.draw(0..4, 0..1);
     }
 
-    fn paint_blocks(&self, pass: &mut wgpu::RenderPass<'_>, view_proj: Mat4) {
+    fn paint_blocks(&self, pass: &mut wgpu::RenderPass<'_>, view_proj: Mat4, xray: bool) {
         let Some(atlas) = &self.atlas_group else {
             self.paint_grid(pass);
             return;
@@ -2338,6 +2489,24 @@ impl SceneResources {
             pass.draw_indexed(0..chunk.index_count, 0, 0..1);
         }
         self.paint_grid(pass);
+        if xray {
+            pass.set_bind_group(0, &self.uniform_group, &[]);
+            pass.set_bind_group(1, atlas, &[]);
+            for (translucent, pipeline) in [
+                (false, &self.xray_pipeline),
+                (true, &self.xray_translucent_pipeline),
+            ] {
+                pass.set_pipeline(pipeline);
+                for ((_, layer), chunk) in &self.chunks {
+                    if *layer != translucent || !aabb_visible(view_proj, chunk.min, chunk.max) {
+                        continue;
+                    }
+                    pass.set_vertex_buffer(0, chunk.vertices.slice(..));
+                    pass.set_index_buffer(chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..chunk.index_count, 0, 0..1);
+                }
+            }
+        }
         pass.set_pipeline(&self.translucent_pipeline);
         pass.set_bind_group(0, &self.uniform_group, &[]);
         pass.set_bind_group(1, atlas, &[]);
@@ -2401,6 +2570,12 @@ pub struct SceneCallback {
     pub view_proj: Mat4,
     pub eye: Vec3,
     pub highlight: u32,
+    pub xray_solo_block: u32,
+    pub cut_y_min: f32,
+    pub cut_y_max: f32,
+    pub guide_y: f32,
+    pub terrain_preview: Arc<[PreviewTile]>,
+    pub preview_cut: Option<IBox>,
     /// Draw the original model over the blocks (opacity or split curtain).
     pub comparison: Comparison,
     /// Apply per-vertex smooth ambient occlusion in the shader.
@@ -2521,9 +2696,20 @@ impl SceneCallback {
             pad_cad1: 0.0,
             grid_eye_radius: self.eye.extend(self.grid_radius).to_array(),
             grid_color: [r, g, b, 1.0],
+            xray_solo_block: self.xray_solo_block,
+            cut_y_min: self.cut_y_min,
+            cut_y_max: self.cut_y_max,
+            guide_y: self.guide_y,
+            preview_cut_min: self
+                .preview_cut
+                .map_or([0.0; 4], |b| b.min.as_vec3().extend(1.0).to_array()),
+            preview_cut_max: self.preview_cut.map_or([0.0; 4], |b| {
+                (b.max + IVec3::ONE).as_vec3().extend(1.0).to_array()
+            }),
         };
         queue.write_buffer(&scene.uniforms, 0, bytemuck::bytes_of(&u));
         scene.upload_cad(device, queue, self);
+        scene.update_terrain_preview(device, &self.terrain_preview);
 
         if scene.atlas_group.is_none()
             || !self.bloom_enabled
@@ -2619,11 +2805,17 @@ impl SceneCallback {
     }
 
     fn paint_scene(&self, pass: &mut wgpu::RenderPass<'_>, scene: &SceneResources) {
-        scene.paint_blocks(pass, self.view_proj);
+        scene.paint_blocks(pass, self.view_proj, self.xray_solo_block != NO_HIGHLIGHT);
         if matches!(self.comparison, Comparison::Opacity(opacity) if opacity > 0.0)
             && !scene.overlay.is_empty()
         {
             scene.paint_original(pass);
+        }
+        if let Some((buffer, count)) = &scene.preview_buffer {
+            pass.set_pipeline(&scene.cad.preview);
+            pass.set_bind_group(0, &scene.uniform_group, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..*count, 0..1);
         }
         if let Some(vertices) = scene
             .preview_ghost
@@ -2687,7 +2879,7 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
                 }
                 if let Some([x, y, w, h]) = blocks {
                     pass.set_scissor_rect(x, y, w, h);
-                    scene.paint_blocks(pass, self.view_proj);
+                    scene.paint_blocks(pass, self.view_proj, self.xray_solo_block != NO_HIGHLIGHT);
                     if let Some(vertices) = &scene.preview_ghost {
                         pass.set_pipeline(&scene.ghost_pipeline);
                         pass.set_bind_group(0, &scene.uniform_group, &[]);
@@ -3194,6 +3386,12 @@ mod tests {
                     view_proj,
                     eye,
                     highlight: NO_HIGHLIGHT,
+                    xray_solo_block: NO_HIGHLIGHT,
+                    cut_y_min: f32::NEG_INFINITY,
+                    cut_y_max: f32::INFINITY,
+                    guide_y: f32::NEG_INFINITY,
+                    terrain_preview: Arc::default(),
+                    preview_cut: None,
                     ao_enabled: true,
                     atmosphere: preset.params(),
                     bloom_enabled: true,

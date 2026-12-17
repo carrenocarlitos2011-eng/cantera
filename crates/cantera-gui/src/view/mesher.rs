@@ -77,6 +77,10 @@ pub trait Voxels {
     fn fluid(&self, _block: u32) -> Option<(cantera_core::model::Fluid, u8)> {
         None
     }
+    fn inspection_faces(&self) -> bool {
+        false
+    }
+
     fn fluid_only(&self, _block: u32) -> bool {
         false
     }
@@ -141,6 +145,7 @@ pub struct Shaped<'a> {
     fluids: Vec<(Option<(Fluid, u8)>, bool)>,
     models: Vec<Option<Arc<BakedModel>>>,
     data_version: i32,
+    inspection_faces: bool,
 }
 
 impl<'a> Shaped<'a> {
@@ -162,11 +167,20 @@ impl<'a> Shaped<'a> {
                 .collect(),
             models: block_models(),
             data_version,
+            inspection_faces: false,
         }
+    }
+    pub fn with_inspection_faces(mut self) -> Self {
+        self.inspection_faces = true;
+        self
     }
 }
 
 impl Voxels for Shaped<'_> {
+    fn inspection_faces(&self) -> bool {
+        self.inspection_faces
+    }
+
     fn fluid(&self, block: u32) -> Option<(Fluid, u8)> {
         match self.fluids.get(block as usize) {
             Some(f) => f.0,
@@ -257,6 +271,10 @@ pub struct BoxQuad {
     pub scale: u8,
     /// Per-vertex ambient occlusion levels (`0..=3`) matching `CORNERS[face]`.
     pub ao: [u8; 4],
+    /// A face normally occluded by a neighboring block.
+    pub hidden: bool,
+    /// The occluding neighbor is a different material.
+    pub material_boundary: bool,
 }
 
 impl BoxQuad {
@@ -282,6 +300,8 @@ impl BoxQuad {
             span,
             scale,
             ao: [3; 4],
+            hidden: false,
+            material_boundary: false,
         }
     }
 
@@ -295,6 +315,8 @@ impl BoxQuad {
             span: [1, 1],
             scale: 1,
             ao: [3; 4],
+            hidden: false,
+            material_boundary: false,
         }
     }
 
@@ -445,14 +467,18 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         *solids[i].get_or_insert_with(|| solid_of(v, block))
     };
     // Whether the neighbor across face `face` of the cell at `local` hides it.
-    let hidden = |local: IVec3, face: usize, solid: &mut dyn FnMut(u32) -> Solid| -> bool {
+    let occluder = |local: IVec3, face: usize, solid: &mut dyn FnMut(u32) -> Solid| -> u32 {
         let n = local + FACE_DIRS[face];
         let next = if n.cmpge(IVec3::ZERO).all() && n.cmplt(IVec3::splat(SIDE)).all() {
             cells[index_of(n)]
         } else {
             v.block(base + n)
         };
-        next != 0 && solid(next).occludes[face ^ 1]
+        if next != 0 && solid(next).occludes[face ^ 1] {
+            next
+        } else {
+            0
+        }
     };
 
     // Preload 18×18×18 full-occluder bitmask (bit `x + 1` in `ocl[(y + 1) * 18 + (z + 1)]`)
@@ -526,6 +552,8 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
     struct MaskCell {
         block: u32,
         ao: [u8; 4],
+        hidden: bool,
+        material_boundary: bool,
     }
     let mut mask = [None::<MaskCell>; (SIDE * SIDE) as usize];
     for (face, &dir) in FACE_DIRS.iter().enumerate() {
@@ -544,9 +572,21 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     l[v_axis] = b;
                     let local = IVec3::from_array(l);
                     let block = cells[index_of(local)];
-                    let visible =
-                        block != 0 && solid(block).cube && !hidden(local, face, &mut solid);
-                    if visible {
+                    let mut entry = None;
+                    if block != 0 && solid(block).cube {
+                        let neighbor = occluder(local, face, &mut solid);
+                        if neighbor != 0 {
+                            if v.inspection_faces() && (neighbor != block || d == 1) {
+                                entry = Some(MaskCell {
+                                    block,
+                                    ao: [3; 4],
+                                    hidden: true,
+                                    material_boundary: neighbor != block,
+                                });
+                            }
+                            mask[(a + b * SIDE) as usize] = entry;
+                            continue;
+                        }
                         let n = local + dir;
                         let mut ao = [3u8; 4];
                         for (i, &(su, sv)) in corner_signs.iter().enumerate() {
@@ -562,10 +602,14 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                                 ocl_at(&ocl, p_c),
                             );
                         }
-                        mask[(a + b * SIDE) as usize] = Some(MaskCell { block, ao });
-                    } else {
-                        mask[(a + b * SIDE) as usize] = None;
+                        entry = Some(MaskCell {
+                            block,
+                            ao,
+                            hidden: false,
+                            material_boundary: false,
+                        });
                     }
+                    mask[(a + b * SIDE) as usize] = entry;
                 }
             }
             for b in 0..SIDE {
@@ -597,16 +641,17 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
                     l[d] = s;
                     l[u] = a;
                     l[v_axis] = b;
-                    quads.push(Quad::Box(
-                        BoxQuad::merged_cube_face(
-                            base + IVec3::from_array(l),
-                            face as u8,
-                            cell.block,
-                            [w as u16, h as u16],
-                            1,
-                        )
-                        .with_ao(cell.ao),
-                    ));
+                    let mut quad = BoxQuad::merged_cube_face(
+                        base + IVec3::from_array(l),
+                        face as u8,
+                        cell.block,
+                        [w as u16, h as u16],
+                        1,
+                    )
+                    .with_ao(cell.ao);
+                    quad.hidden = cell.hidden;
+                    quad.material_boundary = cell.material_boundary;
+                    quads.push(Quad::Box(quad));
                     a += w;
                 }
             }
@@ -636,7 +681,9 @@ pub fn mesh_chunk(v: &impl Voxels, key: IVec3) -> Vec<Quad> {
         }
         if let Some(model) = v.model_at(block, cell).or_else(|| v.model(block)) {
             for (k, q) in model.quads.iter().enumerate() {
-                if q.cull.is_some_and(|f| hidden(local, f.index(), &mut solid)) {
+                if q.cull
+                    .is_some_and(|f| occluder(local, f.index(), &mut solid) != 0)
+                {
                     continue;
                 }
                 quads.push(Quad::Free {

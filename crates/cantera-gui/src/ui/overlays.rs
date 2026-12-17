@@ -13,12 +13,12 @@ use crate::tools::{
 use crate::ui_kit;
 use crate::view::camera::{GizmoAxis, NavMode, ProjectionMode};
 use crate::view::pick::{
-    axis_position, box_handles, neighbor, pick, pick_box_handle, pick_control_node,
+    axis_position, box_handles, neighbor, pick, pick_box_handle, pick_control_node, pick_where,
     resize_box_handle, Hit, Ray,
 };
 use crate::view::render::{
     dimension_rulers, ghost_blocks, ghost_vertices, screen_pos, AtmospherePreset, CadBox, CadGizmo,
-    Comparison, OverlayVertex, SceneCallback,
+    Comparison, OverlayVertex, SceneCallback, NO_HIGHLIGHT,
 };
 use cantera_world::{BlockId, IBox, Orient};
 use eframe::egui::{self, Color32, Rect, Sense};
@@ -196,6 +196,32 @@ fn selection_size(sel: Selection, s: &crate::i18n::Strings) -> String {
         sel.len(),
         s.cells_unit
     )
+}
+
+/// Interactive Y range, expressed as inclusive block layer indices.
+#[derive(Default)]
+pub(crate) struct Cutaway {
+    enabled: bool,
+    guide: bool,
+    range: Option<[i32; 2]>,
+    dragging: Option<usize>,
+    counts: Option<LayerCounts>,
+}
+
+struct LayerCounts {
+    revision: u64,
+    y: i32,
+    blocks: std::collections::BTreeMap<BlockId, u64>,
+}
+
+impl Cutaway {
+    pub fn active(&self) -> bool {
+        self.enabled || self.guide
+    }
+
+    fn layers(&self) -> Option<[i32; 2]> {
+        self.active().then_some(self.range).flatten()
+    }
 }
 
 impl CanteraApp {
@@ -913,7 +939,18 @@ impl CanteraApp {
             pal.viewport_bottom,
         ));
         self.banners(&ctx, rect, &pal);
-        if self.project.world.is_none() {
+        let (terrain_preview, preview_cut) = if let Some(dialog) =
+            self.terrain.as_ref().filter(|dialog| {
+                dialog.tab == crate::panels::terrain::TerrainTab::Generate && dialog.map.live
+            }) {
+            (dialog.map.preview(), dialog.map.preview_cut())
+        } else if self.weather.open {
+            (self.weather_map.preview(), None)
+        } else {
+            (Default::default(), None)
+        };
+        if self.project.world.is_none() && terrain_preview.is_empty() {
+            self.terrain_preview_visible = false;
             self.empty_state(ui, rect, &pal);
             return;
         }
@@ -927,6 +964,45 @@ impl CanteraApp {
         if self.camera != self.camera_rig.current {
             self.camera_rig.snap(self.camera);
         }
+        if !self.terrain_preview_visible && !terrain_preview.is_empty() {
+            let (min, max) = terrain_preview.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(min, max), tile| (min.min(tile.min), max.max(tile.max)),
+            );
+            let mut camera = crate::view::camera::OrbitCamera::framing((max - min).as_uvec3());
+            camera.target = (min + max) * 0.5;
+            self.camera_rig.set_goal(camera);
+        }
+        let preview_enabled = self.terrain.as_ref().is_some_and(|dialog| {
+            dialog.tab == crate::panels::terrain::TerrainTab::Generate && dialog.map.live
+        }) || (self.weather.open && self.weather_map.live);
+        self.terrain_preview_visible =
+            preview_enabled && (self.terrain_preview_visible || !terrain_preview.is_empty());
+        let bounds = self.viewport_bounds();
+        if let Some(bounds) = bounds {
+            self.cutaway_controls(&ctx, rect, &pal, bounds);
+        }
+        let layers = self.cutaway.layers();
+        let solo = self.active_xray();
+        if layers.is_some() || solo.is_some() {
+            self.update_lod();
+        }
+        let pick_cell = |world: &cantera_world::EditedWorld, origin, dir| {
+            let mut bounds = bounds?;
+            if layers.is_none() && solo.is_none() {
+                return pick(world, bounds, origin, dir);
+            }
+            if let Some([min, max]) = layers {
+                bounds.min.y = min;
+                bounds.max.y = max;
+            }
+            pick_where(bounds, origin, dir, |cell| {
+                let block = world.get(cell);
+                !block.is_air()
+                    && layers.is_none_or(|[min, max]| (min..=max).contains(&cell.y))
+                    && solo.is_none_or(|id| block.index() == id)
+            })
+        };
 
         // Orbit / Pan / Zoom / WASD Fly / Alt+Wheel Brush
         let primary = egui::PointerButton::Primary;
@@ -1047,7 +1123,7 @@ impl CanteraApp {
         });
         let hover = ray.and_then(|(origin, dir)| {
             let world = self.project.world.as_ref()?;
-            pick(world, world.bounds()?, origin, dir)
+            pick_cell(world, origin, dir)
         });
         let sample =
             hover.and_then(|hit| Some((hit.cell, self.project.world.as_ref()?.get(hit.cell))));
@@ -1098,7 +1174,7 @@ impl CanteraApp {
                         face: stroke.first.face,
                     })
                 } else {
-                    pick(&stroke.surface, stroke.surface.bounds()?, origin, dir)
+                    pick_cell(&stroke.surface, origin, dir)
                 }
             })
         } else {
@@ -1168,8 +1244,11 @@ impl CanteraApp {
         if self.atmosphere_t < 1.0 {
             ctx.request_repaint();
         }
-        let bounds = self.viewport_bounds();
-        let comparison = self.comparison(ui, rect, &pal);
+        let comparison = if layers.is_some() || solo.is_some() || !terrain_preview.is_empty() {
+            Comparison::Off
+        } else {
+            self.comparison(ui, rect, &pal)
+        };
         let split = match comparison {
             Comparison::Split(split_x) => Some(egui::lerp(rect.x_range(), split_x)),
             Comparison::Off | Comparison::Opacity(_) => None,
@@ -1236,11 +1315,22 @@ impl CanteraApp {
             SceneCallback {
                 view_proj,
                 eye: self.camera.eye(),
-                highlight: self.highlight,
+                highlight: self.hover_highlight_block.unwrap_or(self.highlight),
+                xray_solo_block: solo.unwrap_or(NO_HIGHLIGHT),
+                cut_y_min: layers.map_or(f32::NEG_INFINITY, |[min, _]| min as f32),
+                cut_y_max: layers.map_or(f32::INFINITY, |[_, max]| max as f32 + 1.0),
+                guide_y: layers
+                    .filter(|_| self.cutaway.guide)
+                    .map_or(f32::NEG_INFINITY, |[_, max]| max as f32),
+                terrain_preview,
+                preview_cut,
                 comparison,
                 ao_enabled: self.ao_enabled,
                 atmosphere,
-                bloom_enabled: self.bloom_enabled,
+                bloom_enabled: self.bloom_enabled
+                    && layers.is_none()
+                    && solo.is_none()
+                    && preview_cut.is_none(),
                 water_time: 0.0,
                 brush_mesh: std::sync::Arc::clone(&self.brush_preview.vertices),
                 ghost_mesh: Arc::clone(&self.viewport_edit.ghost),
@@ -1295,6 +1385,27 @@ impl CanteraApp {
                 }
                 ctx.request_repaint();
             }
+        }
+        if let Some(cell) = self.diagnostic_hover {
+            let t = now as f32 * 5.0;
+            let center = cell.as_vec3() + Vec3::splat(0.5);
+            let radius = 0.7 + 0.14 * t.sin();
+            let points: Vec<_> = (0..=40)
+                .map(|index| {
+                    let angle = index as f32 * std::f32::consts::TAU / 40.0;
+                    screen_pos(
+                        rect,
+                        view_proj,
+                        center + Vec3::new(angle.cos() * radius, 0.0, angle.sin() * radius),
+                    )
+                })
+                .collect();
+            for pair in points.windows(2) {
+                if let [Some(a), Some(b)] = pair {
+                    ui.painter().line_segment([*a, *b], (2.0, pal.accent));
+                }
+            }
+            ctx.request_repaint();
         }
         if let Some(pos) = pointer {
             let caption = if let Some(sel) = self
@@ -1366,6 +1477,163 @@ impl CanteraApp {
                         {
                             self.layout.right_open = true;
                         }
+                    },
+                );
+            }
+        }
+    }
+
+    fn cutaway_controls(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette, bounds: IBox) {
+        let s = self.locale.strings();
+        let lo = bounds.min.y;
+        let hi = bounds.max.y;
+        let cut = &mut self.cutaway;
+        let reset = !cut.active();
+        let mut range = cut.range.unwrap_or([lo, hi]).map(|y| y.clamp(lo, hi));
+        if reset {
+            range = [lo, hi];
+        }
+        ui_kit::floating(
+            ctx,
+            "y_cutaway",
+            rect.right_center() - egui::vec2(12.0, 0.0),
+            egui::Align2::RIGHT_CENTER,
+            rect,
+            pal,
+            |ui| {
+                ui.checkbox(&mut cut.enabled, s.cutaway);
+                ui.checkbox(&mut cut.guide, s.builder_guide);
+                if self.xray_solo_block.is_some() && ui.button(s.clear_isolation).clicked() {
+                    self.xray_solo_block = None;
+                }
+                if !cut.active() {
+                    return;
+                }
+                ui.horizontal(|ui| {
+                    let (track, response) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 104.0), Sense::click_and_drag());
+                    let track = track.shrink2(egui::vec2(0.0, 6.0));
+                    let span = (f64::from(hi) - f64::from(lo)).max(1.0);
+                    let y_at = |layer| {
+                        track.bottom()
+                            - ((f64::from(layer) - f64::from(lo)) / span) as f32 * track.height()
+                    };
+                    if let Some(pointer) = response.interact_pointer_pos() {
+                        let fraction =
+                            ((track.bottom() - pointer.y) / track.height()).clamp(0.0, 1.0);
+                        let y = (f64::from(lo) + f64::from(fraction) * span).round() as i32;
+                        if response.drag_started() || response.clicked() {
+                            let upper = (pointer.y - y_at(range[1])).abs();
+                            let lower = (pointer.y - y_at(range[0])).abs();
+                            cut.dragging = Some(usize::from(
+                                upper < lower || (upper == lower && y >= range[1]),
+                            ));
+                        }
+                        if let Some(handle) = cut.dragging {
+                            if response.dragged() || response.clicked() {
+                                range[handle] = if handle == 0 {
+                                    y.clamp(lo, range[1])
+                                } else {
+                                    y.clamp(range[0], hi)
+                                };
+                            }
+                        }
+                    }
+                    if response.drag_stopped() || response.clicked() {
+                        cut.dragging = None;
+                    }
+                    let x = track.center().x;
+                    ui.painter().line_segment(
+                        [egui::pos2(x, track.top()), egui::pos2(x, track.bottom())],
+                        (2.0, pal.border),
+                    );
+                    ui.painter().line_segment(
+                        [egui::pos2(x, y_at(range[0])), egui::pos2(x, y_at(range[1]))],
+                        (3.0, pal.accent),
+                    );
+                    for y in range {
+                        ui.painter()
+                            .circle_filled(egui::pos2(x, y_at(y)), 5.0, pal.accent);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(s.cutaway_max);
+                        let min = range[0];
+                        ui.add(egui::DragValue::new(&mut range[1]).range(min..=hi));
+                        ui.label(s.cutaway_min);
+                        let max = range[1];
+                        ui.add(egui::DragValue::new(&mut range[0]).range(lo..=max));
+                    });
+                });
+                if cut.guide {
+                    let (up, down) = if ctx.egui_wants_keyboard_input() {
+                        (false, false)
+                    } else {
+                        ctx.input(|i| {
+                            (
+                                i.key_pressed(egui::Key::PageUp),
+                                i.key_pressed(egui::Key::PageDown),
+                            )
+                        })
+                    };
+                    let up = ui
+                        .add_enabled(range[1] < hi, egui::Button::new(s.layer_up))
+                        .clicked()
+                        || up;
+                    let down = ui
+                        .add_enabled(range[1] > lo, egui::Button::new(s.layer_down))
+                        .clicked()
+                        || down;
+                    range[1] = range[1]
+                        .saturating_add(i32::from(up) - i32::from(down))
+                        .clamp(lo, hi);
+                    range[0] = range[0].min(range[1]);
+                }
+            },
+        );
+        cut.range = Some(range);
+        if cut.guide {
+            let y = range[1];
+            if cut
+                .counts
+                .as_ref()
+                .is_none_or(|counts| counts.revision != self.project.revision || counts.y != y)
+            {
+                cut.counts = Some(LayerCounts {
+                    revision: self.project.revision,
+                    y,
+                    blocks: self
+                        .project
+                        .world
+                        .as_ref()
+                        .map_or_else(Default::default, |world| {
+                            cantera_render::layer_material_counts(world, y)
+                        }),
+                });
+            }
+            if let Some(counts) = &cut.counts {
+                let catalog = cantera_core::catalog::active();
+                ui_kit::floating(
+                    ctx,
+                    "builder_materials",
+                    rect.left_bottom() + egui::vec2(64.0, -12.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    rect,
+                    pal,
+                    |ui| {
+                        ui.strong(format!("{} · Y {y}", s.layer_materials));
+                        egui::ScrollArea::vertical()
+                            .max_height((rect.height() * 0.25).max(48.0))
+                            .show(ui, |ui| {
+                                if counts.blocks.is_empty() {
+                                    ui.weak(s.empty_layers_title);
+                                }
+                                for (block, count) in &counts.blocks {
+                                    let block = catalog
+                                        .names()
+                                        .display_block(&block.name(), self.locale.ui_lang());
+                                    ui.label(format!("{count} × {block}"));
+                                }
+                            });
                     },
                 );
             }

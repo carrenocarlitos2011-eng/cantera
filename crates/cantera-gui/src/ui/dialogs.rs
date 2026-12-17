@@ -820,6 +820,10 @@ impl CanteraApp {
             return;
         }
         let s = self.locale.strings();
+        let region = self
+            .selection
+            .map(|sel| IBox::new(sel.min(), sel.max()))
+            .or_else(|| self.viewport_bounds());
         let mut open = true;
         let mut apply = false;
         egui::Window::new(s.weather.trim_end_matches('…'))
@@ -848,6 +852,10 @@ impl CanteraApp {
                     ui.label(s.seed);
                     ui.add(egui::DragValue::new(&mut d.seed));
                 });
+                if let (Some(world), Some(region)) = (&self.project.world, region) {
+                    self.weather_map
+                        .weather(ui, s, world, self.project.revision, region, d);
+                }
                 ui.weak(s.tools_region_hint);
                 ui.separator();
                 apply = ui.button(s.apply).clicked();
@@ -1008,7 +1016,10 @@ impl CanteraApp {
                             ui.end_row();
                         }
                     });
-                if d.tab != TerrainTab::Generate {
+                if d.tab == TerrainTab::Generate {
+                    p.water_level = d.water.then_some(d.water_level);
+                    d.map.terrain(ui, s, p);
+                } else {
                     ui.weak(s.terrain_region_hint);
                 }
                 if let Some(e) = &d.error {

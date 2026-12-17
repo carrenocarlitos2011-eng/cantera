@@ -32,6 +32,15 @@ fn entry_face(axis: usize, dir: f32) -> u8 {
 /// The first solid cell along the ray. Only cells of `bounds` grown by one
 /// block are walked: nothing lies past them.
 pub fn pick(v: &impl Voxels, bounds: IBox, origin: Vec3, dir: Vec3) -> Option<Hit> {
+    pick_where(bounds, origin, dir, |cell| v.block(cell) != 0)
+}
+
+pub fn pick_where(
+    bounds: IBox,
+    origin: Vec3,
+    dir: Vec3,
+    solid: impl Fn(IVec3) -> bool,
+) -> Option<Hit> {
     let (first, last) = (bounds.min - IVec3::ONE, bounds.max + IVec3::ONE);
     let (lo, hi) = (first.as_vec3(), (last + IVec3::ONE).as_vec3());
     if !(origin.is_finite() && dir.is_finite()) || dir == Vec3::ZERO {
@@ -80,7 +89,7 @@ pub fn pick(v: &impl Voxels, bounds: IBox, origin: Vec3, dir: Vec3) -> Option<Hi
         };
     }
     loop {
-        if v.block(cell) != 0 {
+        if solid(cell) {
             return Some(Hit { cell, face });
         }
         let a = arg(t_max, true);

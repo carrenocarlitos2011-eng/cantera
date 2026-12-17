@@ -11,7 +11,7 @@ use cantera_world::{
 /// Fill blocks under the top one, as `World.terrain` does by default.
 const FILL_DEPTH: i32 = 3;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TerrainParams {
     /// Columns along x and z.
     pub size: [u32; 2],
@@ -29,6 +29,20 @@ pub struct TerrainParams {
     pub water_level: Option<i32>,
     /// Remove existing blocks above each column's generated surface.
     pub clear_above: bool,
+}
+
+impl TerrainParams {
+    pub(crate) fn height(&self, noise: f32) -> i32 {
+        (self.origin.y as f64 + self.base as f64 + f64::from(noise) * self.amplitude).round() as i32
+    }
+
+    pub(crate) fn height_at(&self, x: f64, z: f64) -> i32 {
+        self.height(self.noise.at(x, z) as f32)
+    }
+
+    pub(crate) fn water_surface(&self) -> Option<i32> {
+        self.water_level.filter(|&level| level >= self.origin.y)
+    }
 }
 
 impl Default for TerrainParams {
@@ -93,6 +107,7 @@ pub struct TerrainDialog {
     pub depth: i32,
     pub block: String,
     pub error: Option<String>,
+    pub(crate) map: crate::ui::terrain_map::TerrainMap,
 }
 
 impl Default for TerrainDialog {
@@ -107,6 +122,7 @@ impl Default for TerrainDialog {
             depth: 1,
             block: "sand".into(),
             error: None,
+            map: Default::default(),
         }
     }
 }
@@ -154,9 +170,7 @@ pub fn terrain_edit(world: &EditedWorld, region: IBox, op: &TerrainOp) -> Result
                     .noise
                     .grid(cols.x0 as i64, cols.z0 as i64, cols.nx, cols.nz)
                     .iter()
-                    .map(|&n| {
-                        (p.origin.y as f64 + p.base as f64 + n as f64 * p.amplitude).round() as i32
-                    })
+                    .map(|&n| p.height(n))
                     .collect();
                 if p.clear_above && !cols.is_empty() {
                     if let Some(bounds) = w.bounds() {

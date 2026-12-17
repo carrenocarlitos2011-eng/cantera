@@ -233,6 +233,8 @@ impl CanteraApp {
         let mut action_replace: Option<String> = None;
         let mut action_exclude: Option<String> = None;
         let mut action_highlight: Option<u32> = None;
+        let mut hovered_block = None;
+        let mut isolate = None;
         let mut action_use_brush: Option<String> = None;
         let mut action_toggle_fav: Option<String> = None;
         let mut action_copy_id: Option<String> = None;
@@ -285,10 +287,14 @@ impl CanteraApp {
                                         &mut action_replace,
                                         &mut action_exclude,
                                         &mut action_highlight,
+                                        &mut isolate,
                                         &mut action_use_brush,
                                         &mut action_toggle_fav,
                                         &mut action_copy_id,
                                     );
+                                    if r.contains_pointer() {
+                                        hovered_block = self.block_ref(id);
+                                    }
                                     if r.clicked() {
                                         clicked = Some(id.clone());
                                     }
@@ -334,10 +340,14 @@ impl CanteraApp {
                                         &mut action_replace,
                                         &mut action_exclude,
                                         &mut action_highlight,
+                                        &mut isolate,
                                         &mut action_use_brush,
                                         &mut action_toggle_fav,
                                         &mut action_copy_id,
                                     );
+                                    if r.contains_pointer() {
+                                        hovered_block = self.block_ref(id);
+                                    }
                                     if r.clicked() {
                                         clicked = Some(id.clone());
                                     }
@@ -403,6 +413,27 @@ impl CanteraApp {
                                             egui::FontId::monospace(10.0),
                                             pal.text_weak,
                                         );
+                                        let block = self.block_ref(id);
+                                        if resp.contains_pointer() {
+                                            hovered_block = block;
+                                        }
+                                        if let Some(block) = block.filter(|&block| {
+                                            resp.contains_pointer()
+                                                || self.xray_solo_block == Some(block)
+                                        }) {
+                                            let button = Rect::from_min_size(
+                                                rect.right_top() - egui::vec2(22.0, -2.0),
+                                                egui::vec2(20.0, 18.0),
+                                            );
+                                            ui.scope_builder(
+                                                egui::UiBuilder::new().max_rect(button),
+                                                |ui| {
+                                                    if self.isolate_button(ui, block) {
+                                                        isolate = Some(block);
+                                                    }
+                                                },
+                                            );
+                                        }
                                         let display = names.display_block(id, lang);
                                         resp.clone().on_hover_ui(|ui| {
                                             ui.strong(&display);
@@ -450,6 +481,14 @@ impl CanteraApp {
                 self.request_convert(false);
             }
         }
+        self.hover_highlight_block = hovered_block;
+        self.held_xray_block = ui
+            .input(|i| i.modifiers.alt)
+            .then_some(hovered_block)
+            .flatten();
+        if let Some(block) = isolate {
+            self.xray_solo_block = (self.xray_solo_block != Some(block)).then_some(block);
+        }
         if let Some(r_id) = action_highlight {
             self.highlight = if self.highlight == r_id {
                 NO_HIGHLIGHT
@@ -484,6 +523,7 @@ impl CanteraApp {
         action_replace: &mut Option<String>,
         action_exclude: &mut Option<String>,
         action_highlight: &mut Option<u32>,
+        isolate: &mut Option<u32>,
         action_use_brush: &mut Option<String>,
         action_toggle_fav: &mut Option<String>,
         action_copy_id: &mut Option<String>,
@@ -511,12 +551,17 @@ impl CanteraApp {
             },
         );
         // Inline hover/selected actions on the right (zero layout shift!)
-        if row.hovered() || selected {
+        if row.contains_pointer()
+            || selected
+            || self
+                .xray_solo_block
+                .is_some_and(|b| Some(b) == self.block_ref(id))
+        {
             let b_ref = self.block_ref(id);
             let is_hi = b_ref.is_some() && b_ref == Some(self.highlight);
             let btn_rect = Rect::from_min_max(
                 egui::pos2(
-                    (row.rect.right() - 78.0).max(row.rect.left()),
+                    (row.rect.right() - 100.0).max(row.rect.left()),
                     row.rect.top() + 2.0,
                 ),
                 egui::pos2(row.rect.right() - 2.0, row.rect.bottom() - 2.0),
@@ -539,6 +584,9 @@ impl CanteraApp {
                         *action_replace = Some(id.to_string());
                     }
                     if let Some(r_id) = b_ref {
+                        if self.isolate_button(ui, r_id) {
+                            *isolate = Some(r_id);
+                        }
                         if ui
                             .selectable_label(
                                 is_hi,
@@ -575,6 +623,15 @@ impl CanteraApp {
             }
         });
         row
+    }
+
+    fn isolate_button(&self, ui: &mut egui::Ui, block: u32) -> bool {
+        ui.selectable_label(
+            self.xray_solo_block == Some(block),
+            ui_kit::icon(egui_phosphor::regular::EYE),
+        )
+        .on_hover_text(self.locale.strings().isolate_material)
+        .clicked()
     }
 
     /// Top face of a block, from the atlas.

@@ -189,6 +189,14 @@ pub struct CanteraApp {
     pub(crate) preview_limited: bool,
     pub(crate) show_warnings: bool,
     pub(crate) highlight: u32,
+    pub(crate) hover_highlight_block: Option<u32>,
+    pub(crate) xray_solo_block: Option<u32>,
+    pub(crate) held_xray_block: Option<u32>,
+    pub(crate) diagnostic_hover: Option<IVec3>,
+    pub(crate) blueprint: crate::ui::blueprint::Blueprint,
+    pub(crate) cutaway: crate::ui::overlays::Cutaway,
+    pub(crate) weather_map: crate::ui::terrain_map::TerrainMap,
+    pub(crate) terrain_preview_visible: bool,
     pub(crate) ao_enabled: bool,
     pub(crate) atmosphere: AtmospherePreset,
     pub(crate) atmosphere_from: AtmosphereParams,
@@ -481,6 +489,14 @@ impl CanteraApp {
             preview_limited: false,
             show_warnings: false,
             highlight: NO_HIGHLIGHT,
+            hover_highlight_block: None,
+            xray_solo_block: None,
+            held_xray_block: None,
+            diagnostic_hover: None,
+            blueprint: Default::default(),
+            cutaway: Default::default(),
+            weather_map: Default::default(),
+            terrain_preview_visible: false,
             ao_enabled: true,
             atmosphere: AtmospherePreset::default(),
             atmosphere_from: AtmosphereParams::from_preset(AtmospherePreset::default()),
@@ -1038,7 +1054,10 @@ impl CanteraApp {
                     self.lod_cache.insert((chunk, step), quads);
                     let current = *self.chunk_lod.get(&chunk).unwrap_or(&1);
                     let center = (chunk * SIDE).as_vec3() + Vec3::splat(SIDE as f32 * 0.5);
-                    if lod_level(current, self.camera.eye().distance(center)) == step {
+                    if !self.cutaway.active()
+                        && self.active_xray().is_none()
+                        && lod_level(current, self.camera.eye().distance(center)) == step
+                    {
                         self.chunk_lod.insert(chunk, step);
                         changed.push(chunk);
                     }
@@ -1075,7 +1094,7 @@ impl CanteraApp {
                     v.data_version
                 }),
         );
-        for (chunk, quads) in mesh_keys(&shaped, dirty) {
+        for (chunk, quads) in mesh_keys(&shaped.with_inspection_faces(), dirty) {
             self.lod_cache.remove(&(chunk, 2));
             self.lod_cache.remove(&(chunk, 4));
             self.lod_pending.remove(&(chunk, 2));
@@ -1532,7 +1551,7 @@ impl CanteraApp {
                 v.data_version
             });
         std::thread::spawn(move || {
-            let chunks = mesh_all(&Shaped::with_version(&grid, dv));
+            let chunks = mesh_all(&Shaped::with_version(&grid, dv).with_inspection_faces());
             let _ = tx.send(Meshed { gen, chunks });
             ctx.request_repaint();
         });
@@ -1576,9 +1595,10 @@ impl CanteraApp {
                                 if let Some(&slot) =
                                     self.free_uvs.get(b.block as usize).and_then(|u| u.get(i))
                                 {
-                                    return cube_model_vertices_lit(
-                                        b, baked, slot, emission, is_water,
-                                    );
+                                    let mut vertices =
+                                        cube_model_vertices_lit(b, baked, slot, emission, is_water);
+                                    crate::view::render::mark_hidden(b, &mut vertices);
+                                    return vertices;
                                 }
                             }
                         }
@@ -1682,6 +1702,10 @@ impl CanteraApp {
         self.chunks.get(&chunk).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    pub(crate) fn active_xray(&self) -> Option<u32> {
+        self.held_xray_block.or(self.xray_solo_block)
+    }
+
     pub(crate) fn update_lod(&mut self) {
         if self.meshing || self.chunks.is_empty() {
             return;
@@ -1693,7 +1717,11 @@ impl CanteraApp {
         for &chunk in self.chunks.keys() {
             let current = *self.chunk_lod.get(&chunk).unwrap_or(&1);
             let center = (chunk * SIDE).as_vec3() + half;
-            let target = lod_level(current, eye.distance(center));
+            let target = if self.cutaway.active() || self.active_xray().is_some() {
+                1
+            } else {
+                lod_level(current, eye.distance(center))
+            };
             if target == current {
                 continue;
             }
@@ -2095,7 +2123,7 @@ impl CanteraApp {
                 }),
         );
         let dirty = dirty_chunks(cells.iter().copied());
-        for (chunk, quads) in mesh_keys(&shaped, &dirty) {
+        for (chunk, quads) in mesh_keys(&shaped.with_inspection_faces(), &dirty) {
             self.lod_cache.remove(&(chunk, 2));
             self.lod_cache.remove(&(chunk, 4));
             self.lod_pending.remove(&(chunk, 2));
@@ -2543,6 +2571,9 @@ impl eframe::App for CanteraApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.hover_highlight_block = None;
+        self.held_xray_block = None;
+        self.diagnostic_hover = None;
         let appearance = AppearanceConfig {
             mode: self.theme,
             accent: self.accent,
