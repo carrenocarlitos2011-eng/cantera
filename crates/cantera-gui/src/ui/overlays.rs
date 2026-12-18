@@ -231,13 +231,20 @@ impl CanteraApp {
         }
         let s = self.locale.strings();
         let mut dismiss = false;
-        let pos = rect.center_bottom() - egui::vec2(0.0, 12.0);
+        let mut bounds = rect;
+        if self.project.world.is_some()
+            && self.toolbar.dock == crate::settings::ToolbarDock::BottomCenterDock
+        {
+            let toolbar_height = crate::ui::toolbar::toolbar_button_px(self.toolbar.size) + 26.0;
+            bounds.max.y = (bounds.max.y - toolbar_height).max(bounds.min.y);
+        }
+        let pos = bounds.center_bottom() - egui::vec2(0.0, 12.0);
         ui_kit::floating(
             ctx,
             "banners",
             pos,
             egui::Align2::CENTER_BOTTOM,
-            rect,
+            bounds,
             pal,
             |ui| {
                 ui.set_max_width((rect.width() - 48.0).max(200.0));
@@ -1488,47 +1495,6 @@ impl CanteraApp {
         self.options_pill(&ctx, rect, &pal);
         self.gizmo_widget(&ctx, rect, &pal);
         self.atmosphere_selector(&ctx, rect, &pal);
-        if !self.zen.active {
-            let s = self.locale.strings();
-            if !self.layout.left_open {
-                ui_kit::floating(
-                    &ctx,
-                    "reopen_left",
-                    rect.left_center() + egui::vec2(4.0, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    rect,
-                    &pal,
-                    |ui| {
-                        if ui
-                            .small_button(ui_kit::icon(egui_phosphor::regular::CARET_RIGHT))
-                            .on_hover_text(s.expand_panel)
-                            .clicked()
-                        {
-                            self.layout.left_open = true;
-                        }
-                    },
-                );
-            }
-            if !self.layout.right_open {
-                ui_kit::floating(
-                    &ctx,
-                    "reopen_right",
-                    rect.right_center() + egui::vec2(-4.0, 0.0),
-                    egui::Align2::RIGHT_CENTER,
-                    rect,
-                    &pal,
-                    |ui| {
-                        if ui
-                            .small_button(ui_kit::icon(egui_phosphor::regular::CARET_LEFT))
-                            .on_hover_text(s.expand_panel)
-                            .clicked()
-                        {
-                            self.layout.right_open = true;
-                        }
-                    },
-                );
-            }
-        }
     }
 
     fn drag_drop_overlay(&self, ctx: &egui::Context, rect: Rect, pal: &Palette) {

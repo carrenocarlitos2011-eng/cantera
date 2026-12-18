@@ -34,6 +34,7 @@ use crate::tools::{
 use crate::ui::catalog::CatalogState;
 use crate::ui::hud::CursorHud;
 use crate::ui::photo_studio::PhotoStudio;
+use crate::ui_kit;
 use crate::view::atlas::{
     block_keys, block_tiles, flat_tile, model_keys, model_tiles, Atlas, Sprites,
 };
@@ -2689,6 +2690,7 @@ impl eframe::App for CanteraApp {
         // Side panels get more air than egui's 8×2 default.
         let side =
             egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(12, 10));
+        let strip = side.inner_margin(egui::Margin::symmetric(5, 10));
         if self.layout.left_open || left_anim > 0.0 {
             let w = self.layout.left_width.clamp(min_side, max_side) * left_anim;
             let resp = egui::Panel::left("conversion")
@@ -2705,6 +2707,17 @@ impl eframe::App for CanteraApp {
             if self.layout.left_open && (left_anim - 1.0).abs() < 0.01 {
                 self.layout.left_width = resp.response.rect.width().clamp(min_side, max_side);
             }
+        } else if !self.zen.active {
+            egui::Panel::left("conversion_collapsed")
+                .frame(strip)
+                .resizable(false)
+                .exact_size(38.0)
+                .show(ui, |ui| {
+                    self.layout.left_open = ui
+                        .small_button(ui_kit::icon(egui_phosphor::regular::CARET_RIGHT))
+                        .on_hover_text(self.locale.strings().expand_panel)
+                        .clicked();
+                });
         }
         if self.layout.right_open || right_anim > 0.0 {
             let w = self.layout.right_width.clamp(min_side, max_side) * right_anim;
@@ -2725,6 +2738,17 @@ impl eframe::App for CanteraApp {
             if self.layout.right_open && (right_anim - 1.0).abs() < 0.01 {
                 self.layout.right_width = resp.response.rect.width().clamp(min_side, max_side);
             }
+        } else if !self.zen.active {
+            egui::Panel::right("materials_collapsed")
+                .frame(strip)
+                .resizable(false)
+                .exact_size(38.0)
+                .show(ui, |ui| {
+                    self.layout.right_open = ui
+                        .small_button(ui_kit::icon(egui_phosphor::regular::CARET_LEFT))
+                        .on_hover_text(self.locale.strings().expand_panel)
+                        .clicked();
+                });
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
