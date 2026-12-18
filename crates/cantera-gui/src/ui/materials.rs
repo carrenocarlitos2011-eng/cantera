@@ -92,29 +92,22 @@ impl CanteraApp {
         let catalog = cantera_core::catalog::active();
         let names = catalog.names();
 
-        ui.horizontal(|ui| {
-            ui.heading(s.materials);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(ui_kit::icon(egui_phosphor::regular::CARET_RIGHT))
-                    .on_hover_text(s.collapse_panel)
+        ui_kit::panel_header(ui, s.materials, |ui| {
+            if ui
+                .small_button(ui_kit::icon(egui_phosphor::regular::CARET_RIGHT))
+                .on_hover_text(s.collapse_panel)
+                .clicked()
+            {
+                self.layout.right_open = false;
+            }
+            if has_world
+                && ui
+                    .small_button(ui_kit::icon(egui_phosphor::regular::COPY))
+                    .on_hover_text(s.copy_list)
                     .clicked()
-                {
-                    self.layout.right_open = false;
-                }
-                if has_world
-                    && ui_kit::icon_button(
-                        ui,
-                        &pal,
-                        egui_phosphor::regular::COPY,
-                        false,
-                        s.copy_list,
-                    )
-                    .clicked()
-                {
-                    ui.ctx().copy_text(materials_text(&counts));
-                }
-            });
+            {
+                ui.ctx().copy_text(materials_text(&counts));
+            }
         });
         if !has_world {
             ui_kit::empty_state(

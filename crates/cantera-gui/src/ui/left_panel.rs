@@ -31,17 +31,14 @@ pub fn source_context(path: Option<&Path>, has_world: bool, has_script: bool) ->
 impl CanteraApp {
     pub(crate) fn conversion_panel(&mut self, ui: &mut egui::Ui) {
         let s = self.locale.strings();
-        ui.horizontal(|ui| {
-            ui.heading(s.conversion);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button(ui_kit::icon(egui_phosphor::regular::CARET_LEFT))
-                    .on_hover_text(s.collapse_panel)
-                    .clicked()
-                {
-                    self.layout.left_open = false;
-                }
-            });
+        ui_kit::panel_header(ui, s.conversion, |ui| {
+            if ui
+                .small_button(ui_kit::icon(egui_phosphor::regular::CARET_LEFT))
+                .on_hover_text(s.collapse_panel)
+                .clicked()
+            {
+                self.layout.left_open = false;
+            }
         });
         let ctx_kind = source_context(
             self.project.path.as_deref(),
