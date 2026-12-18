@@ -936,7 +936,7 @@ impl CanteraApp {
         }
     }
 
-    pub(crate) fn viewport(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn viewport(&mut self, ui: &mut egui::Ui, intro_top: f32) {
         let pal = self.pal();
         let ctx = ui.ctx().clone();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -958,7 +958,7 @@ impl CanteraApp {
         };
         if self.project.world.is_none() && terrain_preview.is_empty() {
             self.terrain_preview_visible = false;
-            self.empty_state(ui, rect, &pal);
+            self.empty_state(ui, rect, &pal, intro_top);
             return;
         }
         // Floating cards and windows sit on layers above the background one.
@@ -1498,8 +1498,10 @@ impl CanteraApp {
         if dock == crate::settings::ToolbarDock::TopHorizontal {
             camera_controls.min.y = rail.bottom().clamp(rect.min.y, rect.max.y);
         }
-        self.gizmo_widget(&ctx, camera_controls, &pal);
-        self.atmosphere_selector(&ctx, camera_controls, &pal);
+        let gizmo = self.gizmo_widget(&ctx, camera_controls, &pal);
+        let mut atmosphere_controls = camera_controls;
+        atmosphere_controls.min.y = (gizmo.bottom() + 12.0).min(camera_controls.bottom());
+        self.atmosphere_selector(&ctx, atmosphere_controls, &pal);
     }
 
     fn drag_drop_overlay(&self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
@@ -1710,7 +1712,7 @@ impl CanteraApp {
 
     /// Compact atmosphere preset + Bloom toggle pill below the 3D gizmo.
     pub(crate) fn atmosphere_selector(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
-        let pos = rect.right_top() + egui::vec2(-12.0, 128.0);
+        let pos = rect.right_top() + egui::vec2(-12.0, 0.0);
         ui_kit::floating(
             ctx,
             "atmosphere_pill",
@@ -1758,7 +1760,7 @@ impl CanteraApp {
     }
 
     /// Interactive 84x84 cardinal/orthographic 3D gizmo in the top-right corner.
-    pub(crate) fn gizmo_widget(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+    pub(crate) fn gizmo_widget(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) -> Rect {
         let pos = rect.right_top() + egui::vec2(-12.0, 12.0);
         ui_kit::floating(
             ctx,
@@ -1865,7 +1867,9 @@ impl CanteraApp {
                     }
                 });
             },
-        );
+        )
+        .response
+        .rect
     }
 
     pub(crate) fn frame_overlay(&mut self, ctx: &egui::Context) {

@@ -412,6 +412,10 @@ pub fn apply_appearance(ctx: &egui::Context, cfg: AppearanceConfig) {
     ctx.set_theme(theme);
     ctx.style_mut_of(theme, |style| {
         style.visuals = v;
+        #[cfg(debug_assertions)]
+        {
+            style.debug.show_unaligned = false;
+        }
         style.spacing.item_spacing = egui::vec2(8.0 * space, 6.0 * space);
         style.spacing.button_padding = egui::vec2(10.0 * space, 5.0 * space);
         style.spacing.interact_size = egui::vec2(40.0 * space, 18.0 * space);

@@ -204,11 +204,8 @@ pub fn empty_state(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, hint: &
 
 /// A dock heading with its actions aligned to the right of the title.
 pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
-    let height = ui
-        .text_style_height(&egui::TextStyle::Heading)
-        .max(ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), height),
+        egui::vec2(ui.available_width(), panel_header_height(ui)),
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             actions(ui);
@@ -217,6 +214,28 @@ pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
             });
         },
     );
+}
+
+pub fn panel_header_height(ui: &Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Heading)
+        .max(ui.spacing().interact_size.y)
+}
+
+pub fn project_intro(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    hint: &str,
+    paint_mark: impl FnOnce(&egui::Painter, Rect),
+) {
+    ui.vertical_centered(|ui| {
+        let (mark, _) = ui.allocate_exact_size(egui::Vec2::splat(88.0), egui::Sense::hover());
+        paint_mark(ui.painter(), mark);
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(title).heading().color(pal.text)).truncate())
+            .on_hover_text(title);
+        ui.label(RichText::new(hint).small().color(pal.text_weak));
+    });
 }
 
 /// A rounded card that floats over the viewport (tool rail, option pill,

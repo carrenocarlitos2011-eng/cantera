@@ -2691,6 +2691,11 @@ impl eframe::App for CanteraApp {
         let side =
             egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(12, 10));
         let strip = side.inner_margin(egui::Margin::symmetric(5, 10));
+        let intro_top = ui.available_rect_before_wrap().top()
+            + f32::from(side.inner_margin.top)
+            + ui_kit::panel_header_height(ui)
+            + ui.spacing().item_spacing.y
+            + 12.0;
         if self.layout.left_open || left_anim > 0.0 {
             let w = self.layout.left_width.clamp(min_side, max_side) * left_anim;
             let resp = egui::Panel::left("conversion")
@@ -2724,7 +2729,11 @@ impl eframe::App for CanteraApp {
             let resp = egui::Panel::right("materials")
                 .frame(side)
                 .resizable(self.layout.right_open)
-                .min_size(if self.layout.right_open { min_side } else { 0.0 })
+                .min_size(if self.layout.right_open {
+                    min_side
+                } else {
+                    0.0
+                })
                 .max_size(max_side)
                 .default_size(w)
                 .show(ui, |ui| {
@@ -2733,7 +2742,7 @@ impl eframe::App for CanteraApp {
                     // Rows and controls can overflow internally without growing the dock.
                     let mut content = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
                     content.shrink_clip_rect(bounds);
-                    self.materials_panel(&mut content);
+                    self.materials_panel(&mut content, intro_top);
                 });
             if self.layout.right_open && (right_anim - 1.0).abs() < 0.01 {
                 self.layout.right_width = resp.response.rect.width().clamp(min_side, max_side);
@@ -2752,7 +2761,7 @@ impl eframe::App for CanteraApp {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.viewport(ui));
+            .show(ui, |ui| self.viewport(ui, intro_top));
 
         self.thumbs.begin_frame(&ctx);
         self.export_hub_window(&ctx);

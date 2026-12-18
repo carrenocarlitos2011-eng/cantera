@@ -55,26 +55,30 @@ fn recent_card(ui: &mut Ui, project: &RecentProject, width: f32, pal: &Palette) 
 
 impl CanteraApp {
     /// Logo, 4 quick-start cards, and recent projects shown while no model is loaded.
-    pub(crate) fn empty_state(&mut self, ui: &mut egui::Ui, rect: Rect, pal: &Palette) {
+    pub(crate) fn empty_state(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        pal: &Palette,
+        intro_top: f32,
+    ) {
         let s = self.locale.strings();
         let mut open_file = false;
         let mut open_terrain = false;
         let mut open_console = false;
         let mut open_recent: Option<PathBuf> = None;
 
-        let inner = rect.shrink2(egui::vec2(24.0, 20.0));
+        let mut inner = rect.shrink2(egui::vec2(24.0, 20.0));
+        inner.min.y = intro_top.min(inner.max.y);
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.shrink_clip_rect(rect);
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    let (logo_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(88.0, 88.0), Sense::hover());
-                    ui_kit::paint_logo(ui.painter(), logo_rect, pal.text, pal.accent);
-                    ui.add_space(6.0);
-                    ui.heading(s.drop_here);
-                    ui.weak(s.formats_hint);
-                    ui.add_space(12.0);
+                ui_kit::project_intro(ui, pal, s.drop_here, s.formats_hint, |p, logo_rect| {
+                    ui_kit::paint_logo(p, logo_rect, pal.text, pal.accent);
                 });
+                ui.add_space(16.0);
+                ui.spacing_mut().item_spacing =
+                    ui.spacing().item_spacing.max(egui::Vec2::splat(12.0));
 
                 let actions = [
                     (0, egui_phosphor::regular::CUBE, s.welcome_convert),
@@ -209,6 +213,25 @@ mod tests {
         output.textures_delta.clear();
         let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
         output.textures_delta.clear();
+        let strings = app.locale.strings();
+        let text_y = |label| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.y),
+                _ => None,
+            })
+        };
+        for (left, right) in [
+            (strings.drop_here, strings.nothing_converted),
+            (strings.formats_hint, strings.empty_materials_hint),
+        ] {
+            let left = text_y(left).expect("welcome text is visible");
+            let right = text_y(right).expect("materials empty-state text is visible");
+            assert!(
+                (left - right).abs() <= 0.5,
+                "intro rows differ: {left} and {right}"
+            );
+        }
+        assert!(text_y("Unaligned").is_none());
         let cards: Vec<_> = output
             .shapes
             .iter()
@@ -253,6 +276,7 @@ mod tests {
         app.ui_scale = 1.25;
         app.density = crate::theme::Density::Comfortable;
         app.console_font_size = 18.0;
+        app.toolbar.dock = crate::settings::ToolbarDock::TopHorizontal;
 
         let mut world = cantera_world::World::new();
         world.set(
@@ -306,6 +330,9 @@ mod tests {
         // After initial layout stabilization (frame 4), no window or area may keep growing!
         let baseline = &frame_sizes[4];
         let final_frame = &frame_sizes[24];
+        let gizmo = final_frame[&format!("{:?}", egui::Id::unique("gizmo_3d"))];
+        let atmosphere = final_frame[&format!("{:?}", egui::Id::unique("atmosphere_pill"))];
+        assert!(atmosphere.top() >= gizmo.bottom() + 11.5);
         for (id, rect_end) in final_frame {
             if let Some(rect_base) = baseline.get(id) {
                 assert!(

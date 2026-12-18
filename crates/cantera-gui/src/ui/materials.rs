@@ -83,7 +83,7 @@ pub fn group_counts_by_family<'a>(rows: &[&'a (String, u64)]) -> Vec<FamilyGroup
 }
 
 impl CanteraApp {
-    pub(crate) fn materials_panel(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn materials_panel(&mut self, ui: &mut egui::Ui, intro_top: f32) {
         let s = self.locale.strings();
         let lang = self.locale.ui_lang();
         let pal = self.pal();
@@ -110,12 +110,21 @@ impl CanteraApp {
             }
         });
         if !has_world {
-            ui_kit::empty_state(
+            ui.add_space((intro_top - ui.next_widget_position().y).max(0.0));
+            ui_kit::project_intro(
                 ui,
                 &pal,
-                egui_phosphor::regular::STACK,
                 s.nothing_converted,
                 s.empty_materials_hint,
+                |p, r| {
+                    p.text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        egui_phosphor::regular::STACK,
+                        egui::FontId::new(34.0, egui::FontFamily::Name(crate::theme::ICONS.into())),
+                        pal.text_weak,
+                    );
+                },
             );
             return;
         }
