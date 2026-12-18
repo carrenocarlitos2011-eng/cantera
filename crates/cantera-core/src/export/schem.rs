@@ -6,8 +6,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-/// Sponge schematic axes are stored as unsigned shorts.
-const MAX_AXIS: u32 = u16::MAX as u32;
+/// Sponge schematic axes are stored as signed shorts (`TAG_Short`).
+const MAX_AXIS: u32 = i16::MAX as u32;
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
