@@ -57,12 +57,23 @@ impl CanteraApp {
                     if self.recent_projects.is_empty() {
                         ui.weak(s.no_recent_projects);
                     }
-                    for rp in &self.recent_projects {
-                        if ui.button(file_name(&rp.path)).clicked() {
-                            open_recent = Some(rp.path.clone());
-                            ui.close();
-                        }
-                    }
+                    ui.set_max_width(320.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(ui.ctx().content_rect().height() * 0.5)
+                        .show(ui, |ui| {
+                            for rp in &self.recent_projects {
+                                let title =
+                                    egui::RichText::new(file_name(&rp.path)).color(pal.text);
+                                if ui
+                                    .add(egui::Button::new(title).wrap())
+                                    .on_hover_text(rp.path.display().to_string())
+                                    .clicked()
+                                {
+                                    open_recent = Some(rp.path.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
                 });
                 if let Some(p) = open_recent {
                     self.open(p);

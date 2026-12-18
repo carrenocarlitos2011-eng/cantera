@@ -2,10 +2,56 @@
 
 use crate::app::{file_name, CanteraApp};
 use crate::panels::terrain::TerrainDialog;
+use crate::settings::RecentProject;
 use crate::theme::Palette;
+use crate::ui::dialogs::adaptive_columns;
 use crate::ui_kit;
-use eframe::egui::{self, Rect, Sense};
+use eframe::egui::{self, Rect, Sense, Ui};
 use std::path::PathBuf;
+
+fn recent_card(ui: &mut Ui, project: &RecentProject, width: f32, pal: &Palette) -> egui::Response {
+    let margin = 10.0;
+    let mut card = egui::Frame::new()
+        .inner_margin(margin)
+        .corner_radius(6)
+        .begin(ui);
+    card.content_ui.vertical(|body| {
+        body.set_width((width - 2.0 * margin).max(0.0));
+        let name = egui::RichText::new(file_name(&project.path))
+            .strong()
+            .color(pal.text);
+        body.add(egui::Label::new(name).truncate());
+        let [x, y, z] = project.dims;
+        let details = ui_kit::num_text(format!("{x}×{y}×{z} · {} blk", project.blocks))
+            .small()
+            .color(pal.text_weak);
+        body.add(egui::Label::new(details).truncate());
+        ui_kit::chip(body, None, &project.kind_badge, pal.accent_soft, pal.text);
+    });
+
+    let rect = card.allocate_space(ui).rect;
+    let response = ui.interact(rect, ui.scope_id().with(&project.path), Sense::click());
+    card.frame.fill = if response.hovered() {
+        pal.widget_hover
+    } else {
+        pal.panel_base
+    };
+    card.paint(ui);
+    ui.painter().rect_stroke(
+        rect,
+        6,
+        (
+            1.0,
+            if response.hovered() {
+                pal.accent
+            } else {
+                pal.border
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    response.on_hover_text(project.path.display().to_string())
+}
 
 impl CanteraApp {
     /// Logo, 4 quick-start cards, and recent projects shown while no model is loaded.
@@ -84,73 +130,23 @@ impl CanteraApp {
 
                 if !self.recent_projects.is_empty() {
                     ui.add_space(14.0);
-                    ui.strong(s.recents_menu);
+                    ui.label(egui::RichText::new(s.recents_menu).strong().color(pal.text));
                     ui.add_space(4.0);
-                    let card_width = ui.available_width().min(210.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for rp in &self.recent_projects {
-                            let (r, resp) = ui
-                                .allocate_exact_size(egui::vec2(card_width, 78.0), Sense::click());
-                            ui.painter().rect_filled(
-                                r,
-                                6,
-                                if resp.hovered() {
-                                    pal.widget_hover
-                                } else {
-                                    pal.panel_base
-                                },
-                            );
-                            ui.painter().rect_stroke(
-                                r,
-                                6,
-                                (
-                                    1.0,
-                                    if resp.hovered() {
-                                        pal.accent
-                                    } else {
-                                        pal.border
-                                    },
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
-                            let mut card_ui = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(r.shrink(8.0))
-                                    .layout(egui::Layout::top_down(egui::Align::Min)),
-                            );
-                            card_ui.shrink_clip_rect(r.shrink(4.0));
-                            card_ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(file_name(&rp.path))
-                                        .strong()
-                                        .color(pal.text),
-                                )
-                                .truncate(),
-                            );
-                            card_ui.add(
-                                egui::Label::new(
-                                    ui_kit::num_text(format!(
-                                        "{}×{}×{} · {} blk",
-                                        rp.dims[0], rp.dims[1], rp.dims[2], rp.blocks
-                                    ))
-                                    .small()
-                                    .color(pal.text_weak),
-                                )
-                                .truncate(),
-                            );
-                            ui_kit::chip(
-                                &mut card_ui,
-                                None,
-                                &rp.kind_badge,
-                                pal.accent_soft,
-                                pal.text,
-                            );
-                            let resp = resp.on_hover_text(rp.path.display().to_string());
-                            if resp.clicked() {
-                                open_recent = Some(rp.path.clone());
+                    let width = ui.available_width().min(230.0);
+                    let spacing = ui.spacing().item_spacing;
+                    let columns = adaptive_columns(ui.available_width(), width, spacing.x);
+                    egui::Grid::new("recent_projects")
+                        .spacing(spacing)
+                        .show(ui, |ui| {
+                            for (index, project) in self.recent_projects.iter().enumerate() {
+                                if recent_card(ui, project, width, pal).clicked() {
+                                    open_recent = Some(project.path.clone());
+                                }
+                                if (index + 1) % columns == 0 {
+                                    ui.end_row();
+                                }
                             }
-                        }
-                    });
+                        });
                 }
             });
         });
@@ -177,15 +173,20 @@ mod tests {
     use eframe::egui;
 
     #[test]
-    fn welcome_cards_do_not_overlap() {
+    fn recent_cards_keep_names_and_metadata_inside_at_maximum_ui_scale() {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = CanteraApp::new(&cc);
         app.first_run = None;
         app.first_run_done = true;
+        app.ui_scale = crate::theme::SCALE_MAX;
+        app.density = crate::theme::Density::Comfortable;
+        app.project.path = None;
+        app.project.error = None;
+        app.recent_projects.clear();
         for i in 0..4 {
             app.recent_projects.push(RecentProject {
-                path: PathBuf::from(format!("build_{i}.cantera")),
+                path: PathBuf::from(format!("long_project_name_{i}_with_extra_detail.cantera")),
                 kind_badge: "CANTERA".into(),
                 dims: [32, 64, 32],
                 blocks: 1024,
@@ -193,61 +194,50 @@ mod tests {
                 thumb_png: None,
             });
         }
-
         let pal = app.pal();
-        let vp = Rect::from_min_size(egui::pos2(260.0, 32.0), egui::vec2(760.0, 720.0));
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(1280.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                app.empty_state(ui, vp, &pal);
-            },
-        );
-        out.textures_delta.clear();
-        let mut row_rects = Vec::new();
-        let mut out2 = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(1280.0, 800.0),
-                )),
-                ..Default::default()
-            },
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for i in 0..4 {
-                        let (r, _) =
-                            ui.allocate_exact_size(egui::vec2(165.0, 56.0), Sense::click());
-                        row_rects.push(r);
-                        let mut card_ui =
-                            ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
-                        card_ui.horizontal(|ui| {
-                            ui.label(ui_kit::icon(egui_phosphor::regular::CUBE));
-                            ui.add(egui::Label::new(format!("Card {i}")).wrap());
-                        });
-                    }
-                });
-            },
-        );
-        out2.textures_delta.clear();
-        assert_eq!(row_rects.len(), 4);
-        for i in 0..row_rects.len() {
-            assert_eq!(
-                row_rects[i].top(),
-                row_rects[0].top(),
-                "cards staircase-shifted vertically: {row_rects:?}"
-            );
-            for j in (i + 1)..row_rects.len() {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1140.0, 850.0),
+            )),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(input.clone(), |ui| {
+            eframe::App::ui(&mut app, ui, &mut frame)
+        });
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        output.textures_delta.clear();
+        let cards: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == pal.panel_base && rect.corner_radius.nw == 6 =>
+                {
+                    Some(rect.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), 4, "{cards:?}");
+        for (index, card) in cards.iter().enumerate() {
+            assert!(cards[index + 1..]
+                .iter()
+                .all(|other| !other.intersects(*card)));
+            for expected in ["long_project_name_", "32×64×32", "CANTERA"] {
                 assert!(
-                    !row_rects[i].intersects(row_rects[j]),
-                    "card {i} ({:?}) overlapped card {j} ({:?})",
-                    row_rects[i],
-                    row_rects[j]
+                    output.shapes.iter().any(|shape| match &shape.shape {
+                        egui::Shape::Text(text) => {
+                            let bounds = text.visual_bounding_rect();
+                            text.galley.text().contains(expected)
+                                && card.contains_rect(bounds)
+                                && shape.clip_rect.contains_rect(bounds)
+                        }
+                        _ => false,
+                    }),
+                    "missing visible {expected} inside {card:?}"
                 );
             }
         }
