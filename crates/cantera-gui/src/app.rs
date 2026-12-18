@@ -2714,7 +2714,14 @@ impl eframe::App for CanteraApp {
                 .min_size(if self.layout.right_open { min_side } else { 0.0 })
                 .max_size(max_side)
                 .default_size(w)
-                .show(ui, |ui| self.materials_panel(ui));
+                .show(ui, |ui| {
+                    let bounds = ui.available_rect_before_wrap();
+                    ui.set_min_width(bounds.width());
+                    // Rows and controls can overflow internally without growing the dock.
+                    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+                    content.shrink_clip_rect(bounds);
+                    self.materials_panel(&mut content);
+                });
             if self.layout.right_open && (right_anim - 1.0).abs() < 0.01 {
                 self.layout.right_width = resp.response.rect.width().clamp(min_side, max_side);
             }

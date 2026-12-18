@@ -129,14 +129,12 @@ impl CanteraApp {
             });
         }
 
-        // Toolbar row: search + view mode + zoom + survival options
-        ui.horizontal(|ui| {
-            ui.label(ui_kit::icon(egui_phosphor::regular::MAGNIFYING_GLASS).weak());
-            ui.add(
-                egui::TextEdit::singleline(&mut self.materials_query)
-                    .hint_text(s.search_hint)
-                    .desired_width(ui.available_width() - 56.0),
-            );
+        ui.add(
+            egui::TextEdit::singleline(&mut self.materials_query)
+                .hint_text(s.search_hint)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal_wrapped(|ui| {
             let is_list = self.material_view_mode == MaterialViewMode::List;
             if ui
                 .selectable_label(is_list, ui_kit::icon(egui_phosphor::regular::LIST))
@@ -152,8 +150,6 @@ impl CanteraApp {
             {
                 self.material_view_mode = MaterialViewMode::Grid;
             }
-        });
-        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().slider_width = 64.0;
             ui.add(egui::Slider::new(&mut self.swatch_size, 20.0..=72.0).show_value(false));
             egui::ComboBox::from_id_salt("qty_unit")
@@ -742,6 +738,59 @@ pub(crate) fn material_row_sized(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn materials_keeps_the_width_of_a_completed_drag() {
+        use egui::{pos2, vec2, Event, Modifiers, PointerButton};
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = CanteraApp::new(&cc);
+        app.first_run = None;
+        app.first_run_done = true;
+        app.ui_scale = 1.25;
+        let mut world = cantera_world::World::new();
+        world.set(glam::IVec3::ZERO, BlockId::intern("minecraft:stone"));
+        app.project.world = Some(cantera_world::EditedWorld::new(std::sync::Arc::new(world)));
+
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |app: &mut CanteraApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(app, ui, &mut frame),
+            )
+            .textures_delta
+            .clear();
+        };
+        for _ in 0..16 {
+            draw(&mut app, vec![]);
+        }
+        let edge = pos2(screen.right() - app.layout.right_width + 2.0, 400.0);
+        let target = pos2(screen.right() - 180.0, edge.y);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(&mut app, vec![Event::PointerMoved(edge)]);
+        draw(&mut app, vec![button(edge, true)]);
+        draw(&mut app, vec![Event::PointerMoved(target)]);
+        draw(&mut app, vec![button(target, false)]);
+        for _ in 0..3 {
+            draw(&mut app, vec![]);
+        }
+        assert!(
+            (app.layout.right_width - 180.0).abs() <= 1.0,
+            "width: {}",
+            app.layout.right_width
+        );
+    }
 
     #[test]
     fn formats_quantities_in_blocks_stacks_and_shulkers() {
