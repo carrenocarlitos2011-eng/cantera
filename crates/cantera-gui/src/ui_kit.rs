@@ -242,6 +242,7 @@ pub fn floating<R>(
         // Middle, like windows: a window opened later stacks above the card.
         .order(egui::Order::Middle)
         .fixed_pos(left_top)
+        .constrain_to(bounds.intersect(ctx.content_rect()))
         .constrain(false)
         .show(ctx, |ui| {
             let resp = egui::Frame::new()
@@ -416,6 +417,7 @@ mod tests {
         let pal = crate::theme::ThemeMode::Dark.palette();
         let bounds = Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 400.0));
         let mut rect = Rect::NOTHING;
+        let mut clip = Rect::NOTHING;
         for _ in 0..3 {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 let r = floating(
@@ -426,6 +428,7 @@ mod tests {
                     bounds,
                     &pal,
                     |ui| {
+                        clip = ui.clip_rect();
                         ui.allocate_exact_size(egui::vec2(400.0, 20.0), egui::Sense::hover());
                     },
                 );
@@ -434,6 +437,7 @@ mod tests {
             out.textures_delta.clear();
         }
         assert!(rect.left() >= bounds.left(), "{rect:?}");
+        assert!(bounds.contains_rect(clip), "card clips to {clip:?}");
     }
 
     #[test]
