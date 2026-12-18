@@ -43,7 +43,7 @@ pub fn toolbar_button_px(size: ToolbarSize) -> f32 {
 
 impl CanteraApp {
     /// Configurable floating/docked tool rail inside `rect`.
-    pub(crate) fn tool_rail(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
+    pub(crate) fn tool_rail(&mut self, ctx: &egui::Context, rect: Rect, pal: &Palette) -> Rect {
         let s = self.locale.strings();
         let cfg = self.toolbar;
         let (pos, pivot) = match cfg.dock {
@@ -180,7 +180,9 @@ impl CanteraApp {
             } else {
                 ui.vertical(draw_items);
             }
-        });
+        })
+        .response
+        .rect
     }
 }
 

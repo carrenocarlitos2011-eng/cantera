@@ -1491,10 +1491,15 @@ impl CanteraApp {
         self.cursor_hud
             .show(ui, rect, sample, &mut self.thumbs, self.locale, &pal);
         self.drag_drop_overlay(&ctx, rect, &pal);
-        self.tool_rail(&ctx, rect, &pal);
+        let dock = self.toolbar.dock;
+        let rail = self.tool_rail(&ctx, rect, &pal);
         self.options_pill(&ctx, rect, &pal);
-        self.gizmo_widget(&ctx, rect, &pal);
-        self.atmosphere_selector(&ctx, rect, &pal);
+        let mut camera_controls = rect;
+        if dock == crate::settings::ToolbarDock::TopHorizontal {
+            camera_controls.min.y = rail.bottom().clamp(rect.min.y, rect.max.y);
+        }
+        self.gizmo_widget(&ctx, camera_controls, &pal);
+        self.atmosphere_selector(&ctx, camera_controls, &pal);
     }
 
     fn drag_drop_overlay(&self, ctx: &egui::Context, rect: Rect, pal: &Palette) {
