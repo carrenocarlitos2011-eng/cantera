@@ -2674,6 +2674,7 @@ impl eframe::App for CanteraApp {
             self.bottom_panel(ui);
         }
         let max_side = workspaces::max_side_panel_width(ctx.content_rect().width());
+        let min_side = 160.0_f32.min(max_side);
         let left_anim = ctx.animate_bool_with_time(
             egui::Id::unique("panel_left_anim"),
             self.layout.left_open,
@@ -2688,31 +2689,33 @@ impl eframe::App for CanteraApp {
         let side =
             egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(12, 10));
         if self.layout.left_open || left_anim > 0.0 {
-            let w = (self.layout.left_width.clamp(210.0, max_side) * left_anim).max(1.0);
+            let w = self.layout.left_width.clamp(min_side, max_side) * left_anim;
             let resp = egui::Panel::left("conversion")
                 .frame(side)
                 .resizable(self.layout.left_open)
-                .min_size(if self.layout.left_open { 210.0 } else { 0.0 })
+                .min_size(if self.layout.left_open { min_side } else { 0.0 })
                 .max_size(max_side)
                 .default_size(w)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.conversion_panel(ui))
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.conversion_panel(ui))
                 });
             if self.layout.left_open && (left_anim - 1.0).abs() < 0.01 {
-                self.layout.left_width = resp.response.rect.width().clamp(210.0, max_side);
+                self.layout.left_width = resp.response.rect.width().clamp(min_side, max_side);
             }
         }
         if self.layout.right_open || right_anim > 0.0 {
-            let w = (self.layout.right_width.clamp(210.0, max_side) * right_anim).max(1.0);
+            let w = self.layout.right_width.clamp(min_side, max_side) * right_anim;
             let resp = egui::Panel::right("materials")
                 .frame(side)
                 .resizable(self.layout.right_open)
-                .min_size(if self.layout.right_open { 210.0 } else { 0.0 })
+                .min_size(if self.layout.right_open { min_side } else { 0.0 })
                 .max_size(max_side)
                 .default_size(w)
                 .show(ui, |ui| self.materials_panel(ui));
             if self.layout.right_open && (right_anim - 1.0).abs() < 0.01 {
-                self.layout.right_width = resp.response.rect.width().clamp(210.0, max_side);
+                self.layout.right_width = resp.response.rect.width().clamp(min_side, max_side);
             }
         }
         egui::CentralPanel::default()

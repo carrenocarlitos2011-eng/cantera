@@ -91,9 +91,9 @@ impl WorkspacePreset {
     }
 }
 
-/// Side panels are capped at 35% of the window width (with a 220 px floor for tiny windows).
+/// Side panels are capped at 35% of the window width to leave room for the viewport.
 pub fn max_side_panel_width(window_width: f32) -> f32 {
-    (window_width * 0.35).max(220.0)
+    window_width * 0.35
 }
 
 /// Ephemeral Zen-mode state: hides all 3 panels at once and restores their
@@ -131,7 +131,7 @@ mod tests {
     fn max_width_caps_at_35_percent() {
         assert!((max_side_panel_width(1200.0) - 420.0).abs() < 0.01);
         assert!((max_side_panel_width(900.0) - 315.0).abs() < 0.01);
-        assert!((max_side_panel_width(400.0) - 220.0).abs() < 0.01);
+        assert!((max_side_panel_width(400.0) - 140.0).abs() < 0.01);
     }
 
     #[test]
