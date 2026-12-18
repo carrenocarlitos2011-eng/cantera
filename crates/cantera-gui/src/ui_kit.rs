@@ -204,12 +204,19 @@ pub fn empty_state(ui: &mut Ui, pal: &Palette, glyph: &str, title: &str, hint: &
 
 /// A dock heading with its actions aligned to the right of the title.
 pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        actions(ui);
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
-        });
-    });
+    let height = ui
+        .text_style_height(&egui::TextStyle::Heading)
+        .max(ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), height),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            actions(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
+            });
+        },
+    );
 }
 
 /// A rounded card that floats over the viewport (tool rail, option pill,

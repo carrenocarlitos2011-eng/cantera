@@ -740,7 +740,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn materials_keeps_the_width_of_a_completed_drag() {
+    fn dock_content_stays_visible_after_resizing_materials() {
         use egui::{pos2, vec2, Event, Modifiers, PointerButton};
 
         let ctx = egui::Context::default();
@@ -752,6 +752,8 @@ mod tests {
         let mut world = cantera_world::World::new();
         world.set(glam::IVec3::ZERO, BlockId::intern("minecraft:stone"));
         app.project.world = Some(cantera_world::EditedWorld::new(std::sync::Arc::new(world)));
+        app.project.path = Some("ui-regression.litematic".into());
+        app.project.error = None;
 
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let mut frame = eframe::Frame::_new_kittest();
@@ -764,11 +766,9 @@ mod tests {
                 },
                 |ui| eframe::App::ui(app, ui, &mut frame),
             )
-            .textures_delta
-            .clear();
         };
         for _ in 0..16 {
-            draw(&mut app, vec![]);
+            draw(&mut app, vec![]).textures_delta.clear();
         }
         let edge = pos2(screen.right() - app.layout.right_width + 2.0, 400.0);
         let target = pos2(screen.right() - 180.0, edge.y);
@@ -778,12 +778,46 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        draw(&mut app, vec![Event::PointerMoved(edge)]);
-        draw(&mut app, vec![button(edge, true)]);
-        draw(&mut app, vec![Event::PointerMoved(target)]);
-        draw(&mut app, vec![button(target, false)]);
+        draw(&mut app, vec![Event::PointerMoved(edge)])
+            .textures_delta
+            .clear();
+        draw(&mut app, vec![button(edge, true)])
+            .textures_delta
+            .clear();
+        draw(&mut app, vec![Event::PointerMoved(target)])
+            .textures_delta
+            .clear();
+        draw(&mut app, vec![button(target, false)])
+            .textures_delta
+            .clear();
         for _ in 0..3 {
-            draw(&mut app, vec![]);
+            draw(&mut app, vec![]).textures_delta.clear();
+        }
+        let mut output = draw(&mut app, vec![]);
+        output.textures_delta.clear();
+        let strings = app.locale.strings();
+        fn collect_text(shape: &egui::Shape, clip: Rect, visible: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, clip, visible);
+                    }
+                }
+                egui::Shape::Text(text) if clip.contains_rect(text.visual_bounding_rect()) => {
+                    visible.push(text.galley.text().to_string());
+                }
+                _ => {}
+            }
+        }
+        let mut visible = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, clipped.clip_rect, &mut visible);
+        }
+        for expected in [strings.volume_label, strings.search_hint] {
+            assert!(
+                visible.iter().any(|text| text.contains(expected)),
+                "missing visible dock content: {expected}; rendered {visible:?}"
+            );
         }
         assert!(
             (app.layout.right_width - 180.0).abs() <= 1.0,
