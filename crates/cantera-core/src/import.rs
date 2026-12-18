@@ -363,11 +363,7 @@ fn read_litematic(raw: &[u8]) -> Result<Imported> {
     if lite.regions.is_empty() {
         return Err(bad("the file has no regions"));
     }
-    let extents: Vec<(IVec3, UVec3)> = lite
-        .regions
-        .values()
-        .map(extent)
-        .collect::<Result<_>>()?;
+    let extents: Vec<(IVec3, UVec3)> = lite.regions.values().map(extent).collect::<Result<_>>()?;
     let mut lo = extents[0].0;
     let mut hi = lo;
     let mut first = true;
