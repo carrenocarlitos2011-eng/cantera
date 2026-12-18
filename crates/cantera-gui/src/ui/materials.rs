@@ -425,14 +425,11 @@ impl CanteraApp {
                                                 rect.right_top() - egui::vec2(22.0, -2.0),
                                                 egui::vec2(20.0, 18.0),
                                             );
-                                            ui.scope_builder(
-                                                egui::UiBuilder::new().max_rect(button),
-                                                |ui| {
-                                                    if self.isolate_button(ui, block) {
-                                                        isolate = Some(block);
-                                                    }
-                                                },
-                                            );
+                                            let mut btn_ui = ui
+                                                .new_child(egui::UiBuilder::new().max_rect(button));
+                                            if self.isolate_button(&mut btn_ui, block) {
+                                                isolate = Some(block);
+                                            }
                                         }
                                         let display = names.display_block(id, lang);
                                         resp.clone().on_hover_ui(|ui| {
@@ -566,39 +563,35 @@ impl CanteraApp {
                 ),
                 egui::pos2(row.rect.right() - 2.0, row.rect.bottom() - 2.0),
             );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(btn_rect), |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if converted
-                        && ui
-                            .small_button(ui_kit::icon(egui_phosphor::regular::EYE_SLASH))
-                            .on_hover_text(s.exclude_btn)
-                            .clicked()
-                    {
-                        *action_exclude = Some(id.to_string());
+            let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+            btn_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if converted
+                    && ui
+                        .small_button(ui_kit::icon(egui_phosphor::regular::EYE_SLASH))
+                        .on_hover_text(s.exclude_btn)
+                        .clicked()
+                {
+                    *action_exclude = Some(id.to_string());
+                }
+                if ui
+                    .small_button(ui_kit::icon(egui_phosphor::regular::ARROWS_LEFT_RIGHT))
+                    .on_hover_text(s.replace_btn)
+                    .clicked()
+                {
+                    *action_replace = Some(id.to_string());
+                }
+                if let Some(r_id) = b_ref {
+                    if self.isolate_button(ui, r_id) {
+                        *isolate = Some(r_id);
                     }
                     if ui
-                        .small_button(ui_kit::icon(egui_phosphor::regular::ARROWS_LEFT_RIGHT))
-                        .on_hover_text(s.replace_btn)
+                        .selectable_label(is_hi, ui_kit::icon(egui_phosphor::regular::CROSSHAIR))
+                        .on_hover_text(s.highlight_btn)
                         .clicked()
                     {
-                        *action_replace = Some(id.to_string());
+                        *action_highlight = Some(r_id);
                     }
-                    if let Some(r_id) = b_ref {
-                        if self.isolate_button(ui, r_id) {
-                            *isolate = Some(r_id);
-                        }
-                        if ui
-                            .selectable_label(
-                                is_hi,
-                                ui_kit::icon(egui_phosphor::regular::CROSSHAIR),
-                            )
-                            .on_hover_text(s.highlight_btn)
-                            .clicked()
-                        {
-                            *action_highlight = Some(r_id);
-                        }
-                    }
-                });
+                }
             });
         }
         row.clone().on_hover_ui(|ui| {

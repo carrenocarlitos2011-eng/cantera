@@ -15,7 +15,7 @@ use crate::world_ops;
 use cantera_core::format_count;
 use cantera_world::{Axis, PasteMode, RoofKind, Template};
 use cantera_world::{EditedWorld, IBox, MAX_MOSS_RADIUS};
-use eframe::egui::{self, Sense};
+use eframe::egui::{self, Rect, Sense};
 use glam::IVec3;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -87,6 +87,7 @@ impl CanteraApp {
         egui::Window::new(s.settings.trim_end_matches('…'))
             .open(&mut open)
             .collapsible(false)
+            .vscroll(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(s.language);
@@ -360,6 +361,7 @@ impl CanteraApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
+            .vscroll(true)
             .min_size([300.0, 260.0])
             .show(ctx, |ui| {
                 let names = [
@@ -721,6 +723,7 @@ impl CanteraApp {
                     let len = d.patterns.len();
                     egui::ScrollArea::vertical()
                         .id_salt("banner_layers_scroll")
+                        .max_height(120.0)
                         .show(ui, |ui| {
                             for (i, (pattern, color)) in d.patterns.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
@@ -830,6 +833,7 @@ impl CanteraApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
+            .vscroll(true)
             .min_size([260.0, 200.0])
             .show(ctx, |ui| {
                 let d = &mut self.weather;
@@ -893,6 +897,7 @@ impl CanteraApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
+            .vscroll(true)
             .min_size([320.0, 280.0])
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -1133,6 +1138,7 @@ impl CanteraApp {
         egui::Window::new(s.paste)
             .collapsible(true)
             .resizable(true)
+            .vscroll(true)
             .min_size([280.0, 240.0])
             .show(ctx, |ui| {
                 match &d.template {
@@ -1388,35 +1394,59 @@ impl CanteraApp {
             });
         });
 
-        let avail = ui.available_size();
-        let edit_h = (avail.y - 32.0).max(96.0);
-        let font = egui::FontId::monospace(self.console_font_size);
-        let resp = ui.add_sized(
-            [avail.x.max(120.0), edit_h],
-            egui::TextEdit::multiline(&mut self.agent.code)
-                .font(font)
-                .code_editor()
-                .hint_text("w.box((0, 0, 0), (4, 4, 4), \"stone\")"),
+        let body_rect = ui.available_rect_before_wrap();
+        let mut footer_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(body_rect)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
         );
-        if resp.hovered() {
-            let delta = ui.ctx().input(|i| {
-                if i.modifiers.command {
-                    i.smooth_scroll_delta.y
-                } else {
-                    0.0
-                }
-            });
-            if delta.abs() > 0.1 {
-                let step = if delta > 0.0 { 1.0 } else { -1.0 };
-                self.console_font_size =
-                    crate::ui::toolbar::clamp_console_font_size(self.console_font_size + step);
-            }
-        }
-        ui.horizontal(|ui| {
+        footer_ui.horizontal(|ui| {
             run = ui.button(s.console_run).clicked();
             ui.checkbox(&mut self.agent.reset, s.console_reset)
                 .on_hover_text(s.console_reset_hint);
         });
+        let footer_h = footer_ui.min_rect().height() + ui.spacing().item_spacing.y;
+
+        let edit_h = (body_rect.height() - footer_h).max(64.0);
+        let edit_w = body_rect.width().max(120.0);
+        let edit_rect = Rect::from_min_size(body_rect.min, egui::vec2(edit_w, edit_h));
+        let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+        let font = egui::FontId::monospace(self.console_font_size);
+        egui::ScrollArea::vertical()
+            .id_salt("python_console_scroll")
+            .auto_shrink([false, false])
+            .max_height(edit_h)
+            .show(&mut edit_ui, |ui| {
+                let resp = ui.add_sized(
+                    [edit_w, edit_h],
+                    egui::TextEdit::multiline(&mut self.agent.code)
+                        .font(font)
+                        .code_editor()
+                        .hint_text("w.box((0, 0, 0), (4, 4, 4), \"stone\")"),
+                );
+                if resp.hovered() {
+                    let delta = ui.ctx().input(|i| {
+                        if i.modifiers.command {
+                            i.smooth_scroll_delta.y
+                        } else {
+                            0.0
+                        }
+                    });
+                    if delta.abs() > 0.1 {
+                        let step = if delta > 0.0 { 1.0 } else { -1.0 };
+                        self.console_font_size = crate::ui::toolbar::clamp_console_font_size(
+                            self.console_font_size + step,
+                        );
+                    }
+                }
+            });
+        ui.allocate_exact_size(
+            egui::vec2(
+                body_rect.width(),
+                (edit_h + footer_h).min(body_rect.height()),
+            ),
+            Sense::hover(),
+        );
         if run {
             self.run_console();
         }

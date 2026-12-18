@@ -70,32 +70,31 @@ pub fn wysiwyg_sign_canvas(
         egui::StrokeKind::Inside,
     );
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(6.0)), |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (idx, line) in lines.iter_mut().enumerate() {
-            let mut edit = egui::TextEdit::singleline(line)
-                .id_salt(("wysiwyg_sign_line", idx))
-                .frame(egui::Frame::NONE)
-                .align(egui::Align2::CENTER_CENTER)
-                .text_color(ink)
-                .desired_width(f32::INFINITY);
-            if glow {
-                edit = edit.font(egui::FontId::proportional(14.5));
-            }
-            let r = ui.add(edit);
-            if glow && !line.is_empty() {
-                ui.painter().rect_stroke(
-                    r.rect.expand(1.0),
-                    2,
-                    (
-                        1.0,
-                        Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 80),
-                    ),
-                    egui::StrokeKind::Outside,
-                );
-            }
+    let mut sign_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)));
+    sign_ui.spacing_mut().item_spacing.y = 2.0;
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let mut edit = egui::TextEdit::singleline(line)
+            .id_salt(("wysiwyg_sign_line", idx))
+            .frame(egui::Frame::NONE)
+            .align(egui::Align2::CENTER_CENTER)
+            .text_color(ink)
+            .desired_width(f32::INFINITY);
+        if glow {
+            edit = edit.font(egui::FontId::proportional(14.5));
         }
-    });
+        let r = sign_ui.add(edit);
+        if glow && !line.is_empty() {
+            sign_ui.painter().rect_stroke(
+                r.rect.expand(1.0),
+                2,
+                (
+                    1.0,
+                    Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 80),
+                ),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
 }
 
 /// Moves, merges or swaps `items` (stored as `(item_id, count, slot)`) when

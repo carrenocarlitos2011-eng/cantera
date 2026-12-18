@@ -34,268 +34,276 @@ impl CanteraApp {
             .map(|sel| (sel.min() + sel.max()) / 2)
             .or(self.last_hover);
 
-        egui::Panel::bottom("bottom_panel")
-            .resizable(self.layout.bottom_open)
-            .default_size(if self.layout.bottom_open {
-                self.layout.bottom_height.clamp(110.0, 380.0)
-            } else {
-                28.0
-            })
-            .show(ui, |ui| {
-                let sess = self.script_session.as_ref();
-                let issues = sess.map(|s| s.all_issues()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    let toggle = if self.layout.bottom_open {
-                        egui_phosphor::regular::CARET_DOWN
+        let max_bottom = (ui.ctx().content_rect().height() * 0.6).clamp(160.0, 520.0);
+        let panel = if self.layout.bottom_open {
+            egui::Panel::bottom("bottom_panel_open")
+                .resizable(true)
+                .min_size(110.0)
+                .max_size(max_bottom)
+                .default_size(self.layout.bottom_height.clamp(110.0, max_bottom))
+        } else {
+            egui::Panel::bottom("bottom_panel_collapsed")
+                .resizable(false)
+                .exact_size(32.0)
+        };
+        let bp_resp = panel.show(ui, |ui| {
+            let sess = self.script_session.as_ref();
+            let issues = sess.map(|s| s.all_issues()).unwrap_or_default();
+            ui.horizontal(|ui| {
+                let toggle = if self.layout.bottom_open {
+                    egui_phosphor::regular::CARET_DOWN
+                } else {
+                    egui_phosphor::regular::CARET_RIGHT
+                };
+                if ui
+                    .small_button(ui_kit::icon(toggle))
+                    .on_hover_text(if self.layout.bottom_open {
+                        s.collapse_panel
                     } else {
-                        egui_phosphor::regular::CARET_RIGHT
-                    };
-                    if ui
-                        .small_button(ui_kit::icon(toggle))
-                        .on_hover_text(if self.layout.bottom_open {
-                            s.collapse_panel
-                        } else {
-                            s.expand_panel
-                        })
-                        .clicked()
-                    {
-                        self.layout.bottom_open = !self.layout.bottom_open;
+                        s.expand_panel
+                    })
+                    .clicked()
+                {
+                    self.layout.bottom_open = !self.layout.bottom_open;
+                }
+                let mut tab = |ui: &mut egui::Ui, t: BottomTab, label: String| {
+                    if ui.selectable_label(self.bottom_tab == t, label).clicked() {
+                        self.bottom_tab = t;
+                        self.layout.bottom_open = true;
                     }
-                    let mut tab = |ui: &mut egui::Ui, t: BottomTab, label: String| {
-                        if ui.selectable_label(self.bottom_tab == t, label).clicked() {
-                            self.bottom_tab = t;
-                            self.layout.bottom_open = true;
-                        }
-                    };
-                    if let Some(sess) = sess {
-                        ui.strong(file_name(&sess.script));
-                        ui.separator();
-                        tab(ui, BottomTab::Output, s.output_log.into());
-                        let has_err = sess.last_error.is_some() || sess.status_error.is_some();
-                        let err_label = if has_err {
-                            s.errors_alert
-                        } else {
-                            s.errors_tab
-                        };
-                        tab(ui, BottomTab::Errors, err_label.into());
-                    }
-                    let diag_count =
-                        issues.len() + self.check.report.as_ref().map_or(0, |r| r.issues.len());
-                    let review = if diag_count > 0 {
-                        format!("{} ({diag_count})", s.review)
+                };
+                if let Some(sess) = sess {
+                    ui.strong(file_name(&sess.script));
+                    ui.separator();
+                    tab(ui, BottomTab::Output, s.output_log.into());
+                    let has_err = sess.last_error.is_some() || sess.status_error.is_some();
+                    let err_label = if has_err {
+                        s.errors_alert
                     } else {
-                        s.review.to_string()
+                        s.errors_tab
                     };
-                    tab(ui, BottomTab::Review, review);
-                    tab(ui, BottomTab::Inspect, s.inspect.to_string());
-                    if self.docked_console {
-                        tab(ui, BottomTab::Console, s.python_console_tab.to_string());
+                    tab(ui, BottomTab::Errors, err_label.into());
+                }
+                let diag_count =
+                    issues.len() + self.check.report.as_ref().map_or(0, |r| r.issues.len());
+                let review = if diag_count > 0 {
+                    format!("{} ({diag_count})", s.review)
+                } else {
+                    s.review.to_string()
+                };
+                tab(ui, BottomTab::Review, review);
+                tab(ui, BottomTab::Inspect, s.inspect.to_string());
+                if self.docked_console {
+                    tab(ui, BottomTab::Console, s.python_console_tab.to_string());
+                }
+                if let Some(sess) = sess {
+                    ui.separator();
+                    if let Some(started) = sess.run_started {
+                        let secs = started.elapsed().as_secs();
+                        ui.label(format!("{} {secs} s", s.running_secs));
+                        if ui.small_button(s.cancel).clicked() {
+                            cancel_clicked = true;
+                        }
+                    } else if ui.small_button(s.reload_btn).clicked() {
+                        reload_clicked = true;
                     }
-                    if let Some(sess) = sess {
-                        ui.separator();
-                        if let Some(started) = sess.run_started {
-                            let secs = started.elapsed().as_secs();
-                            ui.label(format!("{} {secs} s", s.running_secs));
-                            if ui.small_button(s.cancel).clicked() {
-                                cancel_clicked = true;
-                            }
-                        } else if ui.small_button(s.reload_btn).clicked() {
-                            reload_clicked = true;
-                        }
-                        if sess.stale {
-                            ui.colored_label(pal.warning, s.stale_last_good);
-                        }
-                        if let Some(notice) = &sess.air_edits_notice {
-                            ui.colored_label(pal.warning, notice);
-                        }
+                    if sess.stale {
+                        ui.colored_label(pal.warning, s.stale_last_good);
+                    }
+                    if let Some(notice) = &sess.air_edits_notice {
+                        ui.colored_label(pal.warning, notice);
+                    }
+                }
+            });
+
+            if !self.layout.bottom_open {
+                return;
+            }
+            ui.separator();
+            if self.bottom_tab == BottomTab::Console && self.docked_console {
+                self.python_console_body(ui);
+                return;
+            }
+            if self.bottom_tab == BottomTab::Review {
+                ui.horizontal_wrapped(|ui| {
+                    let c = &mut self.check;
+                    ui.checkbox(&mut c.floating, s.check_floating);
+                    ui.checkbox(&mut c.gameplay, s.check_gameplay);
+                    ui.label(s.check_limit);
+                    ui.add(egui::DragValue::new(&mut c.limit).range(1..=1000));
+                    ui.add_enabled(
+                        has_selection,
+                        egui::Checkbox::new(&mut c.only_selection, s.only_selection),
+                    );
+                    ui.checkbox(&mut c.show_marks, s.show_marks);
+                    if self.checking {
+                        ui.spinner();
+                    } else if ui.button(s.run_check).clicked() {
+                        run_check = true;
                     }
                 });
-
-                if !self.layout.bottom_open {
-                    return;
-                }
-                ui.separator();
-                if self.bottom_tab == BottomTab::Console && self.docked_console {
-                    self.python_console_body(ui);
-                    return;
-                }
-                if self.bottom_tab == BottomTab::Review {
+                if let Some(r) = &self.check.report {
                     ui.horizontal_wrapped(|ui| {
-                        let c = &mut self.check;
-                        ui.checkbox(&mut c.floating, s.check_floating);
-                        ui.checkbox(&mut c.gameplay, s.check_gameplay);
-                        ui.label(s.check_limit);
-                        ui.add(egui::DragValue::new(&mut c.limit).range(1..=1000));
-                        ui.add_enabled(
-                            has_selection,
-                            egui::Checkbox::new(&mut c.only_selection, s.only_selection),
-                        );
-                        ui.checkbox(&mut c.show_marks, s.show_marks);
-                        if self.checking {
-                            ui.spinner();
-                        } else if ui.button(s.run_check).clicked() {
-                            run_check = true;
+                        for (kind, n) in &r.totals {
+                            ui.colored_label(
+                                theme::issue_color(*kind, &pal),
+                                format!("{} {n}", kind.name()),
+                            );
+                        }
+                        if outdated {
+                            ui.weak(s.check_outdated);
                         }
                     });
-                    if let Some(r) = &self.check.report {
-                        ui.horizontal_wrapped(|ui| {
-                            for (kind, n) in &r.totals {
-                                ui.colored_label(
-                                    theme::issue_color(*kind, &pal),
-                                    format!("{} {n}", kind.name()),
-                                );
-                            }
-                            if outdated {
-                                ui.weak(s.check_outdated);
-                            }
-                        });
+                }
+            }
+            if self.bottom_tab == BottomTab::Inspect {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(s.summary).clicked() {
+                        inspect = Some(InspectPick::Describe);
+                        self.blueprint.open = false;
                     }
-                }
-                if self.bottom_tab == BottomTab::Inspect {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(s.summary).clicked() {
-                            inspect = Some(InspectPick::Describe);
+                    ui.separator();
+                    let p = &mut self.inspect;
+                    for (a, name) in [
+                        (SliceAxisPick::Y, "y"),
+                        (SliceAxisPick::X, "x"),
+                        (SliceAxisPick::Z, "z"),
+                    ] {
+                        if ui.selectable_label(p.axis == a, name).clicked() && p.axis != a {
+                            p.axis = a;
                             self.blueprint.open = false;
+                            p.value = slice_default.map_or(0, |c| a.of(c));
                         }
-                        ui.separator();
-                        let p = &mut self.inspect;
-                        for (a, name) in [
-                            (SliceAxisPick::Y, "y"),
-                            (SliceAxisPick::X, "x"),
-                            (SliceAxisPick::Z, "z"),
-                        ] {
-                            if ui.selectable_label(p.axis == a, name).clicked() && p.axis != a {
-                                p.axis = a;
-                                self.blueprint.open = false;
-                                p.value = slice_default.map_or(0, |c| a.of(c));
-                            }
+                    }
+                    ui.add(egui::DragValue::new(&mut p.value));
+                    if ui
+                        .selectable_label(
+                            self.blueprint.open,
+                            if p.axis == SliceAxisPick::Y {
+                                s.blueprint
+                            } else {
+                                s.slice
+                            },
+                        )
+                        .clicked()
+                    {
+                        self.blueprint.open = p.axis == SliceAxisPick::Y;
+                        if !self.blueprint.open {
+                            inspect = Some(InspectPick::Slice(p.axis.at(p.value)));
                         }
-                        ui.add(egui::DragValue::new(&mut p.value));
-                        if ui
-                            .selectable_label(
-                                self.blueprint.open,
-                                if p.axis == SliceAxisPick::Y {
-                                    s.blueprint
-                                } else {
-                                    s.slice
-                                },
-                            )
-                            .clicked()
-                        {
-                            self.blueprint.open = p.axis == SliceAxisPick::Y;
-                            if !self.blueprint.open {
-                                inspect = Some(InspectPick::Slice(p.axis.at(p.value)));
-                            }
+                    }
+                    if self.blueprint.open {
+                        copy_ascii = ui.button(s.copy_ascii).clicked();
+                    } else if !p.text.is_empty() && ui.button(s.copy).clicked() {
+                        ui.ctx().copy_text(p.text.clone());
+                    }
+                });
+            }
+            if self.bottom_tab == BottomTab::Inspect && self.blueprint.open {
+                blueprint_focus = self.blueprint_view(ui);
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .auto_shrink([false; 2])
+                .stick_to_bottom(self.bottom_tab == BottomTab::Output)
+                .show(ui, |ui| match (self.bottom_tab, sess) {
+                    (BottomTab::Output, Some(sess)) => {
+                        if sess.log.is_empty() {
+                            ui.weak(s.no_output_yet);
                         }
-                        if self.blueprint.open {
-                            copy_ascii = ui.button(s.copy_ascii).clicked();
-                        } else if !p.text.is_empty() && ui.button(s.copy).clicked() {
-                            ui.ctx().copy_text(p.text.clone());
-                        }
-                    });
-                }
-                if self.bottom_tab == BottomTab::Inspect && self.blueprint.open {
-                    blueprint_focus = self.blueprint_view(ui);
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false; 2])
-                    .stick_to_bottom(self.bottom_tab == BottomTab::Output)
-                    .show(ui, |ui| match (self.bottom_tab, sess) {
-                        (BottomTab::Output, Some(sess)) => {
-                            if sess.log.is_empty() {
-                                ui.weak(s.no_output_yet);
-                            }
-                            for line in &sess.log {
-                                if line.is_error {
-                                    ui.colored_label(
-                                        pal.danger,
-                                        egui::RichText::new(&line.text).monospace(),
-                                    );
-                                } else {
-                                    ui.label(egui::RichText::new(&line.text).monospace());
-                                }
-                            }
-                        }
-                        (BottomTab::Errors, Some(sess)) => {
-                            if let Some(err) = &sess.status_error {
-                                ui.colored_label(pal.danger, egui::RichText::new(err).monospace());
-                            }
-                            if let Some(err) = &sess.last_error {
-                                if let Some(file) = &err.file {
-                                    let loc = match err.line {
-                                        Some(l) => format!("{}:{l}", file.display()),
-                                        None => file.display().to_string(),
-                                    };
-                                    ui.strong(loc);
-                                }
+                        for line in &sess.log {
+                            if line.is_error {
                                 ui.colored_label(
                                     pal.danger,
-                                    egui::RichText::new(&err.message).monospace(),
+                                    egui::RichText::new(&line.text).monospace(),
                                 );
-                                if !err.traceback.is_empty() {
-                                    ui.label(egui::RichText::new(&err.traceback).monospace());
-                                }
-                            }
-                            if sess.status_error.is_none() && sess.last_error.is_none() {
-                                ui.weak(s.no_errors);
+                            } else {
+                                ui.label(egui::RichText::new(&line.text).monospace());
                             }
                         }
-                        (BottomTab::Review, sess_opt) => {
-                            if let Some(sess) = sess_opt {
-                                if let Some(note) = &sess.floating_note {
+                    }
+                    (BottomTab::Errors, Some(sess)) => {
+                        if let Some(err) = &sess.status_error {
+                            ui.colored_label(pal.danger, egui::RichText::new(err).monospace());
+                        }
+                        if let Some(err) = &sess.last_error {
+                            if let Some(file) = &err.file {
+                                let loc = match err.line {
+                                    Some(l) => format!("{}:{l}", file.display()),
+                                    None => file.display().to_string(),
+                                };
+                                ui.strong(loc);
+                            }
+                            ui.colored_label(
+                                pal.danger,
+                                egui::RichText::new(&err.message).monospace(),
+                            );
+                            if !err.traceback.is_empty() {
+                                ui.label(egui::RichText::new(&err.traceback).monospace());
+                            }
+                        }
+                        if sess.status_error.is_none() && sess.last_error.is_none() {
+                            ui.weak(s.no_errors);
+                        }
+                    }
+                    (BottomTab::Review, sess_opt) => {
+                        if let Some(sess) = sess_opt {
+                            if let Some(note) = &sess.floating_note {
+                                ui.weak(note);
+                            }
+                            if !issues.is_empty() {
+                                ui.strong(s.script_checks);
+                                focus_pos =
+                                    issue_list(ui, &issues, &pal, &mut hovered_issue).or(focus_pos);
+                            }
+                        }
+                        match &self.check.report {
+                            None => {
+                                if issues.is_empty() {
+                                    ui_kit::empty_state(
+                                        ui,
+                                        &pal,
+                                        egui_phosphor::regular::STETHOSCOPE,
+                                        s.empty_diag_title,
+                                        s.check_hint,
+                                    );
+                                }
+                            }
+                            Some(r) => {
+                                for note in &r.notes {
                                     ui.weak(note);
                                 }
-                                if !issues.is_empty() {
-                                    ui.strong(s.script_checks);
-                                    focus_pos = issue_list(ui, &issues, &pal, &mut hovered_issue)
-                                        .or(focus_pos);
+                                if r.issues.is_empty() && issues.is_empty() {
+                                    ui.weak(s.no_issues);
                                 }
-                            }
-                            match &self.check.report {
-                                None => {
-                                    if issues.is_empty() {
-                                        ui_kit::empty_state(
-                                            ui,
-                                            &pal,
-                                            egui_phosphor::regular::STETHOSCOPE,
-                                            s.empty_diag_title,
-                                            s.check_hint,
-                                        );
-                                    }
-                                }
-                                Some(r) => {
-                                    for note in &r.notes {
-                                        ui.weak(note);
-                                    }
-                                    if r.issues.is_empty() && issues.is_empty() {
-                                        ui.weak(s.no_issues);
-                                    }
-                                    focus_pos = issue_list(ui, &r.issues, &pal, &mut hovered_issue)
-                                        .or(focus_pos);
-                                }
+                                focus_pos = issue_list(ui, &r.issues, &pal, &mut hovered_issue)
+                                    .or(focus_pos);
                             }
                         }
-                        (BottomTab::Inspect, _) => {
-                            let p = &self.inspect;
-                            let text = egui::RichText::new(&p.text).monospace();
-                            if p.text.is_empty() {
-                                ui_kit::empty_state(
-                                    ui,
-                                    &pal,
-                                    egui_phosphor::regular::STACK,
-                                    s.empty_layers_title,
-                                    s.inspect_hint,
-                                );
-                            } else if p.is_error {
-                                ui.colored_label(pal.warning, text);
-                            } else {
-                                ui.label(text);
-                            }
+                    }
+                    (BottomTab::Inspect, _) => {
+                        let p = &self.inspect;
+                        let text = egui::RichText::new(&p.text).monospace();
+                        if p.text.is_empty() {
+                            ui_kit::empty_state(
+                                ui,
+                                &pal,
+                                egui_phosphor::regular::STACK,
+                                s.empty_layers_title,
+                                s.inspect_hint,
+                            );
+                        } else if p.is_error {
+                            ui.colored_label(pal.warning, text);
+                        } else {
+                            ui.label(text);
                         }
-                        _ => {}
-                    });
-            });
+                    }
+                    _ => {}
+                });
+        });
+        if self.layout.bottom_open {
+            self.layout.bottom_height = bp_resp.response.rect.height().clamp(110.0, max_bottom);
+        }
 
         self.diagnostic_hover = hovered_issue;
         if let Some(pos) = blueprint_focus {

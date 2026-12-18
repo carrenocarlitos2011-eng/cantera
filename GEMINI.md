@@ -1,5 +1,11 @@
 # cantera
 
+## Aprobación para comunicaciones externas
+
+- No envíes correos ni otros mensajes externos sin aprobación explícita del usuario sobre el contenido concreto y los destinatarios concretos.
+- La aprobación de buscar contactos, preparar borradores o hacer una campaña no autoriza el envío. Muestra los mensajes finales y la lista de destinatarios, y espera aprobación antes de enviarlos.
+- Envía únicamente el contenido y a los destinatarios aprobados. No hagas envíos adicionales ni versiones alternativas sin nueva aprobación.
+
 Workspace en Rust (edición 2021) + extensión en Python para convertir modelos 3D (`glTF`/`GLB`, `OBJ`, `STL`) o scripts de Python en construcciones de Minecraft Java 1.20+ (`.schem`, `.litematic`, Anvil).
 
 ## Crates (`crates/`)

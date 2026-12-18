@@ -31,7 +31,8 @@ impl CanteraApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([560.0, 380.0])
+            .vscroll(true)
+            .default_size([740.0, 290.0])
             .min_size([320.0, 260.0])
             .show(ctx, |ui| {
                 let cards = [
@@ -103,17 +104,15 @@ impl CanteraApp {
                                 (1.0, stroke),
                                 egui::StrokeKind::Inside,
                             );
-                            ui.scope_builder(
-                                egui::UiBuilder::new().max_rect(rect.shrink(10.0)),
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(ui_kit::icon(icon).size(20.0).color(pal.accent));
-                                        ui.strong(*title);
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.weak(*desc);
-                                },
-                            );
+                            let mut card_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(10.0)));
+                            card_ui.set_clip_rect(rect.shrink(6.0));
+                            card_ui.horizontal(|ui| {
+                                ui.label(ui_kit::icon(icon).size(20.0).color(pal.accent));
+                                ui.strong(*title);
+                            });
+                            card_ui.add_space(4.0);
+                            card_ui.add(egui::Label::new(egui::RichText::new(*desc).weak()).wrap());
                             if resp.clicked() && can_export {
                                 picked = Some(*kind);
                             }

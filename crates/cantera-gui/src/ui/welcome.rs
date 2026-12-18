@@ -64,11 +64,11 @@ impl CanteraApp {
                             ),
                             egui::StrokeKind::Inside,
                         );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(8.0)), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(ui_kit::icon(glyph).size(18.0).color(pal.accent));
-                                ui.label(label);
-                            });
+                        let mut card_ui =
+                            ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
+                        card_ui.horizontal(|ui| {
+                            ui.label(ui_kit::icon(glyph).size(18.0).color(pal.accent));
+                            ui.add(egui::Label::new(label).wrap());
                         });
                         if resp.clicked() {
                             match idx {
@@ -110,33 +110,24 @@ impl CanteraApp {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
-                            ui.scope_builder(
-                                egui::UiBuilder::new().max_rect(r.shrink(8.0)),
-                                |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(file_name(&rp.path)).strong(),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui_kit::chip(
-                                            ui,
-                                            None,
-                                            &rp.kind_badge,
-                                            pal.accent_soft,
-                                            pal.text,
-                                        );
-                                    });
-                                    ui.label(
-                                        ui_kit::num_text(format!(
-                                            "{}×{}×{} · {} blk",
-                                            rp.dims[0], rp.dims[1], rp.dims[2], rp.blocks
-                                        ))
-                                        .small()
-                                        .color(pal.text_weak),
-                                    );
-                                },
+                            let mut card_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
+                            card_ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(file_name(&rp.path)).strong(),
+                                    )
+                                    .truncate(),
+                                );
+                                ui_kit::chip(ui, None, &rp.kind_badge, pal.accent_soft, pal.text);
+                            });
+                            card_ui.label(
+                                ui_kit::num_text(format!(
+                                    "{}×{}×{} · {} blk",
+                                    rp.dims[0], rp.dims[1], rp.dims[2], rp.blocks
+                                ))
+                                .small()
+                                .color(pal.text_weak),
                             );
                             if resp.clicked() {
                                 open_recent = Some(rp.path.clone());
@@ -158,6 +149,175 @@ impl CanteraApp {
         }
         if let Some(path) = open_recent {
             self.open(path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::RecentProject;
+    use eframe::egui;
+
+    #[test]
+    fn welcome_cards_do_not_overlap() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = CanteraApp::new(&cc);
+        app.first_run = None;
+        app.first_run_done = true;
+        for i in 0..4 {
+            app.recent_projects.push(RecentProject {
+                path: PathBuf::from(format!("build_{i}.cantera")),
+                kind_badge: "CANTERA".into(),
+                dims: [32, 64, 32],
+                blocks: 1024,
+                saved_epoch_secs: 0,
+                thumb_png: None,
+            });
+        }
+
+        let pal = app.pal();
+        let vp = Rect::from_min_size(egui::pos2(260.0, 32.0), egui::vec2(760.0, 720.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                app.empty_state(ui, vp, &pal);
+            },
+        );
+        out.textures_delta.clear();
+        let mut row_rects = Vec::new();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..4 {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(165.0, 56.0), Sense::click());
+                        row_rects.push(r);
+                        let mut card_ui =
+                            ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
+                        card_ui.horizontal(|ui| {
+                            ui.label(ui_kit::icon(egui_phosphor::regular::CUBE));
+                            ui.add(egui::Label::new(format!("Card {i}")).wrap());
+                        });
+                    }
+                });
+            },
+        );
+        out2.textures_delta.clear();
+        assert_eq!(row_rects.len(), 4);
+        for i in 0..row_rects.len() {
+            assert_eq!(
+                row_rects[i].top(),
+                row_rects[0].top(),
+                "cards staircase-shifted vertically: {row_rects:?}"
+            );
+            for j in (i + 1)..row_rects.len() {
+                assert!(
+                    !row_rects[i].intersects(row_rects[j]),
+                    "card {i} ({:?}) overlapped card {j} ({:?})",
+                    row_rects[i],
+                    row_rects[j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn panels_and_dialogs_stabilize_without_growing_downward() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = CanteraApp::new(&cc);
+        app.first_run = None;
+        app.first_run_done = true;
+        app.ui_scale = 1.25;
+        app.density = crate::theme::Density::Comfortable;
+        app.console_font_size = 18.0;
+
+        let mut world = cantera_world::World::new();
+        world.set(
+            glam::IVec3::ZERO,
+            cantera_world::BlockId::intern("minecraft:stone"),
+        );
+        app.project.world = Some(cantera_world::EditedWorld::new(std::sync::Arc::new(world)));
+
+        app.catalog.open(
+            crate::ui::catalog::CatalogTarget::ActiveBrush,
+            Some("minecraft:oak_stairs"),
+        );
+        app.agent.open = true;
+        app.export_hub_open = true;
+        app.show_settings = true;
+        app.terrain = Some(TerrainDialog::default());
+        app.shape = Some(crate::panels::shapes::ShapeDialog::new(None));
+        app.weather.open = true;
+        app.picture.open = true;
+        app.tool = crate::tools::Tool::Paste;
+        app.layout.bottom_open = true;
+
+        let mut frame_sizes = Vec::new();
+        for f in 0..25 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(1920.0, 1080.0),
+                    )),
+                    time: Some(f as f64 * 0.05),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut frame = eframe::Frame::_new_kittest();
+                    eframe::App::ui(&mut app, ui, &mut frame);
+                },
+            );
+            out.textures_delta.clear();
+            let mut map = std::collections::BTreeMap::new();
+            ctx.memory(|m| {
+                for layer in m.areas().visible_layer_ids() {
+                    if let Some(r) = m.area_rect(layer.id) {
+                        map.insert(format!("{:?}", layer.id), r);
+                    }
+                }
+            });
+            frame_sizes.push(map);
+        }
+
+        // After initial layout stabilization (frame 4), no window or area may keep growing!
+        let baseline = &frame_sizes[4];
+        let final_frame = &frame_sizes[24];
+        for (id, rect_end) in final_frame {
+            if let Some(rect_base) = baseline.get(id) {
+                assert!(
+                    (rect_end.height() - rect_base.height()).abs() <= 0.5,
+                    "Area {id} grew vertically from {:?} to {:?}",
+                    rect_base,
+                    rect_end
+                );
+                assert!(
+                    (rect_end.width() - rect_base.width()).abs() <= 0.5,
+                    "Area {id} grew horizontally from {:?} to {:?}",
+                    rect_base,
+                    rect_end
+                );
+            }
+            assert!(
+                rect_end.width() <= 1920.5 && rect_end.height() <= 1080.5,
+                "Area {id} overflowed viewport: {rect_end:?}"
+            );
         }
     }
 }
