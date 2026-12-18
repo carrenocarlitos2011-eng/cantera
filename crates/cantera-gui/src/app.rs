@@ -2648,6 +2648,7 @@ impl eframe::App for CanteraApp {
         };
         if self.applied_appearance != Some(appearance) {
             theme::apply_appearance(&ctx, appearance);
+            ui.reset_style();
             self.applied_appearance = Some(appearance);
         }
         self.frame_overlay(&ctx);

@@ -3,7 +3,6 @@
 use crate::app::{file_name, CanteraApp};
 use crate::panels::terrain::TerrainDialog;
 use crate::theme::Palette;
-use crate::ui::dialogs::adaptive_columns;
 use crate::ui_kit;
 use eframe::egui::{self, Rect, Sense};
 use std::path::PathBuf;
@@ -19,6 +18,7 @@ impl CanteraApp {
 
         let inner = rect.shrink2(egui::vec2(24.0, 20.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.shrink_clip_rect(rect);
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     let (logo_rect, _) =
@@ -36,12 +36,11 @@ impl CanteraApp {
                     (2, egui_phosphor::regular::MOUNTAINS, s.welcome_terrain),
                     (3, egui_phosphor::regular::ROBOT, s.welcome_console),
                 ];
-                let cols = adaptive_columns(ui.available_width(), 170.0, 10.0).min(4);
+                let action_width = ui.available_width().min(165.0);
                 ui.horizontal_wrapped(|ui| {
-                    let _ = cols;
                     for (idx, glyph, label) in actions {
                         let (r, resp) =
-                            ui.allocate_exact_size(egui::vec2(165.0, 56.0), Sense::click());
+                            ui.allocate_exact_size(egui::vec2(action_width, 56.0), Sense::click());
                         ui.painter().rect_filled(
                             r,
                             8,
@@ -66,9 +65,12 @@ impl CanteraApp {
                         );
                         let mut card_ui =
                             ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
+                        card_ui.shrink_clip_rect(r);
                         card_ui.horizontal(|ui| {
                             ui.label(ui_kit::icon(glyph).size(18.0).color(pal.accent));
-                            ui.add(egui::Label::new(label).wrap());
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(label).color(pal.text)).wrap(),
+                            );
                         });
                         if resp.clicked() {
                             match idx {
@@ -84,10 +86,11 @@ impl CanteraApp {
                     ui.add_space(14.0);
                     ui.strong(s.recents_menu);
                     ui.add_space(4.0);
+                    let card_width = ui.available_width().min(210.0);
                     ui.horizontal_wrapped(|ui| {
                         for rp in &self.recent_projects {
-                            let (r, resp) =
-                                ui.allocate_exact_size(egui::vec2(190.0, 62.0), Sense::click());
+                            let (r, resp) = ui
+                                .allocate_exact_size(egui::vec2(card_width, 78.0), Sense::click());
                             ui.painter().rect_filled(
                                 r,
                                 6,
@@ -110,25 +113,39 @@ impl CanteraApp {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
-                            let mut card_ui =
-                                ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(8.0)));
-                            card_ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(file_name(&rp.path)).strong(),
-                                    )
-                                    .truncate(),
-                                );
-                                ui_kit::chip(ui, None, &rp.kind_badge, pal.accent_soft, pal.text);
-                            });
-                            card_ui.label(
-                                ui_kit::num_text(format!(
-                                    "{}×{}×{} · {} blk",
-                                    rp.dims[0], rp.dims[1], rp.dims[2], rp.blocks
-                                ))
-                                .small()
-                                .color(pal.text_weak),
+                            let mut card_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .max_rect(r.shrink(8.0))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
                             );
+                            card_ui.shrink_clip_rect(r.shrink(4.0));
+                            card_ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(file_name(&rp.path))
+                                        .strong()
+                                        .color(pal.text),
+                                )
+                                .truncate(),
+                            );
+                            card_ui.add(
+                                egui::Label::new(
+                                    ui_kit::num_text(format!(
+                                        "{}×{}×{} · {} blk",
+                                        rp.dims[0], rp.dims[1], rp.dims[2], rp.blocks
+                                    ))
+                                    .small()
+                                    .color(pal.text_weak),
+                                )
+                                .truncate(),
+                            );
+                            ui_kit::chip(
+                                &mut card_ui,
+                                None,
+                                &rp.kind_badge,
+                                pal.accent_soft,
+                                pal.text,
+                            );
+                            let resp = resp.on_hover_text(rp.path.display().to_string());
                             if resp.clicked() {
                                 open_recent = Some(rp.path.clone());
                             }
