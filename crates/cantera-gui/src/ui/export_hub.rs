@@ -25,6 +25,8 @@ impl CanteraApp {
         let mut open = true;
         let mut picked: Option<ExportFormatCard> = None;
         let can_export = self.project.world.is_some() && !self.exporting;
+        let screen = ctx.content_rect().size();
+        let default_size = egui::vec2(510.0, 300.0).min(screen * 0.65);
 
         egui::Window::new(s.export_hub_title)
             .id(egui::Id::unique("export_hub_window"))
@@ -32,8 +34,8 @@ impl CanteraApp {
             .collapsible(false)
             .resizable(true)
             .vscroll(true)
-            .default_size([740.0, 290.0])
-            .min_size([320.0, 260.0])
+            .default_size(default_size)
+            .min_size(egui::vec2(250.0, 180.0).min(default_size))
             .show(ctx, |ui| {
                 let cards = [
                     (
@@ -74,13 +76,15 @@ impl CanteraApp {
                     ),
                 ];
 
-                let cols = adaptive_columns(ui.available_width(), 240.0, 10.0).min(3);
+                let width = ui.available_width();
+                let cols = adaptive_columns(width, 230.0, 10.0).min(3);
+                let card_width = ((width - 10.0 * (cols - 1) as f32) / cols as f32).min(230.0);
                 egui::Grid::new("export_hub_grid")
                     .spacing([10.0, 10.0])
                     .show(ui, |ui| {
                         for (idx, (kind, icon, title, desc)) in cards.iter().enumerate() {
                             let (rect, resp) = ui.allocate_exact_size(
-                                egui::vec2(230.0, 92.0),
+                                egui::vec2(card_width, 92.0),
                                 if can_export {
                                     Sense::click()
                                 } else {
@@ -106,7 +110,7 @@ impl CanteraApp {
                             );
                             let mut card_ui =
                                 ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(10.0)));
-                            card_ui.set_clip_rect(rect.shrink(6.0));
+                            card_ui.shrink_clip_rect(rect.shrink(6.0));
                             card_ui.horizontal(|ui| {
                                 ui.label(ui_kit::icon(icon).size(20.0).color(pal.accent));
                                 ui.strong(*title);
